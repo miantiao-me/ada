@@ -206,6 +206,7 @@ type Request struct {
 	SkipReasoningEffort   bool
 	FastTier              string
 	ModelRef              string
+	ModelAPI              string
 	Session               string
 	CacheKey              string
 	PromptCache           string
@@ -221,16 +222,16 @@ type Response struct {
 	CacheRead     int
 	CacheWrite    int
 	Cost          float64
-	Fast          bool           `json:"-"`
-	RequestBytes  int            `json:"-"`
-	Source        string         `json:"-"`
-	ID            string         `json:"id,omitempty"`
-	Model         string         `json:"model,omitempty"`
-	Content       []Block        `json:"content"`
-	Stop          string         `json:"stop_reason"`
-	InputTokens   int            `json:"tokens_in"`
-	OutputTokens  int            `json:"tokens_out"`
-	InvalidInputs map[string]int `json:"invalid_inputs,omitempty"`
+	Fast          bool              `json:"-"`
+	RequestBytes  int               `json:"-"`
+	Source        string            `json:"-"`
+	ID            string            `json:"id,omitempty"`
+	Model         string            `json:"model,omitempty"`
+	Content       []Block           `json:"content"`
+	Stop          string            `json:"stop_reason"`
+	InputTokens   int               `json:"tokens_in"`
+	OutputTokens  int               `json:"tokens_out"`
+	InvalidInputs map[string]string `json:"invalid_inputs,omitempty"`
 }
 
 func (m Message) fromModel(api, ref string) bool {

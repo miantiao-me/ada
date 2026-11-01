@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -9,6 +10,8 @@ import (
 
 func Anthropic(r Request) Object {
 	inline, fallbacks := AnthropicFeatures(r.ModelRef)
+	// Mock requests use this wire format even when the model has a different API.
+	modelAPI := cmp.Or(r.ModelAPI, "anthropic-messages")
 	tools := make([]Object, 0, len(r.Tools))
 	additions := make(map[string]Object)
 	for _, t := range r.Tools {
@@ -33,7 +36,7 @@ func Anthropic(r Request) Object {
 			}
 			continue
 		}
-		same := m.fromModel("anthropic-messages", r.ModelRef)
+		same := m.fromModel(modelAPI, r.ModelRef)
 		b := make([]any, 0, len(m.Content))
 		for _, part := range m.Content {
 			raw := part.nativeAnthropicContent()
@@ -80,7 +83,7 @@ func Anthropic(r Request) Object {
 		}
 	}
 	o := Object{"model": r.Model, "messages": messages, "max_tokens": r.MaxTokens, "stream": r.Stream, "system": []Object{{"type": "text", "text": r.System}}}
-	if len(tools) > 0 {
+	if len(r.Tools) > 0 {
 		o["tools"] = tools
 	}
 	if r.AllowReasoning {
@@ -340,7 +343,7 @@ func (d *decoder) finishAnthropicBlock(i int) {
 				if b.Type == "server_tool_use" {
 					id = Str(b.Opaque["id"])
 				}
-				d.invalidToolInput(id, len(raw))
+				d.invalidToolInput(id, raw)
 			}
 		}
 		if b.Type == "server_tool_use" {

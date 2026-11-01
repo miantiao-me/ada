@@ -498,8 +498,8 @@ func TestCompletionsValidatesToolArgumentsBeforeRecording(t *testing.T) {
 			if err != nil || len(result.Content) != 1 || result.Stop != "tool_use" {
 				t.Fatalf("tool call result: %+v, %v", result, err)
 			}
-			if size, marked := result.InvalidInputs["call_fixture"]; marked != tc.invalid || marked && size != len(tc.raw) {
-				t.Errorf("invalid arguments = %v, want marked=%t with %d bytes", result.InvalidInputs, tc.invalid, len(tc.raw))
+			if raw, marked := result.InvalidInputs["call_fixture"]; marked != tc.invalid || marked && raw != tc.raw {
+				t.Errorf("invalid arguments = %v, want marked=%t with %q", result.InvalidInputs, tc.invalid, tc.raw)
 			}
 			stored := ParseExact([]byte(JSON(result.Content[0])))
 			if got := JSON(stored["input"]); got != tc.input {

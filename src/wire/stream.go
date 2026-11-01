@@ -102,7 +102,7 @@ func Decode(api string, reader io.Reader, stream bool, emit Emit) (Response, err
 					if b.ID == "" {
 						b.ID = fmt.Sprintf("call_%d", i)
 					}
-					d.invalidToolInput(b.ID, len(raw))
+					d.invalidToolInput(b.ID, raw)
 				}
 			}
 			b.Input = argumentObject(b.Input)
@@ -256,11 +256,11 @@ type decoder struct {
 	anthropicBlocks     map[int]*anthropicBlock
 }
 
-func (d *decoder) invalidToolInput(id string, size int) {
+func (d *decoder) invalidToolInput(id, raw string) {
 	if d.result.InvalidInputs == nil {
-		d.result.InvalidInputs = map[string]int{}
+		d.result.InvalidInputs = map[string]string{}
 	}
-	d.result.InvalidInputs[id] = size
+	d.result.InvalidInputs[id] = raw
 }
 
 func (d *decoder) streamError(err error, retryable bool) error {

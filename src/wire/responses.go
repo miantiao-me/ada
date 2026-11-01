@@ -252,7 +252,7 @@ func (d *decoder) finishResponsesItem(idx int, item Object, stream bool) {
 		if strings.Trim(args, " \t\r\n") != "" {
 			b.Input = parseToolArguments(args)
 			if b.Input == nil {
-				d.invalidToolInput(b.ID, len(args))
+				d.invalidToolInput(b.ID, args)
 			}
 		}
 		b.Input = argumentObject(b.Input)
