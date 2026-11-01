@@ -16,21 +16,6 @@ type Emit func(kind, text string)
 
 var errIncompleteResponseStream = errors.New("stream ended before the response completed")
 
-type providerError struct {
-	code string
-	text string
-}
-
-func (e providerError) Error() string { return e.text }
-
-// ProviderErrorCode returns the structured code from a decoded provider error.
-func ProviderErrorCode(err error) string {
-	if provider, ok := errors.AsType[providerError](err); ok {
-		return provider.code
-	}
-	return ""
-}
-
 type retryableStreamError struct{ error }
 
 func (e retryableStreamError) Unwrap() error { return e.error }
@@ -353,7 +338,7 @@ func (d *decoder) handle(api string, o Object, stream bool) error {
 		msg := Str(e["message"])
 		switch api {
 		case "completions":
-			return providerError{code: Str(e["code"]), text: "provider error: " + cmp.Or(msg, JSON(v))}
+			return fmt.Errorf("provider error: %s", cmp.Or(msg, JSON(v)))
 		case "gemini":
 			status, ok := e["status"].(string)
 			if !ok {

@@ -174,9 +174,8 @@ func (d *decoder) handleResponses(o Object, stream bool) error {
 		if !ok {
 			msg = "unknown error"
 		}
-		code := Str(e["code"])
-		d.retryableFailure = code == "server_error"
-		return providerError{code: code, text: "response failed: " + msg}
+		d.retryableFailure = Str(e["code"]) == "server_error"
+		return fmt.Errorf("response failed: %s", msg)
 	case "error":
 		// A gateway diagnostic can follow the failed response without changing its retry classification.
 		code, ok := o["code"].(string)
