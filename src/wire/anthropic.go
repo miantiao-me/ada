@@ -36,9 +36,10 @@ func Anthropic(r Request) Object {
 			}
 			continue
 		}
-		same := m.fromModel(modelAPI, r.ModelRef)
+		fromModel := m.modelMatcher(modelAPI, r.ModelRef)
 		b := make([]any, 0, len(m.Content))
 		for _, part := range m.Content {
+			same := fromModel(part)
 			raw := part.nativeAnthropicContent()
 			if anthropicOpaque(part.Type) && (!same || raw == nil) {
 				continue
@@ -197,12 +198,11 @@ func (d *decoder) anthropicUsage(v Object, initial bool) {
 		d.result.OutputTokens = output
 	}
 	if input := Int(v["input_tokens"]); initial || input > 0 {
-		if read, ok := Float(v["cache_read_input_tokens"]); initial || ok {
-			d.result.CacheRead = int(read)
+		if initial {
+			d.result.CacheRead, d.result.CacheWrite = 0, 0
 		}
-		if written, ok := Float(v["cache_creation_input_tokens"]); initial || ok {
-			d.result.CacheWrite = int(written)
-		}
+		d.result.CacheRead = int(IntOr(v["cache_read_input_tokens"], int64(d.result.CacheRead)))
+		d.result.CacheWrite = int(IntOr(v["cache_creation_input_tokens"], int64(d.result.CacheWrite)))
 		d.result.InputTokens = input + d.result.CacheRead + d.result.CacheWrite
 	}
 }

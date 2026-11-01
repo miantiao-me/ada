@@ -84,20 +84,33 @@ func TestSSEBatchesDeltasAtBodyReadsAndToolStarts(t *testing.T) {
 	}
 }
 
-func TestAnthropicStreamRetainsCachedUsage(t *testing.T) {
-	sse := `data: {"type":"message_start","message":{"id":"msg_fixture","model":"claude-test","usage":{"input_tokens":10,"cache_read_input_tokens":25,"cache_creation_input_tokens":5}}}
+func TestAnthropicStreamCachedUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, initialCache, updatedCache string
+		read, written                    int
+	}{
+		{"retain unspecified counters", `25`, `"unspecified"`, 25, 5},
+		{"preserve exact starting counter", `9007199254740993`, `null`, 9007199254740993, 5},
+		{"preserve exact updated counters", `25`, `9007199254740993,"cache_creation_input_tokens":9007199254740995`, 9007199254740993, 9007199254740995},
+		{"retain last representable counter", `25`, `9223372036854775808`, 25, 5},
+		{"accept explicit zero", `25`, `0,"cache_creation_input_tokens":0`, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sse := `data: {"type":"message_start","message":{"id":"msg_fixture","model":"claude-test","usage":{"input_tokens":10,"cache_read_input_tokens":` + tc.initialCache + `,"cache_creation_input_tokens":5}}}
 
-data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":12,"output_tokens":6,"cache_read_input_tokens":"unspecified"}}
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":12,"output_tokens":6,"cache_read_input_tokens":` + tc.updatedCache + `}}
 
 data: {"type":"message_stop"}
 
 `
-	result, err := Decode("anthropic", strings.NewReader(sse), true, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.ID != "msg_fixture" || result.Model != "claude-test" || result.InputTokens != 42 || result.CacheRead != 25 || result.CacheWrite != 5 || result.OutputTokens != 6 {
-		t.Fatalf("unexpected completion usage: %+v", result)
+			result, err := Decode("anthropic", strings.NewReader(sse), true, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.ID != "msg_fixture" || result.Model != "claude-test" || result.InputTokens != 12+tc.read+tc.written || result.CacheRead != tc.read || result.CacheWrite != tc.written || result.OutputTokens != 6 {
+				t.Fatalf("unexpected completion usage: %+v", result)
+			}
+		})
 	}
 }
 

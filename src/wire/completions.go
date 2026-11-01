@@ -39,7 +39,7 @@ func Completions(r Request) Object {
 
 func completionsAssistant(m Message, ref string, idLimit int) Object {
 	msg := Object{"role": "assistant", "content": nil}
-	same := m.fromModel("openai-completions", ref)
+	fromModel := m.modelMatcher("openai-completions", ref)
 	var text strings.Builder
 	var calls []Object
 	for _, b := range m.Content {
@@ -47,7 +47,7 @@ func completionsAssistant(m Message, ref string, idLimit int) Object {
 		case "text":
 			text.WriteString(b.Text)
 		case "thinking":
-			if same {
+			if fromModel(b) {
 				switch b.ReasoningField {
 				case "reasoning_content", "reasoning", "reasoning_text":
 					msg[b.ReasoningField] = b.Thinking

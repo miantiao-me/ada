@@ -57,8 +57,9 @@ func responsesInput(r Request) []Object {
 				input = append(input, Object{"role": "user", "content": parts})
 			}
 		case "assistant":
-			same := m.fromModel("openai-responses", r.ModelRef)
+			fromModel := m.modelMatcher("openai-responses", r.ModelRef)
 			for _, b := range m.Content {
+				same := fromModel(b)
 				var item Object
 				switch b.Type {
 				case "thinking":

@@ -49,6 +49,17 @@ func NetworkErrorName(err error) string {
 	return ""
 }
 
+// DNSNotFoundErrorName returns the diagnostic from Oi's resolver on this platform.
+func DNSNotFoundErrorName(err error) string {
+	if dns, ok := errors.AsType[*net.DNSError](err); ok && dns.IsNotFound {
+		if runtime.GOOS == "linux" {
+			return "NoAddressReturned"
+		}
+		return "UnknownHostName"
+	}
+	return ""
+}
+
 // LastHTTPHeader returns the final occurrence of a single-valued response field.
 func LastHTTPHeader(header http.Header, name string) (value string, present bool) {
 	values := header.Values(name)

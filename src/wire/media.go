@@ -67,6 +67,9 @@ func ToolResultBlock(id, text string, isError bool, media []Block) Block {
 	for _, b := range media {
 		item := Attachment{MediaType: Str(b.Source["media_type"]), Data: Str(b.Source["data"]),
 			Name: cmp.Or(b.Title, b.Name, Str(b.Source["name"]))}
+		if item.MediaType == "" || item.Data == "" {
+			continue
+		}
 		switch b.Type {
 		case "image":
 			result.Images = append(result.Images, item)

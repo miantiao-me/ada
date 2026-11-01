@@ -19,6 +19,7 @@ type Object = map[string]any
 
 type Block struct {
 	Signature       string       `json:"signature,omitempty"`
+	ModelSource     *string      `json:"-"`
 	Opaque          Object       `json:"-"`
 	ItemID          string       `json:"_openai_id,omitempty"`
 	GeminiID        string       `json:"_gemini_id,omitempty"`
@@ -234,23 +235,23 @@ type Response struct {
 	InvalidInputs map[string]string `json:"invalid_inputs,omitempty"`
 }
 
-func (m Message) fromModel(api, ref string) bool {
-	if ref == "" {
-		return false
+func (m Message) modelMatcher(api, ref string) func(Block) bool {
+	target := api + "|" + ref
+	source := m.Source
+	if source == "" && m.Model == ref {
+		source = target
 	}
-	if m.Source == "" {
-		return m.Model == ref
-	}
-	producer, model, _ := strings.Cut(m.Source, "|")
-	if model != ref {
-		return false
-	}
-	if producer == "ada" {
+	if model, legacy := strings.CutPrefix(source, "ada|"); legacy && model == ref {
 		// Older sessions recorded just the model. Replay native state only
 		// when its saved fields identify the adapter that produced it.
-		producer = LegacyAssistantAPI(m.Content)
+		source = LegacyAssistantAPI(m.Content) + "|" + model
 	}
-	return producer == api
+	return func(block Block) bool {
+		if block.ModelSource != nil {
+			return ref != "" && *block.ModelSource == target
+		}
+		return ref != "" && source == target
+	}
 }
 
 // LegacyAssistantAPI identifies the adapter when the saved native fields agree.

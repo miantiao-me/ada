@@ -19,9 +19,10 @@ func Gemini(r Request) Object {
 		if role == "assistant" {
 			role = "model"
 		}
-		same := m.fromModel("google-generative-ai", r.ModelRef)
+		fromModel := m.modelMatcher("google-generative-ai", r.ModelRef)
 		parts := make([]Object, 0)
 		for _, b := range m.Content {
+			same := fromModel(b)
 			signature := ""
 			if same {
 				signature = cmp.Or(b.GeminiSignature, b.Signature)
