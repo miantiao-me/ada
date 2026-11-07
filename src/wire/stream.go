@@ -239,6 +239,7 @@ type decoder struct {
 	geminiCalls         int
 	geminiFinishReason  string
 	anthropicBlocks     map[int]*anthropicBlock
+	anthropicMaxIndex   int
 }
 
 func (d *decoder) invalidToolInput(id, raw string) {
@@ -327,10 +328,12 @@ func (d *decoder) model(id string) {
 
 func (d *decoder) handle(api string, o Object, stream bool) error {
 	typ := Str(o["type"])
-	if api == "anthropic" && typ == "error" {
+	// These streams identify errors by event type. An error field alone
+	// is a diagnostic only when decoding a standalone JSON response.
+	if api == "anthropic" && (stream || typ == "error") {
 		return d.handleAnthropic(o, stream)
 	}
-	if api == "responses" && (typ == "error" || typ == "response.failed") {
+	if api == "responses" && (stream || typ == "error" || typ == "response.failed" || o["status"] == "failed") {
 		return d.handleResponses(o, stream)
 	}
 	if v, present := o["error"]; v != nil || present && api == "gemini" {

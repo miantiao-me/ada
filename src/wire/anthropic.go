@@ -236,6 +236,7 @@ func (d *decoder) handleAnthropic(o Object, stream bool) error {
 			part := &anthropicBlock{}
 			part.text.WriteString(b.Text)
 			d.anthropicBlocks[i] = part
+			d.anthropicMaxIndex = max(d.anthropicMaxIndex, i)
 		}
 	case "content_block_delta":
 		d.anthropicDelta(i, Obj(o["delta"]))
@@ -299,7 +300,11 @@ func (d *decoder) startAnthropicBlock(i int, content Object) *Block {
 func (d *decoder) anthropicDelta(i int, delta Object) {
 	part := d.anthropicBlocks[i]
 	if part == nil {
-		return
+		if i >= d.anthropicMaxIndex {
+			return
+		}
+		// Deltas in a gap can be shown, but only a block start can create saved content.
+		part = &anthropicBlock{}
 	}
 	deltaType := Str(delta["type"])
 	switch deltaType {
@@ -313,7 +318,7 @@ func (d *decoder) anthropicDelta(i int, delta Object) {
 	case "signature_delta":
 		part.signature.WriteString(Str(delta["signature"]))
 	case "citations_delta":
-		if b, citation := d.blocks[i], delta["citation"]; b.Type == "text" && citation != nil {
+		if b, citation := d.blocks[i], delta["citation"]; b != nil && b.Type == "text" && citation != nil {
 			b.Citations = append(b.Citations, citation)
 		}
 	}
@@ -324,7 +329,6 @@ func (d *decoder) finishAnthropicBlock(i int) {
 	if part == nil {
 		return
 	}
-	delete(d.anthropicBlocks, i)
 	b := d.blocks[i]
 	switch b.Type {
 	case "text":
@@ -352,4 +356,5 @@ func (d *decoder) finishAnthropicBlock(i int) {
 			b.Input = argumentObject(input)
 		}
 	}
+	*part = anthropicBlock{}
 }

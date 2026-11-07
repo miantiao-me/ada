@@ -168,15 +168,9 @@ func (d *decoder) handleResponses(o Object, stream bool) error {
 		d.responseItem(idx).args.WriteString(Str(o["delta"]))
 	case "response.completed", "response.incomplete", "response.done":
 		d.done = true
-		d.finishResponses(Obj(o["response"]), stream)
+		return d.finishResponses(Obj(o["response"]), stream)
 	case "response.failed":
-		e := Obj(Obj(o["response"])["error"])
-		msg, ok := e["message"].(string)
-		if !ok {
-			msg = "unknown error"
-		}
-		d.retryableFailure = Str(e["code"]) == "server_error"
-		return fmt.Errorf("response failed: %s", msg)
+		return d.responseFailure(Obj(o["response"])["error"], "unknown error")
 	case "error":
 		// A gateway diagnostic can follow the failed response without changing its retry classification.
 		code, ok := o["code"].(string)
@@ -186,14 +180,30 @@ func (d *decoder) handleResponses(o Object, stream bool) error {
 		return fmt.Errorf("%s: %s", code, Str(o["message"]))
 	default:
 		if !stream {
-			d.finishResponses(o, false)
+			return d.finishResponses(o, false)
 		}
 	}
 	return nil
 }
 
-func (d *decoder) finishResponses(response Object, stream bool) {
+func (d *decoder) responseFailure(value any, fallback string) error {
+	problem := Obj(value)
+	message, ok := problem["message"].(string)
+	if !ok {
+		message = fallback
+	}
+	d.retryableFailure = Str(problem["code"]) == "server_error"
+	return fmt.Errorf("response failed: %s", message)
+}
+
+func (d *decoder) finishResponses(response Object, stream bool) error {
+	status := Str(response["status"])
 	if !stream {
+		// SSE failures are signaled by response.failed or error events.
+		if status == "failed" {
+			problem := response["error"]
+			return d.responseFailure(problem, cmp.Or(Str(problem), "unknown error"))
+		}
 		for idx, item := range Arr(response["output"]) {
 			d.finishResponsesItem(idx, Obj(item), false)
 		}
@@ -207,8 +217,9 @@ func (d *decoder) finishResponses(response Object, stream bool) {
 		d.result.OutputTokens = Int(usage["output_tokens"])
 		d.result.CacheRead = Int(Obj(usage["input_tokens_details"])["cached_tokens"])
 	}
-	d.responseStatus = Str(response["status"])
+	d.responseStatus = status
 	d.responseReason = Str(Obj(response["incomplete_details"])["reason"])
+	return nil
 }
 
 func (d *decoder) finishResponsesItem(idx int, item Object, stream bool) {

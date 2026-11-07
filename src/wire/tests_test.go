@@ -2,6 +2,7 @@ package wire
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -233,9 +234,13 @@ data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text
 
 data: {"type":"content_block_stop","index":1}
 
-data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":"Saved prefix."}}
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" Late."}}
 
-data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":" Partial."}}
+data: {"type":"content_block_start","index":3,"content_block":{"type":"text","text":"Saved prefix."}}
+
+data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":" Gap."}}
+
+data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":" Partial."}}
 
 data: {"type":"message_stop"}
 
@@ -251,7 +256,7 @@ data: {"type":"message_stop"}
 	if err != nil || len(res.Content) != 3 {
 		t.Fatalf("unexpected result: %+v, %v", res, err)
 	}
-	if text.String() != "reply. Partial." || thinking.String() != "reasoning" {
+	if text.String() != "reply. Late. Gap. Partial." || thinking.String() != "reasoning" {
 		t.Fatalf("live text = %q, thinking = %q", text.String(), thinking.String())
 	}
 	if res.Content[0].Thinking != "reasoning" || res.Content[0].Signature != "new_sig" ||
@@ -370,6 +375,7 @@ func TestStreamErrorsPreserveProviderDiagnostics(t *testing.T) {
 		{"responses", `{"type":"error","code":"invalid_argument","message":"Invalid option","error":{"message":"Envelope detail"}}`, "invalid_argument: Invalid option", false},
 		{"responses", `{"type":"error","code":"","message":"Invalid option"}`, ": Invalid option", false},
 		{"responses", `{"type":"response.failed","response":{"error":{"code":"invalid_argument","message":""}}}`, "response failed: ", false},
+		{"responses", `{"type":"response.failed","response":{"error":"Invalid option"}}`, "response failed: unknown error", false},
 		{"anthropic", `{"type":"error"}`, ": ", false},
 		{"anthropic", `{"type":"error","error":{"type":"overloaded_error","message":"Capacity reached"}}`, "overloaded_error: Capacity reached", true},
 		{"responses", `{"type":"response.failed","response":{"error":{"code":"server_error","message":"Capacity reached"}}}`, "response failed: Capacity reached", true},
@@ -378,6 +384,40 @@ func TestStreamErrorsPreserveProviderDiagnostics(t *testing.T) {
 			_, err := Decode(tc.api, strings.NewReader("data: "+tc.event+"\n\n"), true, nil)
 			if err == nil || err.Error() != tc.message || RetryableStreamError(err) != tc.retry {
 				t.Fatalf("got %v (retryable %t), want %q (retryable %t)", err, RetryableStreamError(err), tc.message, tc.retry)
+			}
+		})
+	}
+}
+
+func TestStreamErrorsUseProviderEventTypes(t *testing.T) {
+	const diagnostic = `{"error":{"message":"Untyped diagnostic."}}`
+	for _, tc := range []struct {
+		api, delta, completion string
+	}{
+		{"anthropic",
+			"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\"}}\n\n",
+			`{"type":"message_stop","error":{"message":"Terminal metadata."}}`},
+		{"responses",
+			"data: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial reply.\"}\n\n",
+			`{"type":"response.completed","response":{"status":"completed"},"error":{"message":"Terminal metadata."}}`},
+	} {
+		t.Run(tc.api, func(t *testing.T) {
+			stream := "data: " + diagnostic + "\n\n"
+			_, err := Decode(tc.api, strings.NewReader(stream), true, nil)
+			if !errors.Is(err, errIncompleteResponseStream) || !RetryableStreamError(err) {
+				t.Fatalf("error before output = %v, retryable = %t", err, RetryableStreamError(err))
+			}
+			_, err = Decode(tc.api, strings.NewReader(tc.delta+stream), true, nil)
+			if !errors.Is(err, errIncompleteResponseStream) || RetryableStreamError(err) {
+				t.Fatalf("error after output = %v, retryable = %t", err, RetryableStreamError(err))
+			}
+			_, err = Decode(tc.api, strings.NewReader(stream+"data: "+tc.completion+"\n\n"), true, nil)
+			if err != nil {
+				t.Fatalf("clean completion with unrelated diagnostics: %v", err)
+			}
+			_, err = Decode(tc.api, strings.NewReader(diagnostic), false, nil)
+			if err == nil || err.Error() != "Untyped diagnostic." {
+				t.Fatalf("standalone JSON error = %v", err)
 			}
 		})
 	}
@@ -651,6 +691,42 @@ func TestResponsesJSONDecodesCompleteOutput(t *testing.T) {
 	result, err := Decode("responses", strings.NewReader(reply), false, nil)
 	if err != nil || result.ID != "resp_1" || result.Stop != "end_turn" || len(result.Content) != 1 || result.Content[0].Text != "reply" {
 		t.Fatalf("unexpected JSON output: %+v, %v", result, err)
+	}
+}
+
+func TestResponsesRejectsFailedJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply, message string
+		retry                bool
+	}{
+		{"without error details", `{"status":"failed","output":[]}`, "response failed: unknown error", false},
+		{"with error details", `{"status":"failed","error":{"code":"server_error","message":"Capacity reached"}}`, "response failed: Capacity reached", true},
+		{"with error text", `{"status":"failed","error":"Model unavailable"}`, "response failed: Model unavailable", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Decode("responses", strings.NewReader(tc.reply), false, nil)
+			if err == nil || err.Error() != tc.message || RetryableStreamError(err) != tc.retry {
+				t.Fatalf("error = %v, retryable = %t, want %q, retryable = %t", err, RetryableStreamError(err), tc.message, tc.retry)
+			}
+		})
+	}
+}
+
+func TestResponsesTerminalEventKeepsCompletedItemsAndUsage(t *testing.T) {
+	const item = `data: {"type":"response.output_item.done","item":{"type":"message","content":[{"text":"Completed reply."}]}}
+
+`
+	const terminal = `data: {"response":{"status":"failed","error":{"code":"server_error","message":"Capacity reached"},"usage":{"input_tokens":12,"output_tokens":4}}}
+
+`
+	for _, event := range []string{"response.done", "response.completed", "response.incomplete"} {
+		t.Run(event, func(t *testing.T) {
+			result, err := Decode("responses", strings.NewReader(item+"event: "+event+"\n"+terminal), true, nil)
+			if err != nil || result.Stop != "end_turn" || result.InputTokens != 12 || result.OutputTokens != 4 ||
+				len(result.Content) != 1 || result.Content[0].Text != "Completed reply." {
+				t.Fatalf("completed response = %+v, error = %v", result, err)
+			}
+		})
 	}
 }
 
