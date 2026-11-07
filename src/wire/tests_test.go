@@ -527,6 +527,24 @@ data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2}}
 	}
 }
 
+func TestCompletionsPreservesSavedUserTextBoundaries(t *testing.T) {
+	request := Completions(Request{Messages: []Message{
+		{Role: "user", Content: []Block{{Type: "text"}}},
+		{Role: "user", Content: []Block{
+			{Type: "text"},
+			{Type: "text", Text: "First paragraph."},
+			{Type: "text"},
+			{Type: "text", Text: "Second paragraph."},
+			{Type: "text"},
+		}},
+	}})
+	messages := request["messages"].([]Object)
+	const want = "First paragraph.\n\n\n\nSecond paragraph.\n\n"
+	if len(messages) != 2 || messages[1]["content"] != want {
+		t.Fatalf("expected one user message containing %q, got %s", want, JSON(messages))
+	}
+}
+
 func TestCompletionsValidatesToolArgumentsBeforeRecording(t *testing.T) {
 	const duplicate = `{"path":"first.txt","path":"second.txt"}`
 	for _, tc := range []struct {
@@ -691,6 +709,25 @@ func TestResponsesJSONDecodesCompleteOutput(t *testing.T) {
 	result, err := Decode("responses", strings.NewReader(reply), false, nil)
 	if err != nil || result.ID != "resp_1" || result.Stop != "end_turn" || len(result.Content) != 1 || result.Content[0].Text != "reply" {
 		t.Fatalf("unexpected JSON output: %+v, %v", result, err)
+	}
+}
+
+func TestResponsesRetriesPendingJSON(t *testing.T) {
+	for _, tc := range []struct{ status, output string }{
+		{"queued", `[]`},
+		{"in_progress", `[{"type":"message","status":"in_progress","content":[{"type":"output_text","text":"Unfinished reply."}]}]`},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			reply := `{"id":"resp_1","object":"response","status":"` + tc.status + `","error":null,"output":` + tc.output + `}`
+			var emitted []string
+			result, err := Decode("responses", strings.NewReader(reply), false, func(_, text string) {
+				emitted = append(emitted, text)
+			})
+			if err == nil || !RetryableStreamError(err) || len(emitted) != 0 || len(result.Content) != 0 {
+				t.Fatalf("pending response = %+v, emitted = %q, error = %v, retryable = %t",
+					result, emitted, err, RetryableStreamError(err))
+			}
+		})
 	}
 }
 
@@ -870,6 +907,27 @@ func TestGeminiCopiesAndCleansToolSchema(t *testing.T) {
 	}
 	if JSON(schema) != original {
 		t.Fatalf("provider conversion mutated the saved tool schema: %s", JSON(schema))
+	}
+}
+
+func TestResponsesModelNotFoundRequiresNoOutput(t *testing.T) {
+	const failed = "event: response.failed\ndata: {\"response\":{\"error\":{\"code\":\"model_not_found\",\"message\":\"Model unavailable.\"}}}\n\n"
+	const diagnostic = "data: {\"type\":\"error\",\"code\":\"model_not_found\",\"message\":\"Model unavailable.\"}\n\n"
+	const partial = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial reply.\"}\n\n"
+	for _, tc := range []struct {
+		name, stream string
+		want         bool
+	}{
+		{"response failed", failed, true},
+		{"gateway diagnostic", diagnostic, true},
+		{"after a text delta", partial + failed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Decode("responses", strings.NewReader(tc.stream), true, nil)
+			if _, unavailable := errors.AsType[ModelNotFoundError](err); err == nil || unavailable != tc.want {
+				t.Fatalf("error = %T %v, want a model rejection: %t", err, err, tc.want)
+			}
+		})
 	}
 }
 

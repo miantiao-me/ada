@@ -70,14 +70,15 @@ func completionsAssistant(m Message, ref string, idLimit int) Object {
 }
 
 func appendCompletionsUser(messages []Object, blocks []Block, idLimit int) []Object {
-	var text []string
+	var text strings.Builder
 	var media, toolMedia []Object
 	for _, b := range blocks {
 		switch b.Type {
 		case "text":
-			if b.Text != "" {
-				text = append(text, b.Text)
+			if text.Len() > 0 {
+				text.WriteString("\n\n")
 			}
+			text.WriteString(b.Text)
 		case "tool_result":
 			id := toolID(b.ToolID, idLimit)
 			output, attached := b.ToolResultContent()
@@ -112,7 +113,7 @@ func appendCompletionsUser(messages []Object, blocks []Block, idLimit int) []Obj
 	if len(toolMedia) > 0 {
 		messages = append(messages, Object{"role": "user", "content": toolMedia})
 	}
-	prompt := strings.Join(text, "\n\n")
+	prompt := text.String()
 	if len(media) > 0 {
 		if prompt != "" {
 			media = append([]Object{{"type": "text", "text": prompt}}, media...)

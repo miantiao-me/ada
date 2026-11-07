@@ -177,6 +177,7 @@ func (d *decoder) handleResponses(o Object, stream bool) error {
 		if !ok {
 			code = "error"
 		}
+		d.modelNotFound = d.modelNotFound || code == "model_not_found"
 		return fmt.Errorf("%s: %s", code, Str(o["message"]))
 	default:
 		if !stream {
@@ -192,17 +193,23 @@ func (d *decoder) responseFailure(value any, fallback string) error {
 	if !ok {
 		message = fallback
 	}
-	d.retryableFailure = Str(problem["code"]) == "server_error"
+	code := Str(problem["code"])
+	d.retryableFailure = code == "server_error"
+	d.modelNotFound = code == "model_not_found"
 	return fmt.Errorf("response failed: %s", message)
 }
 
 func (d *decoder) finishResponses(response Object, stream bool) error {
 	status := Str(response["status"])
 	if !stream {
-		// SSE failures are signaled by response.failed or error events.
-		if status == "failed" {
+		switch status {
+		case "failed":
 			problem := response["error"]
 			return d.responseFailure(problem, cmp.Or(Str(problem), "unknown error"))
+		case "queued", "in_progress":
+			// A gateway may return a pending snapshot in place of the stream.
+			d.retryableFailure = true
+			return errIncompleteResponseStream
 		}
 		for idx, item := range Arr(response["output"]) {
 			d.finishResponsesItem(idx, Obj(item), false)

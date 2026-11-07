@@ -20,6 +20,9 @@ type retryableStreamError struct{ error }
 
 func (e retryableStreamError) Unwrap() error { return e.error }
 
+// ModelNotFoundError reports an explicit model rejection before the stream produced output.
+type ModelNotFoundError struct{ error }
+
 // RetryableStreamError reports whether the stream failed before producing output
 // and the failure can be retried.
 func RetryableStreamError(err error) bool {
@@ -181,6 +184,9 @@ func (d *decoder) decodeStream(api string, reader io.Reader) error {
 	}
 	flush()
 	if providerErr != nil {
+		if d.modelNotFound && !d.gotOutput {
+			return ModelNotFoundError{providerErr}
+		}
 		return d.streamError(providerErr, d.retryableFailure)
 	}
 	if !d.done {
@@ -227,6 +233,7 @@ type decoder struct {
 	responseItems       map[int]*responseItem
 	responseStatus      string
 	responseReason      string
+	modelNotFound       bool
 	result              Response
 	emit                Emit
 	batchDeltas         bool

@@ -218,6 +218,8 @@ type Request struct {
 	Stream, Fast          bool
 	Messages              []Message
 	Tools                 []Tool
+	// Keep hook fields that provider request builders don't represent.
+	ReplayMessages []any
 }
 type Response struct {
 	CacheRead     int
@@ -336,6 +338,9 @@ var jsonControlEscapes = strings.NewReplacer(`\\`, `\\`, `\b`, `\u0008`, `\f`, `
 
 // EscapeJSONControls uses Oi's spelling for control characters in encoded JSON.
 func EscapeJSONControls(encoded string) string {
+	if !strings.Contains(encoded, `\b`) && !strings.Contains(encoded, `\f`) && !strings.ContainsRune(encoded, '\x7f') {
+		return encoded
+	}
 	return jsonControlEscapes.Replace(encoded)
 }
 
