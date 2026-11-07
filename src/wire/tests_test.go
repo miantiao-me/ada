@@ -3,6 +3,7 @@ package wire
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -712,19 +713,22 @@ func TestResponsesJSONDecodesCompleteOutput(t *testing.T) {
 	}
 }
 
-func TestResponsesRetriesPendingJSON(t *testing.T) {
-	for _, tc := range []struct{ status, output string }{
-		{"queued", `[]`},
-		{"in_progress", `[{"type":"message","status":"in_progress","content":[{"type":"output_text","text":"Unfinished reply."}]}]`},
+func TestResponsesRetriesUnfinishedJSON(t *testing.T) {
+	for _, tc := range []struct{ name, reply string }{
+		{"queued", `{"id":"resp_1","object":"response","status":"queued","error":null,"output":[]}`},
+		{"in progress", `{"id":"resp_1","object":"response","status":"in_progress","error":null,"output":[{"type":"message","status":"in_progress","content":[{"type":"output_text","text":"Unfinished reply."}]}]}`},
+		{"gateway envelope", `{"service":"gateway","message":"Service warming up."}`},
+		{"creation event", `{"type":"response.created","response":{"id":"resp_1"}}`},
+		{"standalone delta", `{"type":"response.output_text.delta","delta":"Unfinished reply."}`},
+		{"truncated JSON", `{"object":"response","status":`},
 	} {
-		t.Run(tc.status, func(t *testing.T) {
-			reply := `{"id":"resp_1","object":"response","status":"` + tc.status + `","error":null,"output":` + tc.output + `}`
+		t.Run(tc.name, func(t *testing.T) {
 			var emitted []string
-			result, err := Decode("responses", strings.NewReader(reply), false, func(_, text string) {
+			result, err := Decode("responses", strings.NewReader(tc.reply), false, func(_, text string) {
 				emitted = append(emitted, text)
 			})
-			if err == nil || !RetryableStreamError(err) || len(emitted) != 0 || len(result.Content) != 0 {
-				t.Fatalf("pending response = %+v, emitted = %q, error = %v, retryable = %t",
+			if !errors.Is(err, errIncompleteResponseStream) || !RetryableStreamError(err) || len(emitted) != 0 || len(result.Content) != 0 {
+				t.Fatalf("unfinished response = %+v, emitted = %q, error = %v, retryable = %t",
 					result, emitted, err, RetryableStreamError(err))
 			}
 		})
@@ -753,17 +757,20 @@ func TestResponsesTerminalEventKeepsCompletedItemsAndUsage(t *testing.T) {
 	const item = `data: {"type":"response.output_item.done","item":{"type":"message","content":[{"text":"Completed reply."}]}}
 
 `
-	const terminal = `data: {"response":{"status":"failed","error":{"code":"server_error","message":"Capacity reached"},"usage":{"input_tokens":12,"output_tokens":4}}}
+	const terminal = `data: {"response":{"status":"failed","error":{"code":"%s","message":"Backend diagnostic"},"usage":{"input_tokens":12,"output_tokens":4}}}
 
 `
 	for _, event := range []string{"response.done", "response.completed", "response.incomplete"} {
-		t.Run(event, func(t *testing.T) {
-			result, err := Decode("responses", strings.NewReader(item+"event: "+event+"\n"+terminal), true, nil)
-			if err != nil || result.Stop != "end_turn" || result.InputTokens != 12 || result.OutputTokens != 4 ||
-				len(result.Content) != 1 || result.Content[0].Text != "Completed reply." {
-				t.Fatalf("completed response = %+v, error = %v", result, err)
-			}
-		})
+		for _, code := range []string{"server_error", "model_not_found"} {
+			t.Run(event+"/"+code, func(t *testing.T) {
+				stream := item + "event: " + event + "\n" + fmt.Sprintf(terminal, code)
+				result, err := Decode("responses", strings.NewReader(stream), true, nil)
+				if err != nil || result.Stop != "end_turn" || result.InputTokens != 12 || result.OutputTokens != 4 ||
+					len(result.Content) != 1 || result.Content[0].Text != "Completed reply." {
+					t.Fatalf("completed response = %+v, error = %v", result, err)
+				}
+			})
+		}
 	}
 }
 
@@ -912,18 +919,23 @@ func TestGeminiCopiesAndCleansToolSchema(t *testing.T) {
 
 func TestResponsesModelNotFoundRequiresNoOutput(t *testing.T) {
 	const failed = "event: response.failed\ndata: {\"response\":{\"error\":{\"code\":\"model_not_found\",\"message\":\"Model unavailable.\"}}}\n\n"
+	const failedBody = `{"status":"failed","error":{"code":"model_not_found","message":"Model unavailable."}}`
+	const done = "event: response.done\ndata: " + `{"response":` + failedBody + `}` + "\n\n"
 	const diagnostic = "data: {\"type\":\"error\",\"code\":\"model_not_found\",\"message\":\"Model unavailable.\"}\n\n"
 	const partial = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial reply.\"}\n\n"
 	for _, tc := range []struct {
-		name, stream string
-		want         bool
+		name, body   string
+		stream, want bool
 	}{
-		{"response failed", failed, true},
-		{"gateway diagnostic", diagnostic, true},
-		{"after a text delta", partial + failed, false},
+		{"response failed", failed, true, true},
+		{"gateway diagnostic", diagnostic, true, true},
+		{"failed JSON response", failedBody, false, true},
+		{"failed terminal event", done, true, true},
+		{"after a text delta", partial + failed, true, false},
+		{"terminal event after a text delta", partial + done, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Decode("responses", strings.NewReader(tc.stream), true, nil)
+			_, err := Decode("responses", strings.NewReader(tc.body), tc.stream, nil)
 			if _, unavailable := errors.AsType[ModelNotFoundError](err); err == nil || unavailable != tc.want {
 				t.Fatalf("error = %T %v, want a model rejection: %t", err, err, tc.want)
 			}

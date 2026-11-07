@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -332,6 +333,44 @@ func argumentObject(input Object) Object {
 func JSON(v any) string {
 	data, _ := EncodeJSON(v)
 	return string(data)
+}
+
+// NormalizeJSONNumbers matches Oi's number spelling. It copies containers when clone is true.
+func NormalizeJSONNumbers(value any, clone bool) any {
+	switch value := value.(type) {
+	case []any:
+		if clone {
+			value = slices.Clone(value)
+		}
+		for i, item := range value {
+			value[i] = NormalizeJSONNumbers(item, clone)
+		}
+		return value
+	case map[string]any:
+		if clone {
+			value = maps.Clone(value)
+		}
+		for key, item := range value {
+			value[key] = NormalizeJSONNumbers(item, clone)
+		}
+		return value
+	case json.Number:
+		text := value.String()
+		// Oi keeps integer tokens and numbers outside the finite range.
+		// Parsed floats are written in decimal notation.
+		if text != "-0" && !strings.ContainsAny(text, ".eE") {
+			return value
+		}
+		f, err := value.Float64()
+		if err != nil {
+			return value
+		}
+		if f == math.Trunc(f) && math.Abs(f) < 1e15 {
+			return json.Number(strconv.FormatInt(int64(f), 10) + ".0")
+		}
+		return json.Number(strconv.FormatFloat(f, 'f', -1, 64))
+	}
+	return value
 }
 
 var jsonControlEscapes = strings.NewReplacer(`\\`, `\\`, `\b`, `\u0008`, `\f`, `\u000c`, "\x7f", `\u007f`)

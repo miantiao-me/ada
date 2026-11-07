@@ -20,7 +20,7 @@ type retryableStreamError struct{ error }
 
 func (e retryableStreamError) Unwrap() error { return e.error }
 
-// ModelNotFoundError reports an explicit model rejection before the stream produced output.
+// ModelNotFoundError reports an explicit model rejection before any output.
 type ModelNotFoundError struct{ error }
 
 // RetryableStreamError reports whether the stream failed before producing output
@@ -44,6 +44,9 @@ func Decode(api string, reader io.Reader, stream bool, emit Emit) (Response, err
 	} else {
 		var frame json.RawMessage
 		if err := json.NewDecoder(reader).Decode(&frame); err != nil {
+			if api == "responses" && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+				return Response{}, d.streamError(errIncompleteResponseStream, true)
+			}
 			return Response{}, err
 		}
 		if !ValidJSONDocument(frame) {
@@ -54,7 +57,7 @@ func Decode(api string, reader io.Reader, stream bool, emit Emit) (Response, err
 			return Response{}, err
 		}
 		if err := d.handle(api, o, false); err != nil {
-			return Response{}, d.streamError(err, d.retryableFailure)
+			return Response{}, d.providerError(err)
 		}
 	}
 	if api == "gemini" {
@@ -184,10 +187,7 @@ func (d *decoder) decodeStream(api string, reader io.Reader) error {
 	}
 	flush()
 	if providerErr != nil {
-		if d.modelNotFound && !d.gotOutput {
-			return ModelNotFoundError{providerErr}
-		}
-		return d.streamError(providerErr, d.retryableFailure)
+		return d.providerError(providerErr)
 	}
 	if !d.done {
 		return d.streamError(errIncompleteResponseStream, true)
@@ -261,6 +261,13 @@ func (d *decoder) streamError(err error, retryable bool) error {
 		return retryableStreamError{err}
 	}
 	return err
+}
+
+func (d *decoder) providerError(err error) error {
+	if d.modelNotFound && !d.gotOutput {
+		return ModelNotFoundError{err}
+	}
+	return d.streamError(err, d.retryableFailure)
 }
 
 func (d *decoder) block(i int, t string) *decodedBlock {
@@ -347,6 +354,8 @@ func (d *decoder) handle(api string, o Object, stream bool) error {
 		e := Obj(v)
 		msg := Str(e["message"])
 		switch api {
+		case "responses":
+			d.modelNotFound = e["code"] == "model_not_found"
 		case "completions":
 			return fmt.Errorf("provider error: %s", cmp.Or(msg, JSON(v)))
 		case "gemini":

@@ -251,8 +251,10 @@ func decodeHTTPBody(res *http.Response, accepted string, mode httpBodyMode) erro
 	if mode != httpBodyDefault && slices.Contains(res.TransferEncoding, "chunked") {
 		res.Body = chunkedHTTPBody{res.Body}
 	}
-	if encoding == "identity" || res.StatusCode == http.StatusNotModified ||
-		res.StatusCode == http.StatusNoContent && (encoding == "zstd" || encoding == "compress") ||
+	bodyless := res.StatusCode == http.StatusNoContent || res.StatusCode == http.StatusNotModified
+	// The release reader still checks for a gzip or deflate stream on a 304.
+	if encoding == "identity" || res.StatusCode == http.StatusNotModified && mode != httpBodyRelease ||
+		bodyless && (encoding == "zstd" || encoding == "compress") ||
 		res.Request != nil && res.Request.Method == http.MethodHead {
 		return nil
 	}

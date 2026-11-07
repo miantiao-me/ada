@@ -133,8 +133,27 @@ func (d *decoder) responseItem(idx int) *responseItem {
 }
 
 func (d *decoder) handleResponses(o Object, stream bool) error {
-	idx := min(max(Int(o["output_index"]), 0), 1<<20)
 	typ := Str(o["type"])
+	switch typ {
+	case "response.completed", "response.incomplete", "response.done":
+		d.done = true
+		return d.finishResponses(Obj(o["response"]), stream)
+	case "response.failed":
+		return d.responseFailure(Obj(o["response"])["error"], "unknown error")
+	case "error":
+		// A gateway diagnostic can follow the failed response without changing its retry classification.
+		code, ok := o["code"].(string)
+		if !ok {
+			code = "error"
+		}
+		d.modelNotFound = d.modelNotFound || code == "model_not_found"
+		return fmt.Errorf("%s: %s", code, Str(o["message"]))
+	}
+	if !stream {
+		// A standalone delta cannot complete a request or be emitted before a retry.
+		return d.finishResponses(o, false)
+	}
+	idx := min(max(Int(o["output_index"]), 0), 1<<20)
 	switch typ {
 	case "response.created", "response.in_progress":
 		response := Obj(o["response"])
@@ -163,26 +182,9 @@ func (d *decoder) handleResponses(o Object, stream bool) error {
 			d.toolStart()
 		}
 	case "response.output_item.done":
-		d.finishResponsesItem(idx, Obj(o["item"]), stream)
+		d.finishResponsesItem(idx, Obj(o["item"]), true)
 	case "response.function_call_arguments.delta":
 		d.responseItem(idx).args.WriteString(Str(o["delta"]))
-	case "response.completed", "response.incomplete", "response.done":
-		d.done = true
-		return d.finishResponses(Obj(o["response"]), stream)
-	case "response.failed":
-		return d.responseFailure(Obj(o["response"])["error"], "unknown error")
-	case "error":
-		// A gateway diagnostic can follow the failed response without changing its retry classification.
-		code, ok := o["code"].(string)
-		if !ok {
-			code = "error"
-		}
-		d.modelNotFound = d.modelNotFound || code == "model_not_found"
-		return fmt.Errorf("%s: %s", code, Str(o["message"]))
-	default:
-		if !stream {
-			return d.finishResponses(o, false)
-		}
 	}
 	return nil
 }
@@ -201,17 +203,19 @@ func (d *decoder) responseFailure(value any, fallback string) error {
 
 func (d *decoder) finishResponses(response Object, stream bool) error {
 	status := Str(response["status"])
+	problem := response["error"]
+	// A terminal event can carry failure metadata after sending a completed item.
+	if status == "failed" && (!stream || len(d.blocks) == 0 && Str(Obj(problem)["code"]) == "model_not_found") {
+		return d.responseFailure(problem, cmp.Or(Str(problem), "unknown error"))
+	}
 	if !stream {
-		switch status {
-		case "failed":
-			problem := response["error"]
-			return d.responseFailure(problem, cmp.Or(Str(problem), "unknown error"))
-		case "queued", "in_progress":
-			// A gateway may return a pending snapshot in place of the stream.
+		output := Arr(response["output"])
+		if status != "completed" && status != "incomplete" && (status != "" || len(output) == 0) {
+			// Without a terminal status, gateways can still return a complete output array.
 			d.retryableFailure = true
 			return errIncompleteResponseStream
 		}
-		for idx, item := range Arr(response["output"]) {
+		for idx, item := range output {
 			d.finishResponsesItem(idx, Obj(item), false)
 		}
 		d.result.ID = cmp.Or(d.result.ID, Str(response["id"]))
