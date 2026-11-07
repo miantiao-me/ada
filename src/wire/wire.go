@@ -335,6 +335,11 @@ func JSON(v any) string {
 	return string(data)
 }
 
+// EscapedJSON uses the same control escapes for outbound messages and their token estimates.
+func EscapedJSON(v any) string {
+	return EscapeJSONControls(JSON(v))
+}
+
 // NormalizeJSONNumbers matches Oi's number spelling. It copies containers when clone is true.
 func NormalizeJSONNumbers(value any, clone bool) any {
 	switch value := value.(type) {
@@ -408,6 +413,33 @@ func ParseExact(data []byte) Object {
 		return Object{}
 	}
 	return out
+}
+
+// ReadObjectFields visits fields in source order, including repeated names.
+// The raw bytes are valid until the next callback. Non-objects have no fields.
+func ReadObjectFields(data []byte, readField func(string, json.RawMessage) error) error {
+	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte{'{'}) {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if _, err := decoder.Token(); err != nil {
+		return err
+	}
+	var value json.RawMessage
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+		if err := readField(key.(string), value); err != nil {
+			return err
+		}
+	}
+	_, err := decoder.Token()
+	return err
 }
 
 // UnmarshalExact keeps number literals when decoding into interface values.

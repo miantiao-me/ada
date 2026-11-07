@@ -73,7 +73,7 @@ func responsesInput(r Request) []Object {
 					}
 					item = Object{"type": "message", "role": "assistant", "content": []Object{{"type": "output_text", "text": b.Text}}, "status": "completed"}
 				case "tool_use":
-					item = Object{"type": "function_call", "call_id": toolID(b.ID, 64), "name": b.Name, "arguments": EscapeJSONControls(JSON(b.ToolInput()))}
+					item = Object{"type": "function_call", "call_id": toolID(b.ID, 64), "name": b.Name, "arguments": EscapedJSON(b.ToolInput())}
 				default:
 					continue
 				}

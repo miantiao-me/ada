@@ -54,7 +54,7 @@ func completionsAssistant(m Message, ref string, idLimit int) Object {
 				}
 			}
 		case "tool_use":
-			calls = append(calls, Object{"id": toolID(b.ID, idLimit), "type": "function", "function": Object{"name": b.Name, "arguments": EscapeJSONControls(JSON(b.ToolInput()))}})
+			calls = append(calls, Object{"id": toolID(b.ID, idLimit), "type": "function", "function": Object{"name": b.Name, "arguments": EscapedJSON(b.ToolInput())}})
 		}
 	}
 	if text.Len() == 0 && len(calls) == 0 {

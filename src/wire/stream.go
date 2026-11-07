@@ -8,7 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -65,14 +66,9 @@ func Decode(api string, reader io.Reader, stream bool, emit Emit) (Response, err
 			return d.result, err
 		}
 	}
-	keys := make([]int, 0, len(d.blocks))
-	for i := range d.blocks {
-		keys = append(keys, i)
-	}
-	sort.Ints(keys)
-	d.result.Content = make([]Block, 0, len(keys))
+	d.result.Content = make([]Block, 0, len(d.blocks))
 	inferStop := api != "anthropic" || !stream
-	for _, i := range keys {
+	for _, i := range slices.Sorted(maps.Keys(d.blocks)) {
 		b := d.blocks[i]
 		if b.Type == "tool_use" {
 			if inferStop && (d.result.Stop == "" || d.result.Stop == "end_turn") {
