@@ -1,0 +1,551 @@
+package ada
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/miantiao-me/ada/src/wire"
+)
+
+type RewindResult struct {
+	Head      string   `json:"head"`
+	Restored  []string `json:"restored"`
+	Conflicts []string `json:"conflicts"`
+	Failed    []string `json:"failed"`
+}
+
+func (r RewindResult) Summary(cwd string) string {
+	paths := func(files []string) string {
+		names := make([]string, 0, len(files))
+		separators := "/"
+		if runtime.GOOS == "windows" {
+			separators = `/\`
+		}
+		base := strings.TrimRight(cwd, separators)
+		for _, file := range files {
+			if suffix, ok := strings.CutPrefix(file, base); cwd != "" && ok && len(suffix) > 1 && os.IsPathSeparator(suffix[0]) {
+				file = suffix[1:]
+			}
+			names = append(names, file)
+		}
+		return strings.Join(names, " ")
+	}
+	word := func(n int) string {
+		if n == 1 {
+			return "file"
+		}
+		return "files"
+	}
+	var parts []string
+	if n := len(r.Restored); n > 0 {
+		parts = append(parts, fmt.Sprintf("restored %d %s: %s", n, word(n), paths(r.Restored)))
+	}
+	if n := len(r.Conflicts); n > 0 {
+		parts = append(parts, fmt.Sprintf("left %d %s alone (changed since ada wrote them; use --force): %s", n, word(n), paths(r.Conflicts)))
+	}
+	if len(r.Failed) > 0 {
+		parts = append(parts, "could not restore: "+paths(r.Failed))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (k *Kernel) Rewind(sid, id string, files, force bool) (RewindResult, error) {
+	r := RewindResult{id, []string{}, []string{}, []string{}}
+	s, err := k.Store.Session(sid)
+	if err != nil {
+		return r, err
+	}
+	if k.Store.readOnly {
+		return r, errors.New("attempt to write a readonly database")
+	}
+	k.mu.Lock()
+	if k.sessionBusyLocked(s.ID, Prompt{allowQueuedSubagent: true}) || k.ctx.Err() != nil {
+		k.mu.Unlock()
+		return r, ErrBusy
+	}
+	done := make(chan struct{})
+	k.rewinds[s.ID] = done
+	k.wg.Add(1)
+	k.mu.Unlock()
+	defer func() {
+		k.mu.Lock()
+		delete(k.rewinds, s.ID)
+		k.advanceSessionLocked(s.ID, nil)
+		if child := k.agentJobs[s.ID]; child != nil && child.state == agentQueued {
+			k.scheduleAgentsLocked(nil, nil)
+		}
+		close(done)
+		k.mu.Unlock()
+		k.wg.Done()
+	}()
+	if id != "" {
+		e, err := k.Store.ResolveEvent(id)
+		if err != nil {
+			return r, err
+		}
+		if e.Session != s.ID {
+			return r, ErrNotFound
+		}
+		id, r.Head = e.ID, e.ID
+	}
+	if !files {
+		return r, k.Store.MoveHead(s.ID, id)
+	}
+	from, err := k.Store.Events(s.ID, true)
+	if err != nil {
+		return r, err
+	}
+	to, err := k.Store.eventPath(id)
+	if err != nil {
+		return r, err
+	}
+	common := 0
+	for common < len(from) && common < len(to) && from[common].ID == to[common].ID {
+		common++
+	}
+	workspaces := map[string]string{}
+	undo, err := k.rewindChanges(from[common:], workspaces)
+	if err != nil {
+		return r, err
+	}
+	redo, err := k.rewindChanges(to[common:], workspaces)
+	if err != nil {
+		return r, err
+	}
+	if len(undo)+len(redo) == 0 {
+		return r, k.Store.MoveHead(s.ID, id)
+	}
+
+	cwd := k.sessionWorkspace(s.CWD)
+	roots := append([]string{cwd}, canonicalFileRoots(k.CWD, k.Config.configuredWriteRoots())...)
+	data := rewindDataRoot(k.Config.env.absoluteFilePath(k.CWD, k.Config.env.dataDir()))
+	k.files.Lock()
+	defer k.files.Unlock()
+	targets := map[string]rewindLocation{}
+	for _, changes := range [][]Change{undo, redo} {
+		for i := range changes {
+			path := changes[i].Path
+			target, checked := targets[path]
+			if !checked {
+				target = rewindTarget(cwd, data, roots, path)
+				targets[path] = target
+			}
+			// Preserve edits through directory aliases as separate actions. An
+			// undo must restore the ancestor's contents before a redo uses its alias.
+			parent := hardLinkNameKey(filepath.Dir(filepath.Clean(path)))
+			if target.path != "" && parent == hardLinkNameKey(filepath.Dir(target.path)) {
+				if _, known := targets[target.path]; !known {
+					targets[target.path] = target
+				}
+				changes[i].Path = target.path
+			}
+		}
+	}
+	insideRoots := func(path string) bool {
+		location := rewindTarget(cwd, data, roots, path)
+		return location.path == path && !location.parentUnavailable
+	}
+	groupCaseAliases(undo, redo, targets)
+	groupLinkedRewindChanges(undo, redo, roots, insideRoots)
+	plan := rewindPlan(undo, redo)
+	plannedPaths := map[string][]string{}
+	for _, f := range plan {
+		if path := targets[f.path].path; path != "" {
+			key := strings.ToUpper(path)
+			plannedPaths[key] = append(plannedPaths[key], path)
+		}
+	}
+	preserveAlias := func(path string) bool {
+		// An in-place write must not also change a name with its own restore action.
+		return insideRoots(path) && !slices.ContainsFunc(plannedPaths[strings.ToUpper(path)], func(planned string) bool {
+			return path == planned || sameRewindEntry(path, planned)
+		})
+	}
+	for _, f := range plan {
+		if f.now.equal(f.target) {
+			continue
+		}
+		location := targets[f.path]
+		if location.path == "" {
+			r.Failed = append(r.Failed, f.path)
+			continue
+		}
+		f.path = location.path
+		matches, err := f.restore(k.Store, force, location.parentUnavailable, roots, preserveAlias)
+		switch {
+		case err != nil:
+			r.Failed = append(r.Failed, location.reportPath)
+		case !matches:
+			r.Conflicts = append(r.Conflicts, location.reportPath)
+		default:
+			r.Restored = append(r.Restored, location.reportPath)
+		}
+	}
+	return r, k.Store.MoveHead(s.ID, id)
+}
+
+func (k *Kernel) rewindChanges(events []Event, workspaces map[string]string) ([]Change, error) {
+	s := k.Store
+	var changes []Change
+	var collect func([]Event, int) error
+	collect = func(events []Event, depth int) error {
+		for _, e := range events {
+			if !snapshotChangeEvent(e.Kind) || !wire.ValidJSONDocument(e.Payload) {
+				continue
+			}
+			payload := configObject(e.Payload)
+			if snapshots := payload["files"]; len(snapshots) != 0 {
+				files, err := fileChanges(snapshots, e.snapshotReferences)
+				if err != nil {
+					return err
+				}
+				if len(files) > 0 {
+					cwd, err := k.rewindWorkspace(e.Session, workspaces)
+					if err != nil {
+						return err
+					}
+					for _, file := range files {
+						if cwd != "" {
+							if rel := file.relativePath(cwd); rel != "" {
+								if runtime.GOOS == "windows" && file.Rel != nil {
+									file.Path = strings.TrimRight(cwd, `\/`) + `\` + *file.Rel
+								} else {
+									file.Path = joinPathSpelling(cwd, filepath.FromSlash(rel))
+								}
+							}
+						}
+						if file.Path != "" {
+							changes = append(changes, file)
+						}
+					}
+				}
+			}
+			childID := configString(payload["child"])
+			if childID == "" || e.Kind == "agent_report" || depth > 8 {
+				continue
+			}
+			child, err := s.Session(childID)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if child.ID != childID || child.ParentSession != e.Session {
+				continue
+			}
+			// Oi follows the child's whole event tree, including edits from later direct turns.
+			childEvents, err := s.Events(child.ID, false)
+			if err != nil {
+				return err
+			}
+			if err := collect(childEvents, depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := collect(events, 0); err != nil {
+		return nil, err
+	}
+	return changes, nil
+}
+
+func (k *Kernel) rewindWorkspace(id string, cwds map[string]string) (string, error) {
+	if cwd, found := cwds[id]; found {
+		return cwd, nil
+	}
+	session, err := k.Store.Session(id)
+	if err != nil {
+		return "", err
+	}
+	cwd := ""
+	// Oi stores the receiving workspace on the session when it imports a checkpoint.
+	// A workspace path from another platform still needs a local override.
+	if session.CWD != "" && (filepath.IsAbs(session.CWD) ||
+		!strings.HasPrefix(session.CWD, "/") && !windowsCheckpointPath(session.CWD)) {
+		cwd = k.sessionWorkspace(session.CWD)
+	}
+	cwds[id] = cwd
+	return cwd, nil
+}
+
+type rewindState struct {
+	content []byte
+	exists  bool
+	missing string
+}
+
+func (s rewindState) matches(content []byte) bool {
+	if s.missing != "" {
+		return s.missing == snapshotHash(content)
+	}
+	return bytes.Equal(s.content, content)
+}
+
+func (s rewindState) equal(other rewindState) bool {
+	if s.exists != other.exists {
+		return false
+	}
+	if !s.exists {
+		return true
+	}
+	if s.missing != "" && other.missing != "" {
+		return s.missing == other.missing
+	}
+	if other.missing != "" {
+		return other.matches(s.content)
+	}
+	return s.matches(other.content)
+}
+
+type rewindFile struct {
+	path        string
+	now, target rewindState
+}
+
+func groupCaseAliases(undo, redo []Change, targets map[string]rewindLocation) {
+	names := map[string]string{}
+	for _, changes := range [][]Change{undo, redo} {
+		for i := range changes {
+			path := changes[i].Path
+			location := targets[path]
+			if location.path != path || location.parentUnavailable {
+				continue
+			}
+			key := strings.ToUpper(path)
+			first, seen := names[key]
+			if !seen {
+				names[key] = path
+			} else if first != path && sameRewindEntry(first, path) {
+				changes[i].Path = first
+			}
+		}
+	}
+}
+
+func sameRewindEntry(first, second string) bool {
+	a, errA := os.Lstat(first)
+	b, errB := os.Lstat(second)
+	if errA != nil || errB != nil || !a.Mode().IsRegular() || !os.SameFile(a, b) {
+		return false
+	}
+	dir, otherDir := filepath.Dir(first), filepath.Dir(second)
+	if dir != otherDir {
+		a, errA := os.Stat(dir)
+		b, errB := os.Stat(otherDir)
+		if errA != nil || errB != nil || !os.SameFile(a, b) {
+			return false
+		}
+	}
+	aName, bName := filepath.Base(first), filepath.Base(second)
+	if aName == bName {
+		return true
+	}
+	// Two separately named hard links share a file ID but keep their own history.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	var aExists, bExists bool
+	for _, entry := range entries {
+		aExists = aExists || entry.Name() == aName
+		bExists = bExists || entry.Name() == bName
+	}
+	return !aExists || !bExists
+}
+
+func groupLinkedRewindChanges(undo, redo []Change, roots []string, allowed func(string) bool) {
+	// Keep path creation and deletion separate from content changes on a
+	// shared inode. Those operations can occur after the links were made.
+	structural := map[string]bool{}
+	for _, changes := range [][]Change{undo, redo} {
+		for _, change := range changes {
+			if !change.Existed || change.Deleted {
+				structural[change.Path] = true
+			}
+		}
+	}
+	representative := map[string]string{}
+	for _, changes := range [][]Change{undo, redo} {
+		for i := range changes {
+			path := changes[i].Path
+			if target := representative[path]; target != "" {
+				changes[i].Path = target
+				continue
+			}
+			representative[path] = path
+			if structural[path] || !allowed(path) {
+				continue
+			}
+			info, err := os.Lstat(path)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			aliases := findHardLinks(context.Background(), path, info, roots, allowed)
+			if slices.ContainsFunc(aliases, func(alias string) bool { return structural[alias] }) {
+				continue
+			}
+			for _, alias := range aliases {
+				representative[alias] = path
+			}
+		}
+	}
+}
+
+func rewindPlan(undo, redo []Change) []rewindFile {
+	var plan []rewindFile
+	index := map[string]int{}
+	entry := func(c Change) *rewindFile {
+		i, ok := index[c.Path]
+		if !ok {
+			i = len(plan)
+			index[c.Path] = i
+			before := rewindState{c.Before, c.Existed, c.MissingBefore}
+			plan = append(plan, rewindFile{c.Path, before, before})
+		}
+		return &plan[i]
+	}
+	for _, c := range undo {
+		entry(c).now = rewindState{c.After, !c.Deleted, c.MissingAfter}
+	}
+	for _, c := range redo {
+		entry(c).target = rewindState{c.After, !c.Deleted, c.MissingAfter}
+	}
+	return plan
+}
+
+type rewindLocation struct {
+	path              string
+	reportPath        string
+	parentUnavailable bool
+}
+
+// Retain the protected path when a file or an unresolved link blocks the
+// data directory. Workspace files elsewhere can still be restored.
+func rewindDataRoot(path string) string {
+	probe, suffix := path, ""
+	for {
+		if root, err := resolveWriteTarget(probe); err == nil {
+			return filepath.Join(root, suffix)
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return path
+		}
+		suffix = filepath.Join(filepath.Base(probe), suffix)
+		probe = parent
+	}
+}
+
+func rewindTarget(cwd, data string, roots []string, path string) rewindLocation {
+	if !filepath.IsAbs(path) || credentialPath(path) {
+		return rewindLocation{}
+	}
+	recorded := path
+	path = filepath.Clean(path)
+	parent, err := ResolvePath(cwd, filepath.Dir(path))
+	_, unavailable := errors.AsType[danglingSymlinkError](err)
+	switch {
+	case unavailable:
+		parent = filepath.Dir(path)
+	case err != nil:
+		return rewindLocation{}
+	}
+	// Resolve the parent links but keep the leaf itself for restore's Lstat check.
+	path = filepath.Join(parent, filepath.Base(path))
+	if !unavailable {
+		path = canonicalFileSpelling(path)
+	}
+	if credentialPath(path) {
+		return rewindLocation{}
+	}
+	if contained(data, path) && !(contained(filepath.Join(data, "worktrees"), cwd) && contained(cwd, path)) &&
+		!contained(filepath.Join(data, "uploads"), path) {
+		return rewindLocation{}
+	}
+	if !slices.ContainsFunc(roots, func(root string) bool { return root != path && contained(root, path) }) {
+		return rewindLocation{}
+	}
+	// Keep the archive spelling in the result, including on a conflict or failure.
+	return rewindLocation{path: path, reportPath: recorded, parentUnavailable: unavailable}
+}
+
+func (f rewindFile) restore(store *Store, force, parentUnavailable bool, roots []string, allowed func(string) bool) (bool, error) {
+	// An unresolved parent makes the file absent and cannot be used for a write.
+	var info os.FileInfo
+	err := os.ErrNotExist
+	if !parentUnavailable {
+		info, err = os.Lstat(f.path)
+	}
+	exists := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if exists && info.Mode()&os.ModeSymlink != 0 {
+		return false, errors.New("rewind target must be a regular file")
+	}
+	if !force && exists != f.now.exists {
+		return false, nil
+	}
+	if exists && !info.Mode().IsRegular() {
+		return false, errors.New("rewind target must be a regular file")
+	}
+	if !force && exists {
+		match, err := f.now.matchesFile(f.path, info.Size())
+		if err != nil || !match {
+			return false, err
+		}
+	}
+	if f.target.exists {
+		if parentUnavailable {
+			return false, os.ErrNotExist
+		}
+		content := f.target.content
+		if f.target.missing != "" {
+			content, err = store.snapshot(f.target.missing)
+			if err != nil {
+				return false, err
+			}
+		}
+		if !exists {
+			return true, createWorkspaceFile(f.path, content)
+		}
+		aliases := findHardLinks(context.Background(), f.path, info, roots, allowed)
+		return true, replaceWorkspaceFile(f.path, info, aliases, f.now.content, content, !force && f.now.missing == "")
+	}
+	if !exists {
+		return true, nil
+	}
+	return true, os.Remove(f.path)
+}
+
+func (s rewindState) matchesFile(path string, size int64) (bool, error) {
+	if s.missing == "" {
+		if size != int64(len(s.content)) {
+			return false, nil
+		}
+		content, err := readFileLimited(path, size)
+		return err == nil && bytes.Equal(s.content, content), err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		return false, err
+	}
+	return hex.EncodeToString(hash.Sum(nil)) == s.missing, nil
+}
