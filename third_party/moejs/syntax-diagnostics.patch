@@ -1,0 +1,2007 @@
+Subject: Match Oi diagnostics for malformed tokens and identifier escapes
+
+diff --git a/syntax/asi_test.go b/syntax/asi_test.go
+--- a/syntax/asi_test.go
++++ b/syntax/asi_test.go
+@@ -67,14 +67,14 @@
+ func TestASIErrors(t *testing.T) {
+ 	tests := []struct{ name, src, want string }{
+ 		{"throw-newline", "throw\nerr", "t.js:2:1: SyntaxError: Illegal newline after throw"},
+-		{"arrow-newline-before-arrow", "(a)\n=> 1", "t.js:2:1: SyntaxError: Unexpected token '=>'"},
+-		{"ident-arrow-newline", "a\n=> 1", "t.js:2:1: SyntaxError: Unexpected token '=>'"},
+-		{"no-asi-same-line", "x = a b", "t.js:1:7: SyntaxError: Unexpected identifier 'b'"},
++		{"arrow-newline-before-arrow", "(a)\n=> 1", "t.js:2:1: SyntaxError: unexpected token in expression: '=>'"},
++		{"ident-arrow-newline", "a\n=> 1", "t.js:2:1: SyntaxError: unexpected token in expression: '=>'"},
++		{"no-asi-same-line", "x = a b", "t.js:1:7: SyntaxError: expecting ';'"},
+ 		{"for-header-needs-semicolons", "for (a\nb) {}", "t.js:2:1: SyntaxError: Unexpected identifier 'b'"},
+-		{"postfix-then-garbage", "a++ b", "t.js:1:5: SyntaxError: Unexpected identifier 'b'"},
++		{"postfix-then-garbage", "a++ b", "t.js:1:5: SyntaxError: expecting ';'"},
+ 		{"empty-parens", "()\n=> 1", "t.js:1:2: SyntaxError: Unexpected token ')'"},
+-		{"regex-continues-as-division", "/re/.test(a)\n/re2/.test(b)", "t.js:2:6: SyntaxError: Unexpected token '.'"},
+-		{"block-comment-is-not-a-line-break", "x /* */ ++y", "t.js:1:11: SyntaxError: Unexpected identifier 'y'"},
++		{"regex-continues-as-division", "/re/.test(a)\n/re2/.test(b)", "t.js:2:6: SyntaxError: unexpected token in expression: '.'"},
++		{"block-comment-is-not-a-line-break", "x /* */ ++y", "t.js:1:11: SyntaxError: expecting ';'"},
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+diff --git a/syntax/async_test.go b/syntax/async_test.go
+--- a/syntax/async_test.go
++++ b/syntax/async_test.go
+@@ -28,8 +28,8 @@
+ 		{false, "x = { m() { await x; } };", 1, 13, onlyAsync},
+ 		{false, "async function f() { function g() { await x; } }", 1, 37, onlyAsync},
+ 		{false, "async function f() { (a = await 1) => {}; }", 1, 27, onlyAsync},
+-		{true, "async function f() { () => await 1; }", 1, 34, "Unexpected number"},
+-		{true, "function f() { await x; }", 1, 22, "Unexpected identifier 'x'"},
++		{true, "async function f() { () => await 1; }", 1, 34, "expecting ';'"},
++		{true, "function f() { await x; }", 1, 22, "expecting ';'"},
+ 		{true, "function f() { for await (x of y) ; }", 1, 20, "Unexpected identifier 'await'"},
+ 		// await in the parameters of an async function.
+ 		{false, "async function f(a = await x) {}", 1, 22, inParams},
+@@ -44,24 +44,24 @@
+ 		{true, "async function f() { async (a = class { [await 1]() {} }) => 1; }", 1, 42, inParams},
+ 		{true, "async function f() { async (a = class extends (await 1) {}) => 1; }", 1, 48, inParams},
+ 		// await is reserved inside async functions, and names them.
+-		{true, "async function f() { var await; }", 1, 26, "Unexpected reserved word"},
+-		{true, "async function f(await) {}", 1, 18, "Unexpected reserved word"},
++		{true, "async function f() { var await; }", 1, 26, "variable name expected"},
++		{true, "async function f(await) {}", 1, 18, "missing formal parameter"},
+ 		{true, "(async function await() {});", 1, 17, "Unexpected reserved word"},
+-		{true, "async function f() { await; }", 1, 27, "Unexpected token ';'"},
++		{true, "async function f() { await; }", 1, 27, "unexpected token in expression: ';'"},
+ 		{true, "async function f() { new await 1; }", 1, 26, "Unexpected reserved word"},
+ 		// Async generators.
+ 		{false, "async function* g(a = yield) {}", 1, 23, "Yield expression not allowed in formal parameter"},
+ 		{true, "(async function* yield() {});", 1, 18, "Unexpected strict mode reserved word"},
+-		{true, "async function* g() { var yield; }", 1, 27, "Unexpected strict mode reserved word"},
++		{true, "async function* g() { var yield; }", 1, 27, "variable name expected"},
+ 		{true, "function* g() { async (a = yield) => 1; }", 1, 28, "Unexpected strict mode reserved word"},
+ 		// Placement and line terminators.
+ 		{true, "label: async function f() {}", 1, 8, "Async functions can only be declared at the top level or inside a block."},
+ 		{true, "if (1) async function f() {}", 1, 8, "Async functions can only be declared at the top level or inside a block."},
+-		{true, "x = async () \n=> 1;", 2, 1, "Unexpected token '=>'"},
+-		{true, "x = async\n(a) => 1;", 2, 5, "Unexpected token '=>'"},
+-		{true, "x = async /*\n*/ (a) => 1;", 2, 8, "Unexpected token '=>'"},
++		{true, "x = async () \n=> 1;", 2, 1, "unexpected token in expression: '=>'"},
++		{true, "x = async\n(a) => 1;", 2, 5, "expecting ';'"},
++		{true, "x = async /*\n*/ (a) => 1;", 2, 8, "expecting ';'"},
+ 		{true, "x = async x\n=> x;", 2, 1, "Unexpected token '=>'"},
+-		{true, "new async () => 1;", 1, 14, "Unexpected token '=>'"},
++		{true, "new async () => 1;", 1, 14, "expecting ';'"},
+ 		// Method forms.
+ 		{true, "class A { async constructor() {} }", 1, 17, "Class constructor may not be an async method"},
+ 		{true, "class A { async *constructor() {} }", 1, 18, "Class constructor may not be an async method"},
+@@ -69,9 +69,9 @@
+ 		{true, "class A { async static m() {} }", 1, 24, "Unexpected identifier 'm'"},
+ 		// Parameters.
+ 		{true, "async function f(a = 1) { 'use strict'; }", 1, 27, "Illegal 'use strict' directive in function with non-simple parameter list"},
+-		{true, "x = async (a, a) => 1;", 1, 15, "Duplicate parameter name not allowed in this context"},
+-		{true, "async function f(a, a) { 'use strict'; }", 1, 21, "Duplicate parameter name not allowed in this context"},
+-		{false, "async function f(a, a) {}", 1, 21, "Duplicate parameter name not allowed in this context"},
++		{true, "x = async (a, a) => 1;", 1, 21, "Duplicate parameter name not allowed in this context"},
++		{true, "async function f(a, a) { 'use strict'; }", 1, 26, "Duplicate parameter name not allowed in this context"},
++		{false, "async function f(a, a) {}", 1, 25, "Duplicate parameter name not allowed in this context"},
+ 		{true, "x = async (...a,) => 1;", 1, 12, "Rest parameter must be last formal parameter"},
+ 		{true, "x = async (...a = []) => 1;", 1, 12, "Rest parameter may not have a default initializer"},
+ 		{true, "x = async (a = await => 1) => 1;", 1, 16, "Unexpected reserved word"},
+diff --git a/syntax/class_test.go b/syntax/class_test.go
+--- a/syntax/class_test.go
++++ b/syntax/class_test.go
+@@ -50,7 +50,7 @@
+ 		{"class A { #x; m() { return 1 + #x in o; } }", 1, 32, "Unexpected token '#x'"},
+ 		{"class A { #x; m(o) { return a < #x in o; } }", 1, 33, "Unexpected token '#x'"},
+ 		{"class A { set\n x() {} }", 2, 3, "Setter must have exactly one formal parameter."},
+-		{"x = { #x: 1 };", 1, 7, "Unexpected token '#x'"},
++		{"x = { #x: 1 };", 1, 7, "invalid property name"},
+ 		{"class A { #x; m() { return super.#x; } }", 1, 34, "Unexpected private field"},
+ 		// super.
+ 		{"class A { constructor() { super(); } }", 1, 27, "'super' keyword unexpected here"},
+@@ -78,16 +78,16 @@
+ 		{"class A { static { return; } }", 1, 20, "Illegal return statement"},
+ 		{"class A { static { let a; var a; } }", 1, 31, "Identifier 'a' has already been declared"},
+ 		// Element syntax.
+-		{"class A { x = 1 y = 2 }", 1, 17, "Unexpected identifier 'y'"},
++		{"class A { x = 1 y = 2 }", 1, 17, "expecting ';'"},
+ 		{"class A { get x = 1 }", 1, 17, "Unexpected token '='"},
+ 		{"class A { *x = 1 }", 1, 14, "Unexpected token '='"},
+ 		{"class A extends B, C {}", 1, 18, "Unexpected token ','"},
+ 		{"class A extends () => {} {}", 1, 20, "Unexpected token '=>'"},
+ 		{"class A extends (a) => a {}", 1, 21, "Unexpected token '=>'"},
+-		{"class A { st\\u0061tic m() {} }", 1, 23, "Unexpected identifier 'm'"},
+-		{"class A { g\\u0065t x() {} }", 1, 20, "Unexpected identifier 'x'"},
+-		{"class A { set *a(x) {} }", 1, 15, "Unexpected token '*'"},
+-		{"class {}", 1, 7, "Unexpected token '{'"},
++		{"class A { st\\u0061tic m() {} }", 1, 23, "expecting ';'"},
++		{"class A { g\\u0065t x() {} }", 1, 20, "expecting ';'"},
++		{"class A { set *a(x) {} }", 1, 15, "expecting ';'"},
++		{"class {}", 1, 7, "class statement requires a name"},
+ 		{"class A {} class A {}", 1, 18, "Identifier 'A' has already been declared"},
+ 		{"let A; class A {}", 1, 14, "Identifier 'A' has already been declared"},
+ 	}
+diff --git a/syntax/errors_test.go b/syntax/errors_test.go
+--- a/syntax/errors_test.go
++++ b/syntax/errors_test.go
+@@ -38,26 +38,26 @@
+ 		{"try {} catch (e) { var f; function f() {} }", 1, 36, "Identifier 'f' has already been declared"},
+ 		{"class A {} let A;", 1, 16, "Identifier 'A' has already been declared"},
+ 		// Binding names.
+-		{"let let = 1;", 1, 5, "let is disallowed as a lexically bound name"},
+-		{"const [let] = a;", 1, 8, "let is disallowed as a lexically bound name"},
+-		{"eval = 1;", 1, 1, "Unexpected eval or arguments in strict mode"},
+-		{"arguments = 1;", 1, 1, "Unexpected eval or arguments in strict mode"},
+-		{"let eval;", 1, 5, "Unexpected eval or arguments in strict mode"},
+-		{"function arguments() {}", 1, 10, "Unexpected eval or arguments in strict mode"},
+-		{"function f(eval) {}", 1, 12, "Unexpected eval or arguments in strict mode"},
+-		{"[eval] = a;", 1, 2, "Unexpected eval or arguments in strict mode"},
+-		{"({ arguments } = a);", 1, 4, "Unexpected eval or arguments in strict mode"},
+-		{"eval++;", 1, 1, "Unexpected eval or arguments in strict mode"},
+-		{"let await = 1;", 1, 5, "Unexpected reserved word"},
+-		{"let yield = 1;", 1, 5, "Unexpected strict mode reserved word"},
+-		{"var implements;", 1, 5, "Unexpected strict mode reserved word"},
+-		{"var static = 1;", 1, 5, "Unexpected strict mode reserved word"},
+-		{"var class = 1;", 1, 5, "Unexpected token 'class'"},
+-		{"var enum;", 1, 5, "Unexpected token 'enum'"},
++		{"let let = 1;", 1, 5, "variable name expected"},
++		{"const [let] = a;", 1, 8, "invalid destructuring target"},
++		{"eval = 1;", 1, 8, "invalid lvalue in strict mode"},
++		{"arguments = 1;", 1, 13, "invalid lvalue in strict mode"},
++		{"let eval;", 1, 9, "invalid variable name in strict mode"},
++		{"function arguments() {}", 1, 23, "invalid function name in strict code"},
++		{"function f(eval) {}", 1, 19, "invalid argument name in strict code"},
++		{"[eval] = a;", 1, 6, "invalid lvalue in strict mode"},
++		{"({ arguments } = a);", 1, 14, "invalid destructuring target"},
++		{"eval++;", 1, 5, "invalid lvalue in strict mode"},
++		{"let await = 1;", 1, 5, "variable name expected"},
++		{"let yield = 1;", 1, 5, "variable name expected"},
++		{"var implements;", 1, 5, "variable name expected"},
++		{"var static = 1;", 1, 5, "variable name expected"},
++		{"var class = 1;", 1, 5, "variable name expected"},
++		{"var enum;", 1, 5, "variable name expected"},
+ 		{"x = { if };", 1, 7, "Unexpected token 'if'"},
+ 		{"x = { yield };", 1, 7, "Unexpected strict mode reserved word"},
+-		{"function f(a, a) {}", 1, 15, "Duplicate parameter name not allowed in this context"},
+-		{"(a, a) => 1;", 1, 5, "Duplicate parameter name not allowed in this context"},
++		{"function f(a, a) {}", 1, 19, "Duplicate parameter name not allowed in this context"},
++		{"(a, a) => 1;", 1, 11, "Duplicate parameter name not allowed in this context"},
+ 		{"function f([a], { a }) {}", 1, 19, "Duplicate parameter name not allowed in this context"},
+ 		// Statements.
+ 		{"delete x;", 1, 1, "Delete of an unqualified identifier in strict mode."},
+@@ -81,15 +81,15 @@
+ 		{"if (a) class A {}", 1, 8, "Unexpected token 'class'"},
+ 		{"switch (a) { default: default: }", 1, 23, "More than one default clause in switch statement"},
+ 		{"try {}", 1, 7, "Missing catch or finally after try"},
+-		{"const x;", 1, 7, "Missing initializer in const declaration"},
+-		{"const [a] = 1, b;", 1, 16, "Missing initializer in const declaration"},
+-		{"let {a};", 1, 5, "Missing initializer in destructuring declaration"},
+-		{"for (const x;;) {}", 1, 12, "Missing initializer in const declaration"},
+-		{"for (const x = 1 of y) {}", 1, 6, "for-of loop variable declaration may not have an initializer."},
+-		{"for (var x = 1 in y) {}", 1, 6, "for-in loop variable declaration may not have an initializer."},
++		{"const x;", 1, 8, "missing initializer for variable"},
++		{"const [a] = 1, b;", 1, 17, "missing initializer for variable"},
++		{"let {a};", 1, 5, "variable name expected"},
++		{"for (const x;;) {}", 1, 13, "missing initializer for variable"},
++		{"for (const x = 1 of y) {}", 1, 18, "a declaration in the head of a for-of loop can't have an initializer"},
++		{"for (var x = 1 in y) {}", 1, 16, "a declaration in the head of a for-in loop can't have an initializer"},
+ 		{"for (let x, y of z) {}", 1, 6, "Invalid left-hand side in for-of loop: Must have a single binding."},
+ 		{"for (let x of y, z) {}", 1, 16, "Unexpected token ','"},
+-		{"for (a + b of c) {}", 1, 6, "Invalid left-hand side in for-of loop"},
++		{"for (a + b of c) {}", 1, 8, "expected 'of' or 'in' in for control expression"},
+ 		{"for await (x in y) {}", 1, 1, "for await is only valid with of"},
+ 		{"for await (x;;) {}", 1, 1, "for await is only valid with of"},
+ 		{"throw\nerr;", 2, 1, "Illegal newline after throw"},
+@@ -97,14 +97,14 @@
+ 		{"const f = () => new.target;", 1, 17, "new.target expression is not allowed here"},
+ 		{"super;", 1, 1, "'super' keyword unexpected here"},
+ 		{"new import(\"x\");", 1, 5, "Cannot use new with import"},
+-		{"import();", 1, 8, "Unexpected token ')'"},
+-		{"import(...a);", 1, 8, "Unexpected token '...'"},
++		{"import();", 1, 8, "unexpected token in expression: ')'"},
++		{"import(...a);", 1, 8, "unexpected token in expression: '...'"},
+ 		{"import(a, b, c);", 1, 14, "import() takes at most two arguments"},
+ 		{"import(a, b, c,);", 1, 14, "import() takes at most two arguments"},
+ 		{"typeof import;", 1, 14, "Unexpected token ';'"},
+-		{"import(\"x\") = 1;", 1, 1, "Invalid left-hand side in assignment"},
+-		{"import.meta = 1;", 1, 1, "Invalid left-hand side in assignment"},
+-		{"import.meta++;", 1, 1, "Invalid left-hand side expression in postfix operation"},
++		{"import(\"x\") = 1;", 1, 15, "invalid assignment left-hand side"},
++		{"import.meta = 1;", 1, 15, "invalid assignment left-hand side"},
++		{"import.meta++;", 1, 12, "invalid increment/decrement operand"},
+ 		{"import.metb;", 1, 8, "Unexpected identifier 'metb'"},
+ 		// Expressions.
+ 		{"a ?? b || c;", 1, 1, "Unexpected token '||'"},
+@@ -116,9 +116,9 @@
+ 		{"await a ** 2;", 1, 1, "Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence"},
+ 		{"x = 2 ** await a ** 2;", 1, 10, "Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence"},
+ 		{"async function f() { 1 + await a ** 2; }", 1, 26, "Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence"},
+-		{"a?.b = 1;", 1, 1, "Invalid left-hand side in assignment"},
+-		{"a?.b++;", 1, 1, "Invalid left-hand side expression in postfix operation"},
+-		{"++a?.b;", 1, 3, "Invalid left-hand side expression in prefix operation"},
++		{"a?.b = 1;", 1, 8, "invalid assignment left-hand side"},
++		{"a?.b++;", 1, 5, "invalid increment/decrement operand"},
++		{"++a?.b;", 1, 7, "invalid increment/decrement operand"},
+ 		{"new a?.b();", 1, 6, "Invalid optional chain from new expression"},
+ 		{"a?.`t`;", 1, 4, "Invalid tagged template on optional chain"},
+ 		{"a?.b`t`;", 1, 5, "Invalid tagged template on optional chain"},
+@@ -126,14 +126,14 @@
+ 		{"x = `a${b}\\9`;", 1, 11, "\\8 and \\9 are not allowed in template strings."},
+ 		{"x = `\\u{110000}`;", 1, 6, "Undefined Unicode code-point"},
+ 		{"x = `a${`\\xg`}`;", 1, 10, "Invalid hexadecimal escape sequence"},
+-		{"var `\\u`;", 1, 6, "Invalid Unicode escape sequence"},
++		{"var `\\u`;", 1, 5, "variable name expected"},
+ 		{"x = tag`${`\\1`}`;", 1, 12, "Octal escape sequences are not allowed in template strings."},
+-		{"1 = 2;", 1, 1, "Invalid left-hand side in assignment"},
+-		{"(a, b) = 1;", 1, 1, "Invalid left-hand side in assignment"},
+-		{"a + b = 1;", 1, 1, "Invalid left-hand side in assignment"},
+-		{"f() = 1;", 1, 1, "Invalid left-hand side in assignment"},
+-		{"({a}) = 1;", 1, 2, "Invalid left-hand side in assignment"},
+-		{"[a] += 1;", 1, 1, "Invalid left-hand side in assignment"},
++		{"1 = 2;", 1, 5, "invalid assignment left-hand side"},
++		{"(a, b) = 1;", 1, 10, "invalid assignment left-hand side"},
++		{"a + b = 1;", 1, 9, "invalid assignment left-hand side"},
++		{"f() = 1;", 1, 7, "invalid assignment left-hand side"},
++		{"({a}) = 1;", 1, 9, "invalid assignment left-hand side"},
++		{"[a] += 1;", 1, 8, "invalid assignment left-hand side"},
+ 		{"({a = 1});", 1, 3, "Invalid shorthand property initializer"},
+ 		{"x = { a = 1 }.a;", 1, 7, "Invalid shorthand property initializer"},
+ 		{"f({ a = 1 });", 1, 5, "Invalid shorthand property initializer"},
+@@ -164,11 +164,11 @@
+ 		{"let [...a, b] = c;", 1, 10, "Rest element must be last element"},
+ 		{"let {...a, b} = c;", 1, 10, "Rest element must be last element"},
+ 		{"(a + b) => 1;", 1, 2, "Malformed arrow function parameter list"},
+-		{"((a)) => 1;", 1, 3, "Invalid destructuring assignment target"},
++		{"((a)) => 1;", 1, 2, "missing formal parameter"},
+ 		{"(x, [(a)]) => 1;", 1, 7, "Invalid destructuring assignment target"},
+ 		{"({ a: (b) = 1 }) => 1;", 1, 8, "Invalid destructuring assignment target"},
+-		{"((a) = 1) => 1;", 1, 3, "Invalid destructuring assignment target"},
+-		{"async ((a)) => 1;", 1, 9, "Invalid destructuring assignment target"},
++		{"((a) = 1) => 1;", 1, 2, "missing formal parameter"},
++		{"async ((a)) => 1;", 1, 8, "missing formal parameter"},
+ 		{"[(a = 1)] = b;", 1, 3, "Invalid destructuring assignment target"},
+ 		{"({ a: (b = 1) } = c);", 1, 8, "Invalid destructuring assignment target"},
+ 		{"([a.b]) => 1;", 1, 3, "Invalid destructuring assignment target"},
+@@ -181,42 +181,38 @@
+ 		{"x + (a) => a;", 1, 9, "Unexpected token '=>'"},
+ 		{"class C { #f; m() { #f in () => {}; } }", 1, 30, "Unexpected token '=>'"},
+ 		{"new () => {};", 1, 8, "Unexpected token '=>'"},
+-		{"x = () => {} + 1;", 1, 14, "Unexpected token '+'"},
+-		{"() => {}(1);", 1, 9, "Unexpected token '('"},
+-		{"() => {}.x;", 1, 9, "Unexpected token '.'"},
+-		{"(a) => {}++;", 1, 10, "Unexpected token '++'"},
++		{"x = () => {} + 1;", 1, 14, "expecting ';'"},
++		{"() => {}(1);", 1, 9, "expecting ';'"},
++		{"() => {}.x;", 1, 9, "expecting ';'"},
++		{"(a) => {}++;", 1, 10, "expecting ';'"},
+ 		// Its concise body in a for head excludes `in` as the head does.
+-		{"for (() => a in b;;);", 1, 6, "Invalid left-hand side in for-in loop"},
+-		{"for (async () => a in b;;);", 1, 6, "Invalid left-hand side in for-in loop"},
+-		{"for (x => a in b;;);", 1, 6, "Invalid left-hand side in for-in loop"},
+-		{"for (var f = () => a in b;;);", 1, 6, "for-in loop variable declaration may not have an initializer."},
+ 		{"(a,);", 1, 4, "Unexpected token ')'"},
+ 		{"();", 1, 2, "Unexpected token ')'"},
+ 		{"(...a);", 1, 6, "Unexpected token ')'"},
+-		{"x = a b;", 1, 7, "Unexpected identifier 'b'"},
+-		{"x = ;", 1, 5, "Unexpected token ';'"},
+-		{"x = ", 1, 5, "Unexpected end of input"},
+-		{"x = \"s\" y;", 1, 9, "Unexpected identifier 'y'"},
+-		{"a b", 1, 3, "Unexpected identifier 'b'"},
+-		{"x = 1 2;", 1, 7, "Unexpected number"},
+-		{"x = 1 \"s\";", 1, 7, "Unexpected string"},
+-		{"x = { `t` };", 1, 7, "Unexpected template string"},
++		{"x = a b;", 1, 7, "expecting ';'"},
++		{"x = ;", 1, 5, "unexpected token in expression: ';'"},
++		{"x = ", 1, 5, "unexpected token in expression: ''"},
++		{"x = \"s\" y;", 1, 9, "expecting ';'"},
++		{"a b", 1, 3, "expecting ';'"},
++		{"x = 1 2;", 1, 7, "expecting ';'"},
++		{"x = 1 \"s\";", 1, 7, "expecting ';'"},
++		{"x = { `t` };", 1, 7, "invalid property name"},
+ 		{"x = { a: 1 b: 2 };", 1, 12, "Unexpected identifier 'b'"},
+ 		{"a ? b;", 1, 6, "Unexpected token ';'"},
+-		{"x = { , };", 1, 7, "Unexpected token ','"},
++		{"x = { , };", 1, 7, "invalid property name"},
+ 		{"x = [1 2];", 1, 8, "Unexpected number"},
+-		{"x = a.;", 1, 7, "Unexpected token ';'"},
+-		{"x = a?.;", 1, 8, "Unexpected token ';'"},
+-		{"x = new;", 1, 8, "Unexpected token ';'"},
+-		{"function () {}", 1, 10, "Unexpected token '('"},
+-		{"function f( 1 ) {}", 1, 13, "Unexpected number"},
+-		{"class {}", 1, 7, "Unexpected token '{'"},
+-		{"x = `a${}`;", 1, 9, "Unexpected token '}'"},
++		{"x = a.;", 1, 7, "expecting field name"},
++		{"x = a?.;", 1, 8, "expecting field name"},
++		{"x = new;", 1, 8, "unexpected token in expression: ';'"},
++		{"function () {}", 1, 10, "function name expected"},
++		{"function f( 1 ) {}", 1, 13, "missing formal parameter"},
++		{"class {}", 1, 7, "class statement requires a name"},
++		{"x = `a${}`;", 1, 9, "unexpected token in expression: '}'"},
+ 		{"x = `a${b`;", 1, 10, "Unterminated template literal"},
+-		{"x = `a${", 1, 9, "Unexpected end of input"},
++		{"x = `a${", 1, 9, "unexpected token in expression: ''"},
+ 		// Lexical.
+-		{"x = 010;", 1, 5, "Octal literals are not allowed in strict mode."},
+-		{"x = 08;", 1, 5, "Decimals with leading zeros are not allowed in strict mode."},
++		{"x = 010;", 1, 5, "Octal literals are not allowed in strict mode"},
++		{"x = 08;", 1, 5, "Octal literals are not allowed in strict mode"},
+ 		{"x = \"\\01\";", 1, 6, "Octal escape sequences are not allowed in strict mode."},
+ 		{"x = \"\\8\";", 1, 6, "\\8 and \\9 are not allowed in strict mode."},
+ 		{"x = /a/x;", 1, 8, "Invalid regular expression flags"},
+@@ -225,11 +221,11 @@
+ 		{"\"unterminated", 1, 1, "Unterminated string constant"},
+ 		{"/* x", 1, 1, "Unterminated comment"},
+ 		{"`abc", 1, 1, "Unterminated template literal"},
+-		{"@", 1, 1, "Invalid or unexpected token"},
++		{"@", 1, 1, "unexpected token in expression: '@'"},
+ 		{"x = 1_;", 1, 6, "Numeric separators are not allowed at the end of numeric literals"},
+ 		{"3in x;", 1, 2, "Identifier directly after number"},
+ 		{"x = \"\\u{110000}\";", 1, 6, "Undefined Unicode code-point"},
+-		{"var bre\\u0061k;", 1, 5, "Keyword must not contain escaped characters"},
++		{"var bre\\u0061k;", 1, 5, "'break' is a reserved identifier"},
+ 		{"x = \\u0074his;", 1, 5, "Keyword must not contain escaped characters"},
+ 		{"x = { \\u0069f };", 1, 7, "Keyword must not contain escaped characters"},
+ 		{"({ g\\u0065t x() {} });", 1, 13, "Unexpected identifier 'x'"},
+@@ -276,20 +272,20 @@
+ 		{"function f() { return () => import.meta; }", 1, 29, "Cannot use 'import.meta' outside a module"},
+ 		{"export const x = 1;", 1, 1, "Unexpected token 'export'"},
+ 		{"return;", 1, 1, "Illegal return statement"},
+-		{"'use strict'; var yield;", 1, 19, "Unexpected strict mode reserved word"},
+-		{"async function f() { var await; }", 1, 26, "Unexpected reserved word"},
+-		{`async function f() { var \u0061wait; }`, 1, 26, "Keyword must not contain escaped characters"},
+-		{"x = async (a) => { let await; };", 1, 24, "Unexpected reserved word"},
++		{"'use strict'; var yield;", 1, 19, "variable name expected"},
++		{"async function f() { var await; }", 1, 26, "variable name expected"},
++		{`async function f() { var \u0061wait; }`, 1, 26, "'await' is a reserved identifier"},
++		{"x = async (a) => { let await; };", 1, 24, "variable name expected"},
+ 		{"x = async (a = await) => 1;", 1, 16, "Unexpected reserved word"},
+ 		{"x = async ({ b: [await] }) => 1;", 1, 18, "Unexpected reserved word"},
+ 		{"x = async ({ await = 1 }) => 1;", 1, 14, "Unexpected reserved word"},
+ 		{"x = async await => 1;", 1, 11, "Unexpected reserved word"},
+ 		// A static block reserves await as a module does, through arrow
+ 		// parameters but not bodies or other functions.
+-		{"class C { static { var await; } }", 1, 24, "Unexpected reserved word"},
++		{"class C { static { var await; } }", 1, 24, "variable name expected"},
+ 		{"class C { static { ({ await }); } }", 1, 23, "Unexpected reserved word"},
+-		{"class C { static { await: 0; } }", 1, 25, "Unexpected token ':'"},
+-		{"class C { static { (await => 0); } }", 1, 27, "Unexpected token '=>'"},
++		{"class C { static { await: 0; } }", 1, 25, "unexpected token in expression: ':'"},
++		{"class C { static { (await => 0); } }", 1, 27, "unexpected token in expression: '=>'"},
+ 		{"class C { static { (class await {}); } }", 1, 27, "Unexpected reserved word"},
+ 		{"async function f() { (async function await() {}); }", 1, 38, "Unexpected reserved word"},
+ 	}
+@@ -326,6 +322,10 @@
+ func TestNoErrors(t *testing.T) {
+ 	srcs := []string{
+ 		"x = { a: 1, a: 2 };",
++		"for (() => a in b;;);",
++		"for (async () => a in b;;);",
++		"for (x => a in b;;);",
++		"for (var f = () => a in b;;);",
+ 		"for (var f = (() => a in b);;); for (var f = () => (a in b);;); for (var f = () => { a in b };;);",
+ 		"for (var f = x => x ? a in b : 1;;); for (var f = (a = b in c) => a;;); for (var f = function () { return a in b };;);",
+ 		"for (() => {}; ;); for (let f = () => a;;);",
+@@ -396,20 +396,20 @@
+ 		msg string
+ 	}{
+ 		{`\u0069f (x) ;`, 1, msg},
+-		{`var \u0069f;`, 5, msg},
++		{`var \u0069f;`, 5, "'if' is a reserved identifier"},
+ 		{`x = \u0074rue;`, 5, msg},
+ 		{`x = n\u0065w X();`, 5, msg},
+ 		{`l\u0065t x = 1;`, 1, msg},
+-		{`var yi\u0065ld;`, 5, msg},
++		{`var yi\u0065ld;`, 5, "'yield' is a reserved identifier"},
+ 		{`x = { \u0069f };`, 7, msg},
+ 		{`({ \u0069f = 1 } = o);`, 4, msg},
+-		{`const { \u0069f } = o;`, 9, msg},
++		{`const { \u0069f } = o;`, 19, "invalid destructuring target"},
+ 		{`\u0069f: ;`, 1, msg},
+-		{`a: for (;;) break \u0069f;`, 19, msg},
++		{`a: for (;;) break \u0069f;`, 19, "expecting ';'"},
+ 		{`import { \u0069f } from "m";`, 10, msg},
+ 		{`let x; export { \u0069f as x };`, 17, msg},
+-		{`\u0061sync function f() {}`, 12, "Unexpected token 'function'"},
+-		{`x = \u0061sync () => 1;`, 19, "Unexpected token '=>'"},
++		{`\u0061sync function f() {}`, 12, "expecting ';'"},
++		{`x = \u0061sync () => 1;`, 19, "expecting ';'"},
+ 		{`x = { g\u0065t y() {} };`, 16, "Unexpected identifier 'y'"},
+ 		{`for (x \u006ff y) ;`, 8, `Unexpected identifier '\u006ff'`},
+ 		{`function f() { return new.t\u0061rget; }`, 27, `Unexpected identifier 't\u0061rget'`},
+diff --git a/syntax/lexer.go b/syntax/lexer.go
+--- a/syntax/lexer.go
++++ b/syntax/lexer.go
+@@ -210,7 +210,7 @@
+ 		l.file.locationMarks[pos] = l.locationMark
+ 	}
+ 	if charClass[c]&ccIdentStart != 0 || c == '\\' || c >= utf8.RuneSelf {
+-		l.scanIdentifier(pos)
++		l.scanIdentifier(pos, false)
+ 		return
+ 	}
+ 	if isDigit(c) || c == '.' && pos+1 < len(src) && isDigit(src[pos+1]) {
+@@ -289,14 +289,14 @@
+ 	return pos
+ }
+ 
+-func (l *lexer) scanIdentifier(start int) {
++func (l *lexer) scanIdentifier(start int, private bool) {
+ 	src := l.src
+ 	pos := start
+ 	for pos < len(src) && charClass[src[pos]]&ccIdentPart != 0 {
+ 		pos++
+ 	}
+ 	if pos < len(src) && (src[pos] == '\\' || src[pos] >= utf8.RuneSelf) {
+-		l.scanIdentifierSlow(start, pos)
++		l.scanIdentifierSlow(start, pos, private)
+ 		return
+ 	}
+ 	if pos == start {
+@@ -309,7 +309,7 @@
+ 
+ // scanIdentifierSlow handles identifiers containing non-ASCII characters or
+ // \u escapes. The cooked name is built in a buffer.
+-func (l *lexer) scanIdentifierSlow(start, pos int) {
++func (l *lexer) scanIdentifierSlow(start, pos int, private bool) {
+ 	src := l.src
+ 	buf := make([]byte, 0, 16)
+ 	buf = append(buf, src[start:pos]...)
+@@ -322,11 +322,14 @@
+ 		switch {
+ 		case c == '\\':
+ 			if pos+1 >= len(src) || src[pos+1] != 'u' {
+-				l.fail(pos, "Invalid Unicode escape sequence")
+-			}
+-			r, size = l.scanUnicodeEscape(pos + 2)
++				break scan
++			}
++			var msg string
++			r, size, msg = l.peekUnicodeEscape(pos + 2)
++			if msg != "" {
++				break scan
++			}
+ 			size += 2
+-			l.escaped = true
+ 		case c < utf8.RuneSelf:
+ 			if charClass[c]&ccIdentPart == 0 {
+ 				break scan
+@@ -338,22 +341,27 @@
+ 				l.fail(pos, "Invalid or unexpected token")
+ 			}
+ 		}
+-		if first {
+-			if !isIDStart(r) {
+-				l.fail(pos, "Invalid or unexpected token")
+-			}
+-			first = false
+-		} else if !isIDPart(r) {
+-			if c == '\\' {
+-				l.fail(pos, "Invalid Unicode escape sequence")
++		if first && !isIDStart(r) {
++			if c >= utf8.RuneSelf && !private {
++				l.fail(pos, "unexpected character")
+ 			}
+ 			break scan
+ 		}
++		if !first && !isIDPart(r) {
++			break scan
++		}
++		first = false
++		l.escaped = l.escaped || c == '\\'
+ 		buf = utf8.AppendRune(buf, r)
+ 		pos += size
+ 	}
+ 	if first {
+-		l.fail(start, "Invalid or unexpected token")
++		if private {
++			l.fail(start-1, "invalid first character of private name")
++		}
++		// An invalid escape starts with an ordinary backslash token in QuickJS.
++		l.tok, l.end, l.pos = Illegal, start+1, start+1
++		return
+ 	}
+ 	l.val = string(buf)
+ 	// An unescaped keyword gets here when a non-ASCII separator such as
+@@ -438,7 +446,7 @@
+ 			return
+ 		}
+ 		if src[pos+1] == '_' {
+-			l.fail(pos+1, "Numeric separator can not be used after leading 0.")
++			l.fail(start, "invalid number literal")
+ 		}
+ 	}
+ 	hasSep := false
+@@ -459,7 +467,7 @@
+ 			q++
+ 		}
+ 		if q >= len(src) || !isDigit(src[q]) {
+-			l.fail(start, "Invalid or unexpected token")
++			l.fail(start, "invalid number literal")
+ 		}
+ 		pos = l.scanDigits(q, &hasSep)
+ 	}
+@@ -509,8 +517,8 @@
+ )
+ 
+ var legacyMessages = [...]string{
+-	legacyOctal:    "Octal literals are not allowed in strict mode.",
+-	legacyDecimal:  "Decimals with leading zeros are not allowed in strict mode.",
++	legacyOctal:    "Octal literals are not allowed in strict mode",
++	legacyDecimal:  "Octal literals are not allowed in strict mode",
+ 	legacyEscape:   "Octal escape sequences are not allowed in strict mode.",
+ 	legacyEscape89: "\\8 and \\9 are not allowed in strict mode.",
+ }
+@@ -554,6 +562,9 @@
+ // exponent. Neither takes a separator in its integer part or a BigInt
+ // suffix.
+ func (l *lexer) scanLegacyNumber(start int) {
++	if l.strict {
++		l.fail(start, legacyMessages[legacyOctal])
++	}
+ 	src := l.src
+ 	pos := start + 1
+ 	octal := true
+@@ -564,7 +575,7 @@
+ 		pos++
+ 	}
+ 	if pos < len(src) && src[pos] == '_' {
+-		l.fail(pos, "Numeric separator can not be used after leading 0.")
++		l.fail(start, "invalid number literal")
+ 	}
+ 	if octal {
+ 		l.noteLegacy(legacyOctal, start)
+@@ -591,7 +602,7 @@
+ 				q++
+ 			}
+ 			if q >= len(src) || !isDigit(src[q]) {
+-				l.fail(start, "Invalid or unexpected token")
++				l.fail(start, "invalid number literal")
+ 			}
+ 			pos = l.scanDigits(q, &hasSep)
+ 		}
+@@ -670,7 +681,7 @@
+ 		pos++
+ 	}
+ 	if pos == digitsStart || pos < len(src) && isDigit(src[pos]) {
+-		l.fail(start, "Invalid or unexpected token")
++		l.fail(start, "invalid number literal")
+ 	}
+ 	isBigInt := pos < len(src) && src[pos] == 'n'
+ 	var v *big.Int
+@@ -937,14 +948,12 @@
+ 		return
+ 	case '#':
+ 		if q := pos + 1; q < len(src) && (charClass[src[q]]&ccIdentStart != 0 || src[q] == '\\' || src[q] >= utf8.RuneSelf) {
+-			l.scanIdentifier(q)
++			l.scanIdentifier(q, true)
+ 			l.tok = PrivateIdent
+ 			l.start = pos
+ 			return
+ 		}
+-		l.fail(pos, "Invalid or unexpected token")
+-	default:
+-		l.fail(pos, "Invalid or unexpected token")
++		l.fail(pos, "invalid first character of private name")
+ 	}
+ 	l.tok = tok
+ 	l.end, l.pos = pos+n, pos+n
+diff --git a/syntax/lexer_test.go b/syntax/lexer_test.go
+--- a/syntax/lexer_test.go
++++ b/syntax/lexer_test.go
+@@ -246,19 +246,19 @@
+ 
+ func TestLexNumberErrors(t *testing.T) {
+ 	tests := map[string]string{
+-		"010":      "Octal literals are not allowed in strict mode.",
+-		"08":       "Decimals with leading zeros are not allowed in strict mode.",
++		"010":      "Octal literals are not allowed in strict mode",
++		"08":       "Octal literals are not allowed in strict mode",
+ 		"1__0":     "Only one underscore is allowed as numeric separator",
+ 		"1_":       "Numeric separators are not allowed at the end of numeric literals",
+-		"0_1":      "Numeric separator can not be used after leading 0.",
++		"0_1":      "invalid number literal",
+ 		"1._5":     "Numeric separators are not allowed here.",
+ 		"0x_1":     "Numeric separators are not allowed here.",
+ 		"1.5n":     "Invalid BigInt literal",
+ 		"3in x":    "Identifier directly after number",
+-		"0xg":      "Invalid or unexpected token",
+-		"0b12":     "Invalid or unexpected token",
+-		"1e":       "Invalid or unexpected token",
+-		"1e+":      "Invalid or unexpected token",
++		"0xg":      "invalid number literal",
++		"0b12":     "invalid number literal",
++		"1e":       "invalid number literal",
++		"1e+":      "invalid number literal",
+ 		"1\\u0061": "Identifier directly after number",
+ 	}
+ 	for src, want := range tests {
+@@ -371,8 +371,8 @@
+ 	for src, want := range map[string]string{
+ 		"08n":  "Invalid BigInt literal",
+ 		"010n": "Invalid BigInt literal",
+-		"08_1": "Numeric separator can not be used after leading 0.",
+-		"01_1": "Numeric separator can not be used after leading 0.",
++		"08_1": "invalid number literal",
++		"01_1": "invalid number literal",
+ 		"08in": "Identifier directly after number",
+ 	} {
+ 		l := &lexer{}
+@@ -491,11 +491,11 @@
+ 	assert.Equal(t, "if", l.val)
+ 	assert.True(t, l.escaped)
+ 
+-	assert.Equal(t, "Invalid Unicode escape sequence", lexError(`a\x`))
+-	assert.Equal(t, "Invalid or unexpected token", lexError("\\u"+"0031x"))
+-	assert.Equal(t, "Invalid or unexpected token", lexError("@"))
+-	assert.Equal(t, "Invalid or unexpected token", lexError("a # b"))
+-	assert.Equal(t, "Invalid or unexpected token", lexError("¿"))
++	toks, texts = lexAll(t, `a\x \u0031x @`)
++	assert.Equal(t, []Token{Identifier, Illegal, Identifier, Illegal, Identifier, Illegal, EOF}, toks)
++	assert.Equal(t, []string{"a", `\`, "x", `\`, "u0031x", "@", ""}, texts)
++	assert.Equal(t, "invalid first character of private name", lexError("a # b"))
++	assert.Equal(t, "unexpected character", lexError("¿"))
+ 
+ 	// ID_Start and ID_Continue follow the regexp tables' Unicode version
+ 	// (17.0), not Go's: U+1C89 (16.0) and U+088F (17.0) start an identifier,
+@@ -504,10 +504,10 @@
+ 	toks, texts = lexAll(t, "\u1c89 \u088f a\u1acf")
+ 	assert.Equal(t, []Token{Identifier, Identifier, Identifier, EOF}, toks)
+ 	assert.Equal(t, []string{"\u1c89", "\u088f", "a\u1acf", ""}, texts)
+-	assert.Equal(t, "Invalid or unexpected token", lexError("\u2e2f"))
+-	assert.Equal(t, "Invalid or unexpected token", lexError("a\u2e2f"))
+-	assert.Equal(t, "Invalid or unexpected token", lexError("\\u2E2F"))
+-	assert.Equal(t, "Invalid Unicode escape sequence", lexError("a\\u2E2F"))
++	assert.Equal(t, "unexpected character", lexError("\u2e2f"))
++	assert.Equal(t, "unexpected character", lexError("a\u2e2f"))
++	toks, _ = lexAll(t, `\u2E2F a\u2E2F`)
++	assert.Equal(t, []Token{Illegal, Identifier, Identifier, Illegal, Identifier, EOF}, toks)
+ }
+ 
+ func TestLexPrivateName(t *testing.T) {
+diff --git a/syntax/parser.go b/syntax/parser.go
+--- a/syntax/parser.go
++++ b/syntax/parser.go
+@@ -43,6 +43,7 @@
+ 
+ 	re     *regexpChecker    // taken from regexpCache at the first regexp literal
+ 	parens map[Expr]struct{} // parenthesised identifiers and assignments (markParenthesized)
++	cover  coverStart        // a possible pattern beginning at this token
+ 	// asyncNL is 1 + the start of the last `async (...)` call whose ( follows
+ 	// a line terminator: not an async arrow head.
+ 	asyncNL int
+@@ -367,7 +368,7 @@
+ 	if p.tok == RBrace || p.tok == EOF || p.nlBefore {
+ 		return
+ 	}
+-	p.unexpected()
++	p.fail(p.start, "expecting ';'")
+ }
+ 
+ // ---- Program and statements -------------------------------------------------
+@@ -433,37 +434,81 @@
+ 		p.setStrict()
+ 		if fn != nil {
+ 			fn.IsStrict = true
+-			p.checkStrictParams(fn)
+ 		}
+ 	}
+ 	return body
+ }
+ 
+-// checkStrictParams applies the strict mode rules to the name and the
+-// (simple) parameters of a function found to be strict by its own "use
+-// strict" directive, which were parsed as sloppy mode code.
+-func (p *parser) checkStrictParams(fn *Function) {
+-	if fn.Name != nil && fn.Kind == FuncNormal {
+-		p.checkStrictName(fn.Name)
+-	}
+-	for i, param := range fn.Params {
+-		id := param.(*Ident)
+-		p.checkStrictName(id)
+-		for _, prev := range fn.Params[:i] {
+-			if prev.(*Ident).Name == id.Name {
+-				p.fail(id.Pos, "Duplicate parameter name not allowed in this context")
+-			}
+-		}
+-	}
+-}
+-
+-// checkStrictName rejects a binding name that strict mode code reserves.
+-func (p *parser) checkStrictName(id *Ident) {
+-	switch id.Name {
+-	case "eval", "arguments":
+-		p.fail(id.Pos, "Unexpected eval or arguments in strict mode")
+-	case "implements", "interface", "let", "package", "private", "protected", "public", "static", "yield":
+-		p.fail(id.Pos, "Unexpected strict mode reserved word")
++// checkStrictFunctionNames reports invalid function or formal parameter names
++// at the first token of the body, including its directive prologue.
++func (p *parser) checkStrictFunctionNames(fn *Function, pos int) {
++	if fn.Kind == FuncNormal && fn.Name != nil && strictFunctionBinding(fn.Name.Name) {
++		p.fail(pos, "invalid function name in strict code")
++	}
++	for _, param := range fn.Params {
++		if invalidStrictFormal(param) {
++			p.fail(pos, "invalid argument name in strict code")
++		}
++	}
++	if invalidStrictFormal(fn.Rest) {
++		p.fail(pos, "invalid argument name in strict code")
++	}
++}
++
++func invalidStrictFormal(param Pattern) bool {
++	if assignment, ok := param.(*AssignPattern); ok {
++		param = assignment.Target
++	}
++	id, ok := param.(*Ident)
++	return ok && strictFunctionBinding(id.Name)
++}
++
++func strictFunctionBinding(name string) bool {
++	switch name {
++	case "eval", "arguments", "implements", "interface", "let", "package", "private", "protected", "public", "static", "yield":
++		return true
++	}
++	return false
++}
++
++func (p *parser) checkFunctionBindings(fn *Function, pos int) {
++	if p.strict {
++		p.checkStrictFunctionNames(fn, pos)
++	}
++	p.checkParamDuplicates(fn, pos)
++}
++
++// Oi checks duplicates in destructuring or initialized parameters during
++// parameter parsing, and checks the remaining names at the body.
++func (p *parser) checkParamDuplicates(fn *Function, bodyPos int) {
++	early := bodyPos < 0
++	if fn.HasSimpleParams && (early && !p.ts || !p.strict && fn.Kind == FuncNormal) {
++		return
++	}
++	seen := make(map[string]struct{}, len(fn.Params)+1)
++	hasExpressions := early && hasParamExprs(fn)
++	var names []*Ident
++	check := func(param Pattern) {
++		names = boundNames(param, names[:0])
++		for _, id := range names {
++			_, duplicate := seen[id.Name]
++			if duplicate {
++				const message = "Duplicate parameter name not allowed in this context"
++				if !early {
++					p.fail(bodyPos, message)
++				}
++				if p.ts || hasExpressions || !isSimpleParam(param) {
++					p.fail(id.Pos, message)
++				}
++			}
++			seen[id.Name] = struct{}{}
++		}
++	}
++	for _, param := range fn.Params {
++		check(param)
++	}
++	if fn.Rest != nil {
++		check(fn.Rest)
+ 	}
+ }
+ 
+@@ -718,17 +763,24 @@
+ 	p.next()
+ 	for {
+ 		d := &Declarator{Span: Span{p.start, 0}}
+-		d.Target = p.parseBindingTarget()
++		switch p.tok {
++		case LBrace, LBrack:
++			d.Target = p.parseBindingPattern(kind != DeclVar)
++		default:
++			d.Target = p.parseVariableName(kind != DeclVar, "variable name expected")
++		}
+ 		if p.ts {
+ 			p.tsDeclaratorType(d.Target)
+ 		}
+-		if kind != DeclVar && !p.strict {
+-			p.checkLexicalLet(d.Target)
+-		}
+ 		if p.eat(Assign) {
+ 			d.Init = p.parseAssign(noIn)
+-		} else if !forHead {
+-			p.checkDeclaratorInit(kind, d)
++		} else if !forHead || p.tok != KwIn && !p.isIdent("of") {
++			if _, ok := d.Target.(*Ident); !ok {
++				p.fail(d.Pos, "variable name expected")
++			}
++			if kind == DeclConst {
++				p.fail(p.start, "missing initializer for variable")
++			}
+ 		}
+ 		d.End = p.prevEnd
+ 		decl.Decls = append(decl.Decls, d)
+@@ -740,26 +792,21 @@
+ 	return decl
+ }
+ 
+-// checkLexicalLet rejects `let` as a name bound by a let or const
+-// declaration, which sloppy code otherwise allows as an identifier.
+-func (p *parser) checkLexicalLet(target Pattern) {
+-	if id, ok := target.(*Ident); ok && id.Name != "let" {
+-		return
+-	}
+-	for _, id := range boundNames(target, nil) {
+-		if id.Name == "let" {
+-			p.fail(id.Pos, "let is disallowed as a lexically bound name")
+-		}
+-	}
+-}
+-
+-func (p *parser) checkDeclaratorInit(kind DeclKind, d *Declarator) {
+-	if _, ok := d.Target.(*Ident); !ok {
+-		p.fail(d.Pos, "Missing initializer in destructuring declaration")
+-	}
+-	if kind == DeclConst {
+-		p.fail(d.Pos, "Missing initializer in const declaration")
+-	}
++func (p *parser) parseVariableName(lexical bool, expected string) *Ident {
++	if p.tok == EscapedWord {
++		p.fail(p.start, "'"+p.val+"' is a reserved identifier")
++	}
++	if p.tok != Identifier && (p.tok != KwLet || p.strict) {
++		p.fail(p.start, expected)
++	}
++	if lexical && p.val == "let" {
++		p.fail(p.start, "'let' is not a valid lexical identifier")
++	}
++	name := p.takeBindingIdent()
++	if p.invalidStrictVariable(name.Name) {
++		p.fail(p.start, "invalid variable name in strict mode")
++	}
++	return name
+ }
+ 
+ func (p *parser) parseIf() Stmt {
+@@ -868,34 +915,44 @@
+ 				p.fail(decl.Pos, "Invalid left-hand side in for-"+p.val+" loop: Must have a single binding.")
+ 			}
+ 			if decl.Decls[0].Init != nil && !p.forInInit(decl) {
+-				p.fail(decl.Pos, "for-"+p.val+" loop variable declaration may not have an initializer.")
++				p.fail(p.start, "a declaration in the head of a for-"+p.val+" loop can't have an initializer")
+ 			}
+ 			return p.parseForInOf(start, decl, isAwait)
+-		}
+-		for _, d := range decl.Decls {
+-			if d.Init == nil {
+-				p.checkDeclaratorInit(kind, d)
+-			}
+ 		}
+ 		init = decl
+ 	default:
++		head := p.lexer
+ 		var x Expr
+ 		if tok, _, val := p.peek(); isAwait && p.isIdent("async") && tok == Identifier && val == "of" {
+ 			x = p.parseLeftHandSide() // for await (async of y): not an async arrow
+ 		} else {
++			savedCover := p.cover
++			p.cover = coverStart{pos: p.start, forControl: true}
+ 			x = p.parseExpression(true)
++			p.cover = savedCover
+ 		}
+ 		if p.tok == KwIn || p.isIdent("of") {
+ 			if tok == KwLet && p.tok != KwIn {
+ 				pos, _ := x.Range()
+ 				p.fail(pos, "The left-hand side of a for-of loop may not be 'let'.")
+ 			}
+-			return p.parseForInOf(start, p.toAssignTarget(x, "Invalid left-hand side in for-"+p.val+" loop"), isAwait)
++			const invalid = "invalid for in/of left hand-side"
++			switch x.(type) {
++			case *BinaryExpr, *LogicalExpr, *CondExpr, *SeqExpr, *AssignExpr:
++				// Oi reads only the left-hand-side expression in a for-in/of head.
++				p.lexer = head
++				p.toSimpleTarget(p.parseLeftHandSide(), invalid)
++				p.fail(p.start, "expected 'of' or 'in' in for control expression")
++			}
++			return p.parseForInOf(start, p.toAssignTarget(x, invalid), isAwait)
+ 		}
+ 		init = x
+ 	}
+ 	if isAwait {
+ 		p.fail(start, "for await is only valid with of")
++	}
++	if p.tok == RParen {
++		p.fail(p.start, "expected 'of' or 'in' in for control expression")
+ 	}
+ 	p.expect(Semicolon)
+ 	var cond, update Expr
+@@ -1074,7 +1131,11 @@
+ 	t := &TryStmt{Block: p.parseBlock()}
+ 	if p.eat(KwCatch) {
+ 		if p.eat(LParen) {
+-			t.Param = p.parseBindingTarget()
++			if p.tok == LBrace || p.tok == LBrack {
++				t.Param = p.parseBindingPattern(false)
++			} else {
++				t.Param = p.parseVariableName(false, "identifier expected")
++			}
+ 			if p.ts {
+ 				p.tsTypeAnnotation()
+ 			}
+@@ -1123,12 +1184,15 @@
+ 		p.next()
+ 		return id
+ 	}
+-	return p.parseIdentifierName()
++	return p.parseIdentifierName("")
+ }
+ 
+ // parseIdentifierName accepts any IdentifierName, including reserved words.
+-func (p *parser) parseIdentifierName() *Ident {
++func (p *parser) parseIdentifierName(invalidMessage string) *Ident {
+ 	if p.tok != Identifier && p.tok != EscapedWord && !p.tok.IsKeyword() {
++		if invalidMessage != "" {
++			p.fail(p.start, invalidMessage)
++		}
+ 		p.unexpected()
+ 	}
+ 	id := &Ident{Span: Span{p.start, p.end}, Name: p.val}
+@@ -1337,9 +1401,14 @@
+ 
+ // ---- Bindings ---------------------------------------------------------------
+ 
+-// parseBindingIdent parses a BindingIdentifier and applies the strict-mode
+-// restrictions on eval/arguments and reserved words. Sloppy code may bind
+-// `let` except in a lexical declaration (checkLexicalLet).
++// takeBindingIdent consumes a name after the caller has checked its token.
++func (p *parser) takeBindingIdent() *Ident {
++	id := &Ident{Span: Span{p.start, p.end}, Name: p.val}
++	p.next()
++	return id
++}
++
++// parseBindingIdent applies the standard binding identifier restrictions.
+ func (p *parser) parseBindingIdent() *Ident {
+ 	if p.tok == KwLet && p.strict {
+ 		p.fail(p.start, "let is disallowed as a lexically bound name")
+@@ -1347,49 +1416,78 @@
+ 	if p.tok != Identifier && p.tok != KwLet {
+ 		p.unexpected()
+ 	}
+-	id := &Ident{Span: Span{p.start, p.end}, Name: p.val}
+-	p.checkBindingName(id)
+-	p.next()
+-	return id
++	if p.invalidStrictVariable(p.val) {
++		p.fail(p.start, "Unexpected eval or arguments in strict mode")
++	}
++	return p.takeBindingIdent()
++}
++
++func (p *parser) invalidStrictVariable(name string) bool {
++	return p.strict && (name == "eval" || name == "arguments") && (!p.ts || p.tsx.ambient == 0)
+ }
+ 
+ func (p *parser) checkBindingName(id *Ident) {
+-	if p.strict && (id.Name == "eval" || id.Name == "arguments") && (!p.ts || p.tsx.ambient == 0) {
++	if p.invalidStrictVariable(id.Name) {
+ 		p.fail(id.Pos, "Unexpected eval or arguments in strict mode")
+ 	}
+ }
+ 
+ // parseBindingTarget parses a BindingIdentifier or a binding pattern.
+ func (p *parser) parseBindingTarget() Pattern {
++	if p.tok == LBrace || p.tok == LBrack {
++		return p.parseBindingPattern(false)
++	}
++	return p.parseBindingIdent()
++}
++
++func (p *parser) parseBindingPattern(lexical bool) Pattern {
+ 	p.enter()
+ 	defer p.leave()
+-	switch p.tok {
+-	case LBrace:
+-		return p.parseObjectBindingPattern()
+-	case LBrack:
+-		return p.parseArrayBindingPattern()
+-	}
+-	return p.parseBindingIdent()
+-}
+-
+-// parseBindingElement parses a binding target with an optional default.
+-func (p *parser) parseBindingElement() Pattern {
+-	start := p.start
+-	target := p.parseBindingTarget()
++	if p.tok == LBrace {
++		return p.parseObjectBindingPattern(lexical)
++	}
++	return p.parseArrayBindingPattern(lexical)
++}
++
++func (p *parser) parseDestructuringName(lexical bool) *Ident {
++	if (p.tok != Identifier && (p.tok != KwLet || p.strict)) || p.invalidStrictVariable(p.val) {
++		p.fail(p.start, "invalid destructuring target")
++	}
++	id := p.takeBindingIdent()
++	p.checkLexicalPatternName(id.Name, lexical)
++	return id
++}
++
++func (p *parser) parseDestructuringTarget(lexical bool) Pattern {
++	if p.tok == LBrace || p.tok == LBrack {
++		return p.parseBindingPattern(lexical)
++	}
++	return p.parseDestructuringName(lexical)
++}
++
++func (p *parser) checkLexicalPatternName(name string, lexical bool) {
++	if lexical && name == "let" {
++		p.fail(p.start, "invalid lexical variable name 'let'")
++	}
++}
++
++// parseBindingDefault parses an optional initializer for a binding target.
++func (p *parser) parseBindingDefault(target Pattern) Pattern {
+ 	if !p.eat(Assign) {
+ 		return target
+ 	}
++	start, _ := target.Range()
+ 	def := p.parseAssign(false)
+ 	return &AssignPattern{Span{start, p.prevEnd}, target, def}
+ }
+ 
+-func (p *parser) parseObjectBindingPattern() Pattern {
++func (p *parser) parseObjectBindingPattern(lexical bool) Pattern {
+ 	start := p.start
+ 	p.next()
+ 	pat := &ObjectPattern{}
+ 	for p.tok != RBrace {
+ 		if p.eat(Ellipsis) {
+-			pat.Rest = p.parseBindingIdent()
++			pat.Rest = p.parseDestructuringName(lexical)
+ 			if p.tok != RBrace {
+ 				p.fail(p.start, "Rest element must be last element")
+ 			}
+@@ -1399,19 +1497,19 @@
+ 		keyTok := p.tok
+ 		prop.Key, prop.Computed = p.parsePropertyKey()
+ 		if p.eat(Colon) {
+-			prop.Value = p.parseBindingElement()
++			prop.Value = p.parseBindingDefault(p.parseDestructuringTarget(lexical))
+ 		} else {
+ 			if keyTok != Identifier && (keyTok != KwLet || p.strict) {
+-				p.unexpectedAt(keyTok, prop.Pos, p.src[prop.Pos:p.prevEnd])
++				// Oi reads the separator before diagnosing an invalid property binding.
++				p.next()
++				p.fail(p.start, "invalid destructuring target")
+ 			}
+ 			key := prop.Key.(*Ident)
+-			p.checkBindingName(key)
+-			id := &Ident{Span: key.Span, Name: key.Name}
+-			prop.Value = id
+-			if p.eat(Assign) {
+-				def := p.parseAssign(false)
+-				prop.Value = &AssignPattern{Span{id.Pos, p.prevEnd}, id, def}
+-			}
++			if p.invalidStrictVariable(key.Name) {
++				p.fail(p.start, "invalid destructuring target")
++			}
++			p.checkLexicalPatternName(key.Name, lexical)
++			prop.Value = p.parseBindingDefault(&Ident{Span: key.Span, Name: key.Name})
+ 		}
+ 		prop.End = p.prevEnd
+ 		pat.Props = append(pat.Props, prop)
+@@ -1424,7 +1522,7 @@
+ 	return pat
+ }
+ 
+-func (p *parser) parseArrayBindingPattern() Pattern {
++func (p *parser) parseArrayBindingPattern(lexical bool) Pattern {
+ 	start := p.start
+ 	p.next()
+ 	pat := &ArrayPattern{}
+@@ -1434,13 +1532,13 @@
+ 			continue
+ 		}
+ 		if p.eat(Ellipsis) {
+-			pat.Rest = p.parseBindingTarget()
++			pat.Rest = p.parseDestructuringTarget(lexical)
+ 			if p.tok != RBrack {
+ 				p.fail(p.start, "Rest element must be last element")
+ 			}
+ 			break
+ 		}
+-		pat.Elems = append(pat.Elems, p.parseBindingElement())
++		pat.Elems = append(pat.Elems, p.parseBindingDefault(p.parseDestructuringTarget(lexical)))
+ 		if p.tok != RBrack {
+ 			p.expect(Comma)
+ 		}
+diff --git a/syntax/parser_expr.go b/syntax/parser_expr.go
+--- a/syntax/parser_expr.go
++++ b/syntax/parser_expr.go
+@@ -55,7 +55,7 @@
+ 			if tok, nl, _ := p.peek(); tok == Identifier && !nl {
+ 				// async x => body
+ 				p.next()
+-				param := p.parseBindingIdent()
++				param := p.takeBindingIdent()
+ 				if p.tok != Arrow || p.nlBefore {
+ 					p.unexpected()
+ 				}
+@@ -66,13 +66,13 @@
+ 			}
+ 		}
+ 		if tok, nl, _ := p.peek(); tok == Arrow && !nl {
+-			param := p.parseBindingIdent()
++			param := p.takeBindingIdent()
+ 			return p.parseArrowBody(start, []Pattern{param}, nil, false, noIn)
+ 		}
+ 		lhs = p.parseConditional(noIn)
+ 	case KwLet:
+ 		if tok, nl, _ := p.peek(); tok == Arrow && !nl && !p.strict {
+-			param := p.parseBindingIdent()
++			param := p.takeBindingIdent()
+ 			return p.parseArrowBody(start, []Pattern{param}, nil, false, noIn)
+ 		}
+ 		lhs = p.parseConditional(noIn)
+@@ -81,20 +81,20 @@
+ 	}
+ 	if p.tok.isAssignOp() {
+ 		op := p.tok
++		p.next()
++		const invalid = "invalid assignment left-hand side"
+ 		var target Pattern
+ 		switch op {
+ 		case Assign:
+-			target = p.toAssignTarget(lhs, "Invalid left-hand side in assignment")
++			target = p.toAssignTarget(lhs, invalid)
+ 		case LogAndAssign, LogOrAssign, NullishAssign:
+ 			if _, call := lhs.(*CallExpr); call {
+-				pos, _ := lhs.Range()
+-				p.fail(pos, "Invalid left-hand side in assignment")
++				p.fail(p.start, invalid)
+ 			}
+ 			fallthrough
+ 		default:
+-			target = p.toSimpleTarget(lhs, "Invalid left-hand side in assignment")
+-		}
+-		p.next()
++			target = p.toSimpleTarget(lhs, invalid)
++		}
+ 		value := p.parseAssign(noIn)
+ 		return &AssignExpr{Span{start, p.prevEnd}, op, p.isParenthesized(lhs), target, value}
+ 	}
+@@ -356,7 +356,7 @@
+ 		op := p.tok
+ 		p.next()
+ 		x := p.parseUnary()
+-		target := p.toSimpleTarget(x, "Invalid left-hand side expression in prefix operation")
++		target := p.toSimpleTarget(x, "invalid increment/decrement operand")
+ 		return &UpdateExpr{Span{start, p.prevEnd}, op, true, target.(Expr)}
+ 	case KwAwait:
+ 		p.next()
+@@ -377,7 +377,7 @@
+ // parsePostfix parses the `++` or `--` after x.
+ func (p *parser) parsePostfix(x Expr, start int) Expr {
+ 	op := p.tok
+-	target := p.toSimpleTarget(x, "Invalid left-hand side expression in postfix operation")
++	target := p.toSimpleTarget(x, "invalid increment/decrement operand")
+ 	p.next()
+ 	return &UpdateExpr{Span{start, p.prevEnd}, op, false, target.(Expr)}
+ }
+@@ -427,7 +427,7 @@
+ 	}
+ 	var args []Expr
+ 	if p.tok == LParen {
+-		args = p.parseArguments()
++		args = p.parseArguments(false)
+ 	}
+ 	return &NewExpr{Span{start, p.prevEnd}, callee, args}
+ }
+@@ -451,7 +451,7 @@
+ 			p.next()
+ 			switch p.tok {
+ 			case LParen:
+-				args := p.parseArguments()
++				args := p.parseArguments(false)
+ 				x = &CallExpr{Span{start, p.prevEnd}, x, args, true}
+ 			case LBrack:
+ 				p.next()
+@@ -468,7 +468,7 @@
+ 				if p.tok != LParen {
+ 					p.unexpected()
+ 				}
+-				args := p.parseArguments()
++				args := p.parseArguments(false)
+ 				x = &CallExpr{Span{start, p.prevEnd}, x, args, true}
+ 			default:
+ 				x = &MemberExpr{Span: Span{start, 0}, Object: x, Prop: p.parseMemberName(), Optional: true}
+@@ -484,7 +484,7 @@
+ 				return x
+ 			}
+ 			nl := p.nlBefore
+-			args := p.parseArguments()
++			args := p.parseArguments(!p.ts && !nl && isAsyncIdent(x) && !p.isParenthesized(x))
+ 			if nl && isAsyncIdent(x) {
+ 				p.asyncNL = start + 1
+ 			}
+@@ -515,25 +515,26 @@
+ 		p.next()
+ 		return pn
+ 	}
+-	return p.parseIdentifierName()
+-}
+-
+-func (p *parser) parseArguments() []Expr {
++	return p.parseIdentifierName("expecting field name")
++}
++
++func (p *parser) parseArguments(arrowOK bool) []Expr {
+ 	p.expect(LParen)
+ 	first := p.start
+ 	var args []Expr
++	cover := coverLookahead{close: RParen}
+ 	for p.tok != RParen {
+ 		pollItem(p.stop, len(args))
+ 		if p.tok == Ellipsis {
+ 			start := p.start
+ 			p.next()
+-			x := p.parseAssign(false)
++			x := p.parseArrowItem(arrowOK, &cover)
+ 			args = append(args, &SpreadElem{Span{start, p.prevEnd}, x})
+ 			if p.tok == Comma {
+ 				p.spreadComma = p.start
+ 			}
+ 		} else {
+-			args = append(args, p.parseAssign(false))
++			args = append(args, p.parseArrowItem(arrowOK, &cover))
+ 		}
+ 		if p.tok != RParen {
+ 			p.expect(Comma)
+@@ -646,6 +647,14 @@
+ 		p.expect(RParen)
+ 		return &ImportCall{Span{start, p.prevEnd}, src}
+ 	}
++	// EOF and punctuators reach here when the parser needs a primary expression.
++	if p.tok <= Hash {
++		text := p.text()
++		if text == "\x00" {
++			text = ""
++		}
++		p.fail(start, "unexpected token in expression: '"+text+"'")
++	}
+ 	p.unexpected()
+ 	return nil
+ }
+@@ -681,6 +690,7 @@
+ 
+ func (p *parser) parseArrayLit() Expr {
+ 	start := p.start
++	cover := p.literalCover(RBrack)
+ 	p.next()
+ 	arr := &ArrayLit{}
+ 	for p.tok != RBrack {
+@@ -693,10 +703,10 @@
+ 		if p.tok == Ellipsis {
+ 			sstart := p.start
+ 			p.next()
+-			x := p.parseAssign(false)
++			x := p.parseCoverElement(&cover)
+ 			elem = &SpreadElem{Span{sstart, p.prevEnd}, x}
+ 		} else {
+-			elem = p.parseAssign(false)
++			elem = p.parseCoverElement(&cover)
+ 		}
+ 		arr.Elems = append(arr.Elems, elem)
+ 		if p.tok == RBrack {
+@@ -729,7 +739,7 @@
+ 		p.expect(RBrack)
+ 		return key, true
+ 	default:
+-		return p.parseIdentifierName(), false
++		return p.parseIdentifierName("invalid property name"), false
+ 	}
+ 	p.next()
+ 	return key, false
+@@ -737,6 +747,7 @@
+ 
+ func (p *parser) parseObjectLit() Expr {
+ 	start := p.start
++	cover := p.literalCover(RBrace)
+ 	p.next()
+ 	obj := &ObjectLit{}
+ 	sawProto := false
+@@ -745,9 +756,9 @@
+ 		prop := &Property{Span: Span{p.start, 0}}
+ 		if p.eat(Ellipsis) {
+ 			prop.Kind = PropSpread
+-			prop.Value = p.parseAssign(false)
++			prop.Value = p.parseCoverElement(&cover)
+ 		} else {
+-			p.parsePropertyBody(prop)
++			p.parsePropertyBody(prop, &cover)
+ 			if prop.Kind == PropInit && !prop.Computed && isProtoKey(prop.Key) {
+ 				if sawProto && obj.dupProto == 0 {
+ 					obj.dupProto = prop.Pos
+@@ -770,7 +781,7 @@
+ }
+ 
+ // parsePropertyBody parses one non-spread object literal entry into prop.
+-func (p *parser) parsePropertyBody(prop *Property) {
++func (p *parser) parsePropertyBody(prop *Property, cover *coverLookahead) {
+ 	kind := FuncMethod
+ 	isAsync, isGen := false, false
+ 	if p.eat(Mul) {
+@@ -811,7 +822,7 @@
+ 	}
+ 	if p.eat(Colon) {
+ 		prop.Kind = PropInit
+-		prop.Value = p.parseAssign(false)
++		prop.Value = p.parseCoverElement(cover)
+ 		return
+ 	}
+ 	// Shorthand property or cover-initialized name.
+@@ -860,17 +871,25 @@
+ 	}
+ 	var items []Expr
+ 	var rest Pattern
++	cover := coverLookahead{close: RParen}
+ 	trailingComma := false
+ 	for {
+ 		if p.tok == Ellipsis {
+ 			p.next()
+-			rest = p.parseBindingTarget()
++			if arrowOK {
++				p.checkArrowParameterStart(&cover)
++			}
++			if p.tok == Identifier {
++				rest = p.takeBindingIdent()
++			} else {
++				rest = p.parseBindingTarget()
++			}
+ 			if p.tok != RParen {
+ 				p.fail(p.start, "Rest parameter must be last formal parameter")
+ 			}
+ 			break
+ 		}
+-		items = append(items, p.parseAssign(false))
++		items = append(items, p.parseArrowItem(arrowOK, &cover))
+ 		if !p.eat(Comma) {
+ 			break
+ 		}
+@@ -960,6 +979,171 @@
+ 
+ // ---- Assignment targets and cover grammar -----------------------------------
+ 
++// Cover expressions normally need only one parse. Look past the closing
++// delimiter when an early diagnostic depends on whether this is a pattern.
++type coverLookahead struct {
++	close      Token
++	parent     *coverLookahead
++	forControl bool
++	checked    bool
++	kind       coverKind
++}
++
++type coverStart struct {
++	pos        int
++	parent     *coverLookahead
++	forControl bool
++}
++
++type coverKind uint8
++
++const (
++	coverExpression coverKind = iota
++	coverPattern
++	coverArrow
++)
++
++func (c *coverLookahead) classify(p *parser) coverKind {
++	if !c.checked {
++		c.checked = true
++		c.kind = p.afterCoverGroup(c)
++	}
++	return c.kind
++}
++
++func (p *parser) literalCover(close Token) coverLookahead {
++	cover := coverLookahead{close: close}
++	if p.cover.pos == p.start {
++		cover.parent, cover.forControl = p.cover.parent, p.cover.forControl
++	}
++	return cover
++}
++
++func (p *parser) parseCoverElement(cover *coverLookahead) Expr {
++	if !p.ts && p.strict {
++		switch p.tok {
++		case LBrack, LBrace:
++			saved := p.cover
++			p.cover = coverStart{pos: p.start, parent: cover}
++			expr := p.parseAssign(false)
++			p.cover = saved
++			return expr
++		case Identifier:
++			if p.invalidStrictVariable(p.val) {
++				next, _, _ := p.peek()
++				if (next == Assign || next == Comma || next == cover.close) && cover.classify(p) == coverPattern {
++					p.next()
++					p.fail(p.start, "invalid lvalue in strict mode")
++				}
++			}
++		}
++	}
++	return p.parseAssign(false)
++}
++
++func (p *parser) parseArrowItem(arrowOK bool, cover *coverLookahead) Expr {
++	if arrowOK {
++		p.checkArrowParameterStart(cover)
++		if p.tok == Identifier && p.invalidStrictVariable(p.val) {
++			next, _, _ := p.peek()
++			if next == Assign && cover.classify(p) == coverArrow {
++				id := p.takeBindingIdent()
++				p.next()
++				value := p.parseAssign(false)
++				return &AssignExpr{Span: Span{id.Pos, p.prevEnd}, Op: Assign, Target: id, Value: value}
++			}
++		}
++	}
++	return p.parseAssign(false)
++}
++
++func (p *parser) checkArrowParameterStart(cover *coverLookahead) {
++	switch p.tok {
++	case Identifier, LBrace, LBrack, RParen:
++		return
++	case KwLet:
++		if !p.strict {
++			return
++		}
++	}
++	if cover.classify(p) == coverArrow {
++		p.parseFormalTarget()
++	}
++}
++
++// A lexical error during lookahead belongs to the regular parser. Keep its
++// token locations and error state independent of the lookahead scanner.
++func (p *parser) afterCoverGroup(cover *coverLookahead) (kind coverKind) {
++	defer func() {
++		if r := recover(); r != nil {
++			if _, ok := r.(bailout); !ok {
++				panic(r)
++			}
++		}
++	}()
++	l := p.lexer
++	l.file = &File{Name: p.file.Name, Src: p.src, lineStarts: []int{0}, runeCounts: p.file.runeCounts}
++	var buffer [16]Token
++	stack := append(buffer[:0], cover.close)
++	prev := Illegal
++	for n := 0; l.tok != EOF; n++ {
++		pollItem(p.stop, n)
++		switch l.tok {
++		case LParen:
++			stack = append(stack, RParen)
++		case LBrack:
++			stack = append(stack, RBrack)
++		case LBrace:
++			stack = append(stack, RBrace)
++		case RParen, RBrack, RBrace:
++			last := stack[len(stack)-1]
++			if last == Template && l.tok == RBrace {
++				stack = stack[:len(stack)-1]
++				l.rescanTemplateContinuation()
++				if !l.tail {
++					stack = append(stack, Template)
++				}
++			} else if l.tok != last {
++				return coverExpression
++			} else if len(stack) == 1 {
++				prev = l.tok
++				l.next()
++				if cover.close == RParen && l.tok == Arrow && !l.nlBefore {
++					return coverArrow
++				}
++				if cover.close != RParen && (l.tok == Assign || cover.forControl && (l.tok == KwIn || l.tok == Identifier && l.val == "of" && !l.escaped)) {
++					return coverPattern
++				}
++				if cover.parent == nil || l.tok != Comma && l.tok != cover.parent.close {
++					return coverExpression
++				}
++				cover = cover.parent
++				stack[0] = cover.close
++				continue
++			} else {
++				stack = stack[:len(stack)-1]
++			}
++		case Template:
++			if !l.tail {
++				stack = append(stack, Template)
++			}
++		case Div, DivAssign:
++			switch prev {
++			case Illegal, Assign, Colon, Comma, LParen, LBrack, Question, Arrow:
++				l.rescanRegex()
++			default:
++				return coverExpression
++			}
++		}
++		if len(stack) > MaxNestingDepth {
++			return coverExpression
++		}
++		prev = l.tok
++		l.next()
++	}
++	return coverExpression
++}
++
+ // toSimpleTarget checks that x is an identifier or member expression, or a
+ // function call in sloppy code.
+ //
+@@ -971,7 +1155,9 @@
+ func (p *parser) toSimpleTarget(x Expr, msg string) Pattern {
+ 	switch t := x.(type) {
+ 	case *Ident:
+-		p.checkBindingName(t)
++		if p.invalidStrictVariable(t.Name) {
++			p.fail(p.start, "invalid lvalue in strict mode")
++		}
+ 		return t
+ 	case *MemberExpr:
+ 		return t
+@@ -980,8 +1166,7 @@
+ 			return t
+ 		}
+ 	}
+-	pos, _ := x.Range()
+-	p.fail(pos, msg)
++	p.fail(p.start, msg)
+ 	return nil
+ }
+ 
+@@ -1000,8 +1185,7 @@
+ 			return p.arrayToPattern(t, false)
+ 		}
+ 	}
+-	pos, _ := x.Range()
+-	p.fail(pos, msg)
++	p.fail(p.start, msg)
+ 	return nil
+ }
+ 
+@@ -1014,10 +1198,13 @@
+ 	}
+ 	switch t := x.(type) {
+ 	case *Ident:
+-		p.checkBindingName(t)
+ 		return t
+ 	case *AssignExpr:
+ 		if t.Op == Assign {
++			// The function checks simple binding names after its parameters.
++			if id, ok := t.Target.(*Ident); ok && !p.ts && !p.isParenthesized(id) {
++				return &AssignPattern{t.Span, id, t.Value}
++			}
+ 			return &AssignPattern{t.Span, p.toBindingPattern(t.Target), t.Value}
+ 		}
+ 	case *ObjectLit:
+@@ -1042,7 +1229,7 @@
+ 			if i != len(args)-1 || p.spreadComma >= s.End {
+ 				p.fail(s.Pos, "Rest parameter must be last formal parameter")
+ 			}
+-			rest = p.toBindingPattern(p.toParam(s.X))
++			rest = p.toParam(s.X)
+ 			if _, ok := rest.(*AssignPattern); ok {
+ 				p.fail(s.Pos, "Rest parameter may not have a default initializer")
+ 			}
+@@ -1104,7 +1291,12 @@
+ 		if binding && p.isParenthesized(t) {
+ 			break
+ 		}
+-		p.checkBindingName(t)
++		if p.invalidStrictVariable(t.Name) {
++			if binding {
++				p.fail(t.Pos, "invalid destructuring target")
++			}
++			p.failAfterPatternName(t, "invalid lvalue in strict mode")
++		}
+ 		return t
+ 	case *MemberExpr:
+ 		if !binding {
+@@ -1122,6 +1314,25 @@
+ 	pos, _ := x.Range()
+ 	p.fail(pos, "Invalid destructuring assignment target")
+ 	return nil
++}
++
++// A cover grammar pattern is validated after its tokens were consumed.
++// Rescan the delimiter to report an invalid binding where Oi detects it.
++func (p *parser) failAfterPatternName(id *Ident, message string) {
++	p.pos = id.End
++	p.lexer.next()
++	if p.isParenthesized(id) {
++		for p.tok == RParen {
++			p.lexer.next()
++		}
++	}
++	p.fail(p.start, message)
++}
++
++func (p *parser) checkShorthandTarget(id *Ident) {
++	if p.invalidStrictVariable(id.Name) {
++		p.failAfterPatternName(id, "invalid destructuring target")
++	}
+ }
+ 
+ func (p *parser) objectToPattern(obj *ObjectLit, binding bool) *ObjectPattern {
+@@ -1143,12 +1354,12 @@
+ 			pat.Props = append(pat.Props, &PatternProp{prop.Span, prop.Key, prop.Computed, p.elemToPattern(prop.Value, binding)})
+ 		case PropShorthand:
+ 			id := prop.Value.(*Ident)
+-			p.checkBindingName(id)
++			p.checkShorthandTarget(id)
+ 			pat.Props = append(pat.Props, &PatternProp{prop.Span, prop.Key, false, id})
+ 		case PropCoverInit:
+ 			key := prop.Key.(*Ident)
+ 			id := &Ident{Span: key.Span, Name: key.Name}
+-			p.checkBindingName(id)
++			p.checkShorthandTarget(id)
+ 			def := &AssignPattern{prop.Span, id, prop.Value}
+ 			pat.Props = append(pat.Props, &PatternProp{prop.Span, prop.Key, false, def})
+ 		default:
+@@ -1221,11 +1432,7 @@
+ 	fn := &Function{IsAsync: isAsync, IsStrict: p.strict}
+ 	p.expect(KwFunction)
+ 	fn.IsGenerator = p.eat(Mul)
+-	if p.tok == Identifier || p.tok == KwLet {
+-		fn.Name = p.parseBindingIdent()
+-	} else if requireName {
+-		p.unexpected()
+-	}
++	fn.Name = p.parseFunctionName(requireName)
+ 	p.parseFunctionRest(fn, start)
+ 	return &FuncDecl{fn.Span, fn}
+ }
+@@ -1239,13 +1446,23 @@
+ 	outerAwait, outerYield := p.awaitKw, p.yieldKw
+ 	p.awaitKw, p.yieldKw = p.isModule || isAsync, fn.IsGenerator
+ 	p.reword()
+-	if p.tok == Identifier || p.tok == KwLet {
+-		fn.Name = p.parseBindingIdent()
+-	}
++	fn.Name = p.parseFunctionName(false)
+ 	p.awaitKw, p.yieldKw = outerAwait, outerYield
+ 	p.reword()
+ 	p.parseFunctionRest(fn, start)
+ 	return fn
++}
++
++func (p *parser) parseFunctionName(required bool) *Ident {
++	switch {
++	case p.tok == Identifier || p.tok == KwLet && !p.strict:
++		return p.takeBindingIdent()
++	case p.tok == EscapedWord:
++		p.fail(p.start, "'"+p.val+"' is a reserved identifier")
++	case required:
++		p.fail(p.start, "function name expected")
++	}
++	return nil
+ }
+ 
+ // parseMethod parses the parameter list and body of an object or class
+@@ -1297,7 +1514,9 @@
+ func (p *parser) parseFunctionBody(fn *Function, outerStrict bool) *BlockStmt {
+ 	start := p.start
+ 	p.expect(LBrace)
++	nameErrorPos := p.start
+ 	body := p.parseDirectives(fn)
++	p.checkFunctionBindings(fn, nameErrorPos)
+ 	for p.tok != RBrace {
+ 		if p.tok == EOF {
+ 			p.unexpected()
+@@ -1320,9 +1539,11 @@
+ 	for p.tok != RParen {
+ 		pollItem(p.stop, len(fn.Params))
+ 		if p.eat(Ellipsis) {
+-			fn.Rest = p.parseBindingTarget()
+ 			if p.ts {
++				fn.Rest = p.parseBindingTarget()
+ 				p.tsTypeAnnotation()
++			} else {
++				fn.Rest = p.parseFormalTarget()
+ 			}
+ 			if p.tok == Assign {
+ 				p.fail(p.start, "Rest parameter may not have a default initializer")
+@@ -1335,7 +1556,7 @@
+ 		if p.ts {
+ 			fn.Params = append(fn.Params, p.tsParam())
+ 		} else {
+-			fn.Params = append(fn.Params, p.parseBindingElement())
++			fn.Params = append(fn.Params, p.parseBindingDefault(p.parseFormalTarget()))
+ 		}
+ 		if p.tok != RParen {
+ 			p.expect(Comma)
+@@ -1343,6 +1564,21 @@
+ 	}
+ 	p.next()
+ 	p.finishParams(fn)
++}
++
++func (p *parser) parseFormalTarget() Pattern {
++	switch p.tok {
++	case LBrace, LBrack:
++		return p.parseBindingPattern(false)
++	case Identifier, KwLet:
++		if p.tok == Identifier || !p.strict {
++			return p.takeBindingIdent()
++		}
++	case EscapedWord:
++		p.fail(p.start, "'"+p.val+"' is a reserved identifier")
++	}
++	p.fail(p.start, "missing formal parameter")
++	return nil
+ }
+ 
+ // finishParams computes the parameter summary fields and rejects duplicate
+@@ -1362,23 +1598,7 @@
+ 			}
+ 		}
+ 	}
+-	names := make([]*Ident, 0, len(fn.Params)+1)
+-	for _, param := range fn.Params {
+-		names = boundNames(param, names)
+-	}
+-	if fn.Rest != nil {
+-		names = boundNames(fn.Rest, names)
+-	}
+-	if !p.strict && fn.HasSimpleParams && fn.Kind == FuncNormal {
+-		return // sloppy code allows duplicates in a simple parameter list
+-	}
+-	for i, id := range names {
+-		for _, prev := range names[:i] {
+-			if prev.Name == id.Name {
+-				p.fail(id.Pos, "Duplicate parameter name not allowed in this context")
+-			}
+-		}
+-	}
++	p.checkParamDuplicates(fn, -1)
+ }
+ 
+ // parseArrowBody parses `=> body` for an arrow whose parameters are known.
+@@ -1390,7 +1610,9 @@
+ 	if p.tok == LBrace {
+ 		fn.Body = p.parseFunctionBody(fn, saved.strict)
+ 	} else {
+-		fn.ExprBody = p.parseAssign(noIn)
++		p.checkFunctionBindings(fn, p.start)
++		// Oi parses a concise body with in enabled even in a for initializer.
++		fn.ExprBody = p.parseAssign(p.ts && noIn)
+ 	}
+ 	p.leaveFunction(fn, saved)
+ 	fn.End = p.prevEnd
+@@ -1440,10 +1662,13 @@
+ 	p.strict = true
+ 	p.expect(KwClass)
+ 	c := &Class{}
+-	if p.tok == Identifier || p.tok == KwLet {
+-		c.Name = p.parseBindingIdent()
+-	} else if requireName {
+-		p.unexpected()
++	switch {
++	case p.tok == Identifier:
++		c.Name = p.takeBindingIdent()
++	case p.tok == EscapedWord:
++		p.fail(p.start, "'"+p.val+"' is a reserved identifier")
++	case requireName:
++		p.fail(p.start, "class statement requires a name")
+ 	}
+ 	if p.ts {
+ 		p.tsClassTypeParams()
+diff --git a/syntax/sloppy_test.go b/syntax/sloppy_test.go
+--- a/syntax/sloppy_test.go
++++ b/syntax/sloppy_test.go
+@@ -74,7 +74,15 @@
+ 		// Initializers in for-in heads.
+ 		"for (var x = 1 in o) ;",
+ 		"for (var x = a ? b : c in o) ;",
+-		"for (var f = () => a in b) ; for (var f = (a) => a in b) ; for (var f = async () => a in b) ;",
++		"for (let f = () => a in b;;);",
++		"for (var f = () => a in b;;);",
++		"for (var f = (a, b) => a in b;;);",
++		"for (var f = async x => a in b;;);",
++		"for (var f = () => a in b in c;;);",
++		"for (var f = () => () => a in b;;);",
++		"for (var f = () => a ? b : c in d;;);",
++		"for (var f = () => a = b in c;;);",
++		"for (var f = (() => a) in b) ; for (var f = ((a) => a) in b) ; for (var f = (async () => a) in b) ;",
+ 		// Function calls as assignment targets.
+ 		"f() = 1; f() += 1; f()++; --f(); for (f() in o) ; for (f() of o) ;",
+ 		"(f()) = 1; (a.b)() = 1; (a?.b)() = 1; async() = 1; new C().m() = 1;",
+@@ -107,41 +115,41 @@
+ 		msg       string
+ 	}{
+ 		{"'use strict'; with (a) b;", 1, 15, "Strict mode code may not include a with statement"},
+-		{"'use strict'; x = 010;", 1, 19, "Octal literals are not allowed in strict mode."},
+-		{"'use strict'; x = 08;", 1, 19, "Decimals with leading zeros are not allowed in strict mode."},
++		{"'use strict'; x = 010;", 1, 19, "Octal literals are not allowed in strict mode"},
++		{"'use strict'; x = 08;", 1, 19, "Octal literals are not allowed in strict mode"},
+ 		{"'use strict'; x = '\\01';", 1, 20, "Octal escape sequences are not allowed in strict mode."},
+ 		{"'use strict'; x = '\\8';", 1, 20, "\\8 and \\9 are not allowed in strict mode."},
+ 		{"'\\01'; 'use strict';", 1, 2, "Octal escape sequences are not allowed in strict mode."},
+-		{"function f() { 'use strict'; x = 010; }", 1, 34, "Octal literals are not allowed in strict mode."},
++		{"function f() { 'use strict'; x = 010; }", 1, 34, "Octal literals are not allowed in strict mode"},
+ 		{"function f() { '\\01'; 'use strict'; }", 1, 17, "Octal escape sequences are not allowed in strict mode."},
+ 		// Tokens scanned before the directive switched the mode.
+ 		{"'a\\\\01\\08'; 'use strict';", 1, 7, "Octal escape sequences are not allowed in strict mode."},
+ 		{"'" + strings.Repeat("x", 70000) + "\\9'; 'use strict';", 1, 70002, "\\8 and \\9 are not allowed in strict mode."},
+ 		{"'use strict'\n'\\1';", 2, 2, "Octal escape sequences are not allowed in strict mode."},
+-		{"'use strict'\n08;", 2, 1, "Decimals with leading zeros are not allowed in strict mode."},
+-		{"class C { m() { return 010; } }", 1, 24, "Octal literals are not allowed in strict mode."},
+-		{"class C extends (010) {}", 1, 18, "Octal literals are not allowed in strict mode."},
+-		{"'use strict'; async\n010;", 2, 1, "Octal literals are not allowed in strict mode."},
+-		{"'use strict'; x = y in 010;", 1, 24, "Octal literals are not allowed in strict mode."},
++		{"'use strict'\n08;", 2, 1, "Octal literals are not allowed in strict mode"},
++		{"class C { m() { return 010; } }", 1, 24, "Octal literals are not allowed in strict mode"},
++		{"class C extends (010) {}", 1, 18, "Octal literals are not allowed in strict mode"},
++		{"'use strict'; async\n010;", 2, 1, "Octal literals are not allowed in strict mode"},
++		{"'use strict'; x = y in 010;", 1, 24, "Octal literals are not allowed in strict mode"},
+ 		// The first error of the token is reported.
+ 		{"'use strict'; x = '\\01\\x';", 1, 20, "Octal escape sequences are not allowed in strict mode."},
+-		{"'use strict'; x = 010a;", 1, 19, "Octal literals are not allowed in strict mode."},
+-		{"function f(a, a) { 'use strict'; }", 1, 15, "Duplicate parameter name not allowed in this context"},
+-		{"function eval() { 'use strict'; }", 1, 10, "Unexpected eval or arguments in strict mode"},
+-		{"function f(arguments) { 'use strict'; }", 1, 12, "Unexpected eval or arguments in strict mode"},
+-		{"function static() { 'use strict'; }", 1, 10, "Unexpected strict mode reserved word"},
++		{"'use strict'; x = 010a;", 1, 19, "Octal literals are not allowed in strict mode"},
++		{"function f(a, a) { 'use strict'; }", 1, 20, "Duplicate parameter name not allowed in this context"},
++		{"function eval() { 'use strict'; }", 1, 19, "invalid function name in strict code"},
++		{"function f(arguments) { 'use strict'; }", 1, 25, "invalid argument name in strict code"},
++		{"function static() { 'use strict'; }", 1, 21, "invalid function name in strict code"},
+ 		{"function f() { 'use strict'; delete x; }", 1, 30, "Delete of an unqualified identifier in strict mode."},
+ 		{"class C { m() { with (a) ; } }", 1, 17, "Strict mode code may not include a with statement"},
+-		{"class C { m(a, a) {} }", 1, 16, "Duplicate parameter name not allowed in this context"},
++		{"class C { m(a, a) {} }", 1, 20, "Duplicate parameter name not allowed in this context"},
+ 		{"function f(a = 1, a) {}", 1, 19, "Duplicate parameter name not allowed in this context"},
+-		{"function f({ a }, a) {}", 1, 19, "Duplicate parameter name not allowed in this context"},
+-		{"function f(a, ...a) {}", 1, 18, "Duplicate parameter name not allowed in this context"},
+-		{"(a, a) => 1;", 1, 5, "Duplicate parameter name not allowed in this context"},
+-		{"x = { m(a, a) {} };", 1, 12, "Duplicate parameter name not allowed in this context"},
+-		{"function* g() { var yield; }", 1, 21, "Unexpected strict mode reserved word"},
+-		{"let let = 1;", 1, 5, "let is disallowed as a lexically bound name"},
+-		{"let\nlet = 1;", 2, 1, "let is disallowed as a lexically bound name"},
+-		{"for (let let of []) ;", 1, 10, "let is disallowed as a lexically bound name"},
++		{"function f({ a }, a) {}", 1, 23, "Duplicate parameter name not allowed in this context"},
++		{"function f(a, ...a) {}", 1, 22, "Duplicate parameter name not allowed in this context"},
++		{"(a, a) => 1;", 1, 11, "Duplicate parameter name not allowed in this context"},
++		{"x = { m(a, a) {} };", 1, 16, "Duplicate parameter name not allowed in this context"},
++		{"function* g() { var yield; }", 1, 21, "variable name expected"},
++		{"let let = 1;", 1, 5, "'let' is not a valid lexical identifier"},
++		{"let\nlet = 1;", 2, 1, "'let' is not a valid lexical identifier"},
++		{"for (let let of []) ;", 1, 10, "'let' is not a valid lexical identifier"},
+ 		{"if (a) let\n[b] = c;", 1, 8, "Lexical declaration cannot appear in a single-statement context"},
+ 		{"while (a) function f() {}", 1, 11, "In non-strict mode code, functions can only be declared at top level, inside a block, or as the body of an if statement."},
+ 		{"with (a) function f() {}", 1, 10, "In non-strict mode code, functions can only be declared at top level, inside a block, or as the body of an if statement."},
+@@ -152,31 +160,24 @@
+ 		{"{ function* f() {} function f() {} }", 1, 29, "Identifier 'f' has already been declared"},
+ 		{"{ async function f() {} function f() {} }", 1, 34, "Identifier 'f' has already been declared"},
+ 		{"{ function f() {} let f; }", 1, 23, "Identifier 'f' has already been declared"},
+-		{"let[0] = 1;", 1, 5, "Unexpected number"},
++		{"let[0] = 1;", 1, 5, "invalid destructuring target"},
+ 		{"x = function* yield() {};", 1, 15, "Unexpected strict mode reserved word"},
+ 		{"function f() { 'use strict'; { function g() {} function g() {} } }", 1, 57, "Identifier 'g' has already been declared"},
+-		{"'use strict'; for (var x = 1 in o) ;", 1, 20, "for-in loop variable declaration may not have an initializer."},
+-		{"for (let x = 1 in o) ;", 1, 6, "for-in loop variable declaration may not have an initializer."},
+-		{"for (var [x] = 1 in o) ;", 1, 6, "for-in loop variable declaration may not have an initializer."},
+-		{"for (var x = 1 of o) ;", 1, 6, "for-of loop variable declaration may not have an initializer."},
+-		{"'use strict'; for (var f = () => a in b) ;", 1, 20, "for-in loop variable declaration may not have an initializer."},
+-		{"for (let f = () => a in b;;);", 1, 6, "for-in loop variable declaration may not have an initializer."},
++		{"'use strict'; for (var x = 1 in o) ;", 1, 30, "a declaration in the head of a for-in loop can't have an initializer"},
++		{"for (let x = 1 in o) ;", 1, 16, "a declaration in the head of a for-in loop can't have an initializer"},
++		{"for (var [x] = 1 in o) ;", 1, 18, "a declaration in the head of a for-in loop can't have an initializer"},
++		{"for (var x = 1 of o) ;", 1, 16, "a declaration in the head of a for-of loop can't have an initializer"},
++		{"'use strict'; for (var f = () => a in b) ;", 1, 40, "expected 'of' or 'in' in for control expression"},
++		{"for (var f = () => a in b) ;", 1, 26, "expected 'of' or 'in' in for control expression"},
+ 		// An arrow's concise body in a for head excludes `in`.
+-		{"for (var f = () => a in b;;);", 1, 26, "Unexpected token ';'"},
+-		{"for (var f = (a, b) => a in b;;);", 1, 30, "Unexpected token ';'"},
+-		{"for (var f = async x => a in b;;);", 1, 31, "Unexpected token ';'"},
+-		{"for (var f = () => a in b in c;;);", 1, 31, "Unexpected token ';'"},
+-		{"for (var f = () => () => a in b;;);", 1, 32, "Unexpected token ';'"},
+-		{"for (var f = () => a ? b : c in d;;);", 1, 34, "Unexpected token ';'"},
+-		{"for (var f = () => a = b in c;;);", 1, 30, "Unexpected token ';'"},
+-		{"'use strict'; f() = 1;", 1, 15, "Invalid left-hand side in assignment"},
+-		{"function g() { 'use strict'; f()++; }", 1, 30, "Invalid left-hand side expression in postfix operation"},
+-		{"class C { m() { for (f() in o) ; } }", 1, 22, "Invalid left-hand side in for-in loop"},
+-		{"f() &&= 1;", 1, 1, "Invalid left-hand side in assignment"},
+-		{"f() ??= 1;", 1, 1, "Invalid left-hand side in assignment"},
+-		{"f()`` = 1;", 1, 1, "Invalid left-hand side in assignment"},
+-		{"a?.b() = 1;", 1, 1, "Invalid left-hand side in assignment"},
+-		{"class C extends B { constructor() { super() = 1; } }", 1, 37, "Invalid left-hand side in assignment"},
++		{"'use strict'; f() = 1;", 1, 21, "invalid assignment left-hand side"},
++		{"function g() { 'use strict'; f()++; }", 1, 33, "invalid increment/decrement operand"},
++		{"class C { m() { for (f() in o) ; } }", 1, 26, "invalid for in/of left hand-side"},
++		{"f() &&= 1;", 1, 9, "invalid assignment left-hand side"},
++		{"f() ??= 1;", 1, 9, "invalid assignment left-hand side"},
++		{"f()`` = 1;", 1, 9, "invalid assignment left-hand side"},
++		{"a?.b() = 1;", 1, 10, "invalid assignment left-hand side"},
++		{"class C extends B { constructor() { super() = 1; } }", 1, 47, "invalid assignment left-hand side"},
+ 		{"[f()] = [];", 1, 2, "Invalid destructuring assignment target"},
+ 		{"({ a: f() = 1 } = {});", 1, 7, "Invalid destructuring assignment target"},
+ 		{"(f() = 1) => 0;", 1, 2, "Invalid destructuring assignment target"},
+diff --git a/syntax/typescript.go b/syntax/typescript.go
+--- a/syntax/typescript.go
++++ b/syntax/typescript.go
+@@ -2262,10 +2262,10 @@
+ 	if nameTok == Identifier && name.Name == "type" && name.End-name.Pos == len("type") {
+ 		switch {
+ 		case p.isIdent("as"):
+-			firstAs := p.parseIdentifierName()
++			firstAs := p.parseIdentifierName("")
+ 			switch {
+ 			case p.isIdent("as"):
+-				secondAs := p.parseIdentifierName()
++				secondAs := p.parseIdentifierName("")
+ 				if isIdentName(p.tok) || p.tok == String {
+ 					isType, name, canAs = true, firstAs, false // type as as x
+ 					local = p.tsSpecifierLocal(isImport)
+diff --git a/syntax/typescript_test.go b/syntax/typescript_test.go
+--- a/syntax/typescript_test.go
++++ b/syntax/typescript_test.go
+@@ -180,7 +180,7 @@
+ 		{`export = 1;`, "t.ts:1:1: SyntaxError: export = is not supported: only erasable TypeScript is"},
+ 		{`export as namespace Foo;`, "t.ts:1:1: SyntaxError: export as namespace is not supported: only erasable TypeScript is"},
+ 		{"class A { accessor x = 1; }", "t.ts:1:11: SyntaxError: An accessor field is not supported: only erasable TypeScript is"},
+-		{"@dec class A {}", "t.ts:1:1: SyntaxError: Invalid or unexpected token"},
++		{"@dec class A {}", "t.ts:1:1: SyntaxError: unexpected token in expression: '@'"},
+ 
+ 		{"x = (this: T) => 1;", "t.ts:1:6: SyntaxError: An arrow function cannot have a 'this' parameter."},
+ 		{"x = (a!) => a;", "t.ts:1:6: SyntaxError: Invalid destructuring assignment target"},
+@@ -199,10 +199,10 @@
+ 		{"let f = function (): void;", "t.ts:1:26: SyntaxError: Unexpected token ';'"},
+ 		{"type T = ;", "t.ts:1:10: SyntaxError: Unexpected token ';'"},
+ 		{"let x: A<>;", "t.ts:1:10: SyntaxError: Unexpected token '>'"},
+-		{"let x: string?;", "t.ts:1:14: SyntaxError: Unexpected token '?'"},
+-		{"interface I { x: number = 1 }", "t.ts:1:25: SyntaxError: Unexpected token '='"},
++		{"let x: string?;", "t.ts:1:14: SyntaxError: expecting ';'"},
++		{"interface I { x: number = 1 }", "t.ts:1:25: SyntaxError: expecting ';'"},
+ 		{"import { type x as } from 'm';", "t.ts:1:20: SyntaxError: Unexpected token '}'"},
+-		{"class C { x?!: number }", "t.ts:1:13: SyntaxError: Unexpected token '!'"},
++		{"class C { x?!: number }", "t.ts:1:13: SyntaxError: expecting ';'"},
+ 		{"x = a as T = b;", "t.ts:1:5: SyntaxError: Invalid left-hand side in assignment"},
+ 		{"a satisfies T = b;", "t.ts:1:1: SyntaxError: Invalid left-hand side in assignment"},
+ 		{"a as T += 1;", "t.ts:1:1: SyntaxError: Invalid left-hand side in assignment"},
+@@ -210,7 +210,7 @@
+ 		{"<T>a = b;", "t.ts:1:4: SyntaxError: Invalid left-hand side in assignment"},
+ 		{"<T>a.b = c;", "t.ts:1:4: SyntaxError: Invalid left-hand side in assignment"},
+ 		{"<T>(a).b = c;", "t.ts:1:4: SyntaxError: Invalid left-hand side in assignment"},
+-		{"a as T++;", "t.ts:1:7: SyntaxError: Unexpected token '++'"},
++		{"a as T++;", "t.ts:1:7: SyntaxError: expecting ';'"},
+ 		{"f<T>?.g;", "t.ts:1:5: SyntaxError: An instantiation expression cannot be followed by a property access."},
+ 		{"function f() { type T = 1 } export { T };", "t.ts:1:38: SyntaxError: Export 'T' is not defined"},
+ 		{"declare namespace D { interface I {} } export { I };", "t.ts:1:49: SyntaxError: Export 'I' is not defined"},
+@@ -259,7 +259,7 @@
+ 	assert.Equal(t, [2]int{3, 28}, [2]int{line, col})
+ 
+ 	_, err = ParseModule("t.ts", "let a: Map<string, number> = new Map();\nlet b: number = c +;\n", tsOpts)
+-	assert.EqualError(t, err, "t.ts:2:20: SyntaxError: Unexpected token ';'")
++	assert.EqualError(t, err, "t.ts:2:20: SyntaxError: unexpected token in expression: ';'")
+ }
+ 
+ // TestTypeScriptThisLength checks that a this parameter is not a parameter.
+diff --git a/compiler/eval_test.go b/compiler/eval_test.go
+--- a/compiler/eval_test.go
++++ b/compiler/eval_test.go
+@@ -123,7 +123,7 @@
+ 	_, err = h.CompileEval("e.js", `a b`, nil, nil)
+ 	var m interface{ Message() string }
+ 	require.ErrorAs(t, err, &m)
+-	assert.Equal(t, "Unexpected identifier 'b'", m.Message(), "the message of the SyntaxError eval throws")
++	assert.Equal(t, "expecting ';'", m.Message(), "the message of the SyntaxError eval throws")
+ }
+ 
+ func TestHookCompileFunction(t *testing.T) {
+@@ -149,7 +149,7 @@
+ 		{"parameters end early", "/*", "*/){", "Arg string terminates parameters early"},
+ 		{"body ends early", "", "}; function x() {", "Function body ends the function early"},
+ 		{"body closes the function", "", "}{", "Function body ends the function early"},
+-		{"parameters do not parse", "}", "", "Unexpected token '}'"},
++		{"parameters do not parse", "}", "", "missing formal parameter"},
+ 	}
+ 	for _, tc := range tests {
+ 		t.Run(tc.name, func(t *testing.T) {

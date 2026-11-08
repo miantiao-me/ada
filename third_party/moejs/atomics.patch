@@ -1,0 +1,300 @@
+diff --git a/engine/atoms_binary.go b/engine/atoms_binary.go
+--- a/engine/atoms_binary.go
++++ b/engine/atoms_binary.go
+@@ -60,7 +60,7 @@
+ 	getToStringTag *String
+ 	// The Atomics functions.
+ 	and, compareExchange, exchange, isLockFree, load, notify, or *String
+-	store, wait, xor                                             *String
++	pause, store, wait, xor                                      *String
+ 	// get and set name the DataView.prototype methods of each
+ 	// dataViewTypes entry.
+ 	get, set [len(dataViewTypes)]*String
+@@ -106,6 +106,7 @@
+ 		load:                  lateAtom("load"),
+ 		notify:                lateAtom("notify"),
+ 		or:                    lateAtom("or"),
++		pause:                 lateAtom("pause"),
+ 		store:                 lateAtom("store"),
+ 		wait:                  lateAtom("wait"),
+ 		xor:                   lateAtom("xor"),
+diff --git a/engine/builtin_atomics.go b/engine/builtin_atomics.go
+--- a/engine/builtin_atomics.go
++++ b/engine/builtin_atomics.go
+@@ -1,4 +1,6 @@
+ package engine
++
++import "math"
+
+ // Atomics (ECMA-262 §25.4): read-modify-write operations on the elements of
+ // integer typed arrays. The engine runs one agent per realm and shares no
+@@ -9,71 +11,68 @@
+ // atomicsTable builds the Atomics namespace (binaryTables).
+ func atomicsTable(a *binaryAtoms) *keyTable {
+ 	return newKeyTable(nil, []builtinDef{
+-		{AtomAdd, atomicsRMW("Atomics.add", func(old, v uint64) uint64 { return old + v }), 3},
+-		{a.and, atomicsRMW("Atomics.and", func(old, v uint64) uint64 { return old & v }), 3},
++		{AtomAdd, atomicsRMW(func(old, v uint64) uint64 { return old + v }), 3},
++		{a.and, atomicsRMW(func(old, v uint64) uint64 { return old & v }), 3},
++		{a.or, atomicsRMW(func(old, v uint64) uint64 { return old | v }), 3},
++		{AtomSub, atomicsRMW(func(old, v uint64) uint64 { return old - v }), 3},
++		{a.xor, atomicsRMW(func(old, v uint64) uint64 { return old ^ v }), 3},
++		{a.exchange, atomicsRMW(func(old, v uint64) uint64 { return v }), 3},
+ 		{a.compareExchange, atomicsCompareExchange, 4},
+-		{a.exchange, atomicsRMW("Atomics.exchange", func(old, v uint64) uint64 { return v }), 3},
++		{a.load, atomicsLoad, 2},
++		{a.store, atomicsStore, 3},
+ 		{a.isLockFree, atomicsIsLockFree, 1},
+-		{a.load, atomicsLoad, 2},
++		{a.pause, atomicsPause, 0},
++		{a.wait, atomicsWait, 4},
+ 		{a.notify, atomicsNotify, 3},
+-		{a.or, atomicsRMW("Atomics.or", func(old, v uint64) uint64 { return old | v }), 3},
+-		{a.store, atomicsStore, 3},
+-		{AtomSub, atomicsRMW("Atomics.sub", func(old, v uint64) uint64 { return old - v }), 3},
+-		{a.wait, atomicsWait, 4},
+-		{a.xor, atomicsRMW("Atomics.xor", func(old, v uint64) uint64 { return old ^ v }), 3},
+ 	}, AtomAtomics)
+ }
+
+-// validateIntegerTypedArray implements ValidateIntegerTypedArray(v,
+-// waitable): a typed array in bounds of an integer type other than
+-// Uint8Clamped, Int32 or BigInt64 when waitable.
+-func (r *Realm) validateIntegerTypedArray(v Value, waitable bool, method string) (*typedArray, int, error) {
+-	ta, n, err := r.validateTypedArray(v, method)
++type atomicArrayMode uint8
++
++const (
++	atomicInteger atomicArrayMode = iota
++	atomicWaitable
++	atomicSharedWaitable
++)
++
++// atomicAccess validates the array before coercing the index. Index coercion
++// can change the buffer, so the bounds check uses the length after coercion.
++func (r *Realm) atomicAccess(v, index Value, mode atomicArrayMode) (*typedArray, int, error) {
++	if !v.IsObject() || v.AsObject().class != ClassTypedArray {
++		return nil, 0, r.TypeError("integer TypedArray expected")
++	}
++	ta := dataOf(v.AsObject(), kindTypedArray)
++	switch mode {
++	case atomicInteger:
++		switch ta.kind {
++		case elemUint8Clamped, elemFloat16, elemFloat32, elemFloat64:
++			return nil, 0, r.TypeError("integer TypedArray expected")
++		}
++	default:
++		if ta.kind != elemInt32 && ta.kind != elemBigInt64 {
++			return nil, 0, r.TypeError("integer TypedArray expected")
++		}
++	}
++	if mode == atomicSharedWaitable && ta.view.buf.class != ClassSharedArrayBuffer {
++		return nil, 0, r.TypeError("not a SharedArrayBuffer TypedArray")
++	}
++	if ta.view.data.detached {
++		return nil, 0, r.TypeError("ArrayBuffer is detached")
++	}
++	i, err := r.ToIndex(index)
+ 	if err != nil {
+ 		return nil, 0, err
+ 	}
+-	if waitable {
+-		if ta.kind != elemInt32 && ta.kind != elemBigInt64 {
+-			return nil, 0, r.TypeError("%s: the typed array must be an Int32Array or a BigInt64Array", method)
+-		}
+-	} else if ta.kind == elemUint8Clamped || ta.kind == elemFloat16 || ta.kind == elemFloat32 || ta.kind == elemFloat64 {
+-		return nil, 0, r.TypeError("%s: the typed array must be of an integer type other than Uint8Clamped", method)
+-	}
+-	return ta, n, nil
+-}
+-
+-// validateAtomicAccess implements ValidateAtomicAccess: the element index
+-// ToIndex(index) must be below the length n.
+-func (r *Realm) validateAtomicAccess(n int, index Value) (int, error) {
+-	i, err := r.ToIndex(index)
+-	if err != nil {
+-		return 0, err
+-	}
+-	if i >= int64(n) {
+-		return 0, r.RangeError("Invalid atomic access index")
+-	}
+-	return int(i), nil
+-}
+-
+-// atomicAccess implements ValidateAtomicAccessOnIntegerTypedArray(v, index).
+-func (r *Realm) atomicAccess(v, index Value, method string) (*typedArray, int, error) {
+-	ta, n, err := r.validateIntegerTypedArray(v, false, method)
+-	if err != nil {
+-		return nil, 0, err
+-	}
+-	i, err := r.validateAtomicAccess(n, index)
+-	return ta, i, err
+-}
+-
+-// revalidateAtomicAccess implements RevalidateAtomicAccess after the value
+-// coercions ran: the array must still be in bounds and hold element i.
+-func (r *Realm) revalidateAtomicAccess(ta *typedArray, i int, method string) error {
+-	n := ta.length()
+-	if n < 0 {
+-		return outOfBoundsTypedArray(r, method)
+-	}
+-	if i >= n {
+-		return r.RangeError("Invalid atomic access index")
++	if i >= int64(ta.length()) {
++		return nil, 0, r.RangeError("out-of-bound access")
++	}
++	return ta, int(i), nil
++}
++
++// Coercing values after the initial check can also change the buffer.
++func (r *Realm) revalidateAtomicAccess(ta *typedArray, i int) error {
++	if i >= ta.length() {
++		return r.RangeError("out-of-bound access")
+ 	}
+ 	return nil
+ }
+@@ -99,9 +98,9 @@
+ // and returns the old value (AtomicReadModifyWrite). op works on the bits;
+ // setRaw keeps the element's width of the result, the wrap-around the
+ // integer types specify.
+-func atomicsRMW(method string, op func(old, v uint64) uint64) NativeFunc {
++func atomicsRMW(op func(old, v uint64) uint64) NativeFunc {
+ 	return func(r *Realm, this Value, args []Value) (Value, error) {
+-		ta, i, err := r.atomicAccess(Arg(args, 0), Arg(args, 1), method)
++		ta, i, err := r.atomicAccess(Arg(args, 0), Arg(args, 1), atomicInteger)
+ 		if err != nil {
+ 			return Undefined(), err
+ 		}
+@@ -112,7 +111,7 @@
+ 		if err != nil {
+ 			return Undefined(), err
+ 		}
+-		if err := r.revalidateAtomicAccess(ta, i, method); err != nil {
++		if err := r.revalidateAtomicAccess(ta, i); err != nil {
+ 			return Undefined(), err
+ 		}
+ 		old := ta.raw(i)
+@@ -125,8 +124,7 @@
+ // index, expectedValue, replacementValue): the element bits are compared
+ // with the expected value's at the element's width.
+ func atomicsCompareExchange(r *Realm, this Value, args []Value) (Value, error) {
+-	const method = "Atomics.compareExchange"
+-	ta, i, err := r.atomicAccess(Arg(args, 0), Arg(args, 1), method)
++	ta, i, err := r.atomicAccess(Arg(args, 0), Arg(args, 1), atomicInteger)
+ 	if err != nil {
+ 		return Undefined(), err
+ 	}
+@@ -141,7 +139,7 @@
+ 	if err != nil {
+ 		return Undefined(), err
+ 	}
+-	if err := r.revalidateAtomicAccess(ta, i, method); err != nil {
++	if err := r.revalidateAtomicAccess(ta, i); err != nil {
+ 		return Undefined(), err
+ 	}
+ 	if size := elemSize[ta.kind]; size < 8 {
+@@ -156,12 +154,11 @@
+
+ // atomicsLoad implements Atomics.load(typedArray, index).
+ func atomicsLoad(r *Realm, this Value, args []Value) (Value, error) {
+-	const method = "Atomics.load"
+-	ta, i, err := r.atomicAccess(Arg(args, 0), Arg(args, 1), method)
+-	if err != nil {
+-		return Undefined(), err
+-	}
+-	if err := r.revalidateAtomicAccess(ta, i, method); err != nil {
++	ta, i, err := r.atomicAccess(Arg(args, 0), Arg(args, 1), atomicInteger)
++	if err != nil {
++		return Undefined(), err
++	}
++	if err := r.revalidateAtomicAccess(ta, i); err != nil {
+ 		return Undefined(), err
+ 	}
+ 	return ta.at(i), nil
+@@ -170,8 +167,7 @@
+ // atomicsStore implements Atomics.store(typedArray, index, value): it
+ // returns the converted value, not the stored bits.
+ func atomicsStore(r *Realm, this Value, args []Value) (Value, error) {
+-	const method = "Atomics.store"
+-	ta, i, err := r.atomicAccess(Arg(args, 0), Arg(args, 1), method)
++	ta, i, err := r.atomicAccess(Arg(args, 0), Arg(args, 1), atomicInteger)
+ 	if err != nil {
+ 		return Undefined(), err
+ 	}
+@@ -182,7 +178,7 @@
+ 	if err != nil {
+ 		return Undefined(), err
+ 	}
+-	if err := r.revalidateAtomicAccess(ta, i, method); err != nil {
++	if err := r.revalidateAtomicAccess(ta, i); err != nil {
+ 		return Undefined(), err
+ 	}
+ 	ta.setRaw(i, u)
+@@ -199,19 +195,28 @@
+ 	return Bool(n == 1 || n == 2 || n == 4 || n == 8), nil
+ }
+
++// atomicsPause accepts an optional integer hint. Like QuickJS in Oi,
++// it returns immediately without blocking the agent.
++func atomicsPause(r *Realm, _ Value, args []Value) (Value, error) {
++	hint := Arg(args, 0)
++	if hint.IsUndefined() {
++		return Undefined(), nil
++	}
++	if hint.IsNumber() {
++		n := hint.AsNumber()
++		if !math.IsInf(n, 0) && n == math.Trunc(n) {
++			return Undefined(), nil
++		}
++	}
++	return Undefined(), r.TypeError("not an integral number")
++}
++
+ // atomicsWait implements Atomics.wait(typedArray, index, value, timeout)
+ // (DoWait) for an agent whose [[CanBlock]] is false: the validation and
+ // coercion steps run, then it throws.
+ func atomicsWait(r *Realm, this Value, args []Value) (Value, error) {
+-	const method = "Atomics.wait"
+-	ta, n, err := r.validateIntegerTypedArray(Arg(args, 0), true, method)
+-	if err != nil {
+-		return Undefined(), err
+-	}
+-	if ta.view.buf.class != ClassSharedArrayBuffer {
+-		return Undefined(), r.TypeError("%s: the typed array must view a SharedArrayBuffer", method)
+-	}
+-	if _, err := r.validateAtomicAccess(n, Arg(args, 1)); err != nil {
++	ta, _, err := r.atomicAccess(Arg(args, 0), Arg(args, 1), atomicSharedWaitable)
++	if err != nil {
+ 		return Undefined(), err
+ 	}
+ 	if ta.kind == elemBigInt64 {
+@@ -225,17 +230,14 @@
+ 	if _, err := r.ToNumber(Arg(args, 3)); err != nil {
+ 		return Undefined(), err
+ 	}
+-	return Undefined(), r.TypeError("Atomics.wait cannot be called in this context")
++	return Undefined(), r.TypeError("cannot block in this thread")
+ }
+
+ // atomicsNotify implements Atomics.notify(typedArray, index, count): no
+ // agent ever waits, so it wakes none.
+ func atomicsNotify(r *Realm, this Value, args []Value) (Value, error) {
+-	_, n, err := r.validateIntegerTypedArray(Arg(args, 0), true, "Atomics.notify")
+-	if err != nil {
+-		return Undefined(), err
+-	}
+-	if _, err := r.validateAtomicAccess(n, Arg(args, 1)); err != nil {
++	ta, i, err := r.atomicAccess(Arg(args, 0), Arg(args, 1), atomicWaitable)
++	if err != nil {
+ 		return Undefined(), err
+ 	}
+ 	if c := Arg(args, 2); !c.IsUndefined() {
+@@ -243,5 +245,8 @@
+ 			return Undefined(), err
+ 		}
+ 	}
++	if err := r.revalidateAtomicAccess(ta, i); err != nil {
++		return Undefined(), err
++	}
+ 	return IntValue(0), nil
+ }
