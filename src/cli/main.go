@@ -1,0 +1,552 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"sync"
+
+	ada "github.com/miantiao-me/ada/src"
+	"github.com/miantiao-me/ada/src/wire"
+)
+
+const usage = `ada — a headless coding agent for the CLI
+
+usage:
+  ada [flags] -p "prompt"          one-shot: run a turn, print the answer, exit
+  ada [flags] --prompt-file <path> one-shot: read the prompt from a file (or - for stdin)
+        [--output-format text|json|stream-json]
+  ada sessions                     list recent sessions
+  ada log [session]                show a session's event tree (● on head path, ◉ head)
+  ada secret set <name>            store a secret in the OS keychain (reads stdin)
+  ada models [query] [--refresh]   list models (built-in + ada's catalog); --refresh re-downloads
+
+flags:
+  -s, --session <id>   resume a session          -c, --continue   resume the latest session
+      --no-save        ephemeral session: in-memory store, nothing saved to disk
+      --prompt-file <p> read one-shot prompt from a file (or - for stdin)
+  -y, --yes            auto mode: a reviewer model approves or blocks risky calls
+      --yolo           approve every call, unreviewed
+      --read-only      deny writes, shell
+  -m, --model <ref>    provider/model (default deepseek/deepseek-flash), e.g.
+                       openai/gpt-6.2-sol, google/gemini-pro-latest, opencode/claude-opus-5-5
+      --effort <lvl>   low|medium|high|xhigh|max (default high)
+      --fast           fast mode where the model has it (Claude Opus 5.5, OpenAI):
+                       faster output at premium pricing
+      --no-net         deny outbound network to shell children
+      --sandbox <m>    on|require|off (default off)
+      --write-root <d> extra writable root (repeatable)
+      --db <path>      event store (default ~/.local/share/ada/ada.db)
+`
+
+type options struct {
+	command                              string
+	args                                 []string
+	session                              string
+	prompt                               string
+	promptFile                           string
+	output                               string
+	db                                   string
+	noSave, continuing, modelSet         bool
+	promptSet, promptFileSet, sessionSet bool
+	dbSet                                bool
+}
+
+func parse(args []string, c *ada.Config) (options, error) {
+	o := options{output: "text", db: ada.DefaultDB(), modelSet: os.Getenv("ADA_MODEL") != ""}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		var err error
+		value := func() string {
+			i++
+			if i == len(args) {
+				err = fmt.Errorf("%s needs a value", arg)
+				return ""
+			}
+			return args[i]
+		}
+		switch arg {
+		case "--web":
+			return o, errors.New("unknown option --web")
+		case "-h", "--help":
+			o.command = "help"
+			return o, nil
+		case "-v", "--version":
+			o.command = "version"
+			return o, nil
+		case "-p", "--print":
+			o.prompt, o.promptSet = value(), true
+		case "--prompt-file":
+			o.promptFile, o.promptFileSet = value(), true
+		case "--output-format":
+			o.output = value()
+			if err == nil && o.output != "text" && o.output != "json" && o.output != "stream-json" {
+				return o, errors.New("--output-format must be text, json or stream-json")
+			}
+		case "-s", "--session":
+			o.session, o.sessionSet = value(), true
+		case "-m", "--model":
+			c.Model, o.modelSet = value(), true
+		case "--effort":
+			c.Effort = value()
+		case "--sandbox":
+			c.Sandbox = ada.ParseSandboxMode(value())
+			if err == nil && c.Sandbox == "" {
+				return o, errors.New("--sandbox must be on|require|off")
+			}
+		case "--db":
+			o.db, o.dbSet = value(), true
+		case "--write-root":
+			c.WriteRoots = append(c.WriteRoots, value())
+		case "-c", "--continue":
+			o.continuing = true
+		case "--no-save":
+			o.noSave = true
+		case "-y", "--yes":
+			c.PermissionMode = "auto"
+		case "--yolo":
+			c.PermissionMode = "yolo"
+		case "--read-only":
+			c.PermissionMode = "read-only"
+		case "--fast":
+			c.Fast = true
+		case "--no-net":
+			c.Network = false
+		default:
+			if o.command == "" && !o.promptSet && !o.promptFileSet && !strings.HasPrefix(arg, "-") {
+				o.command = arg
+			} else {
+				o.args = append(o.args, arg)
+			}
+		}
+		if err != nil {
+			return o, err
+		}
+	}
+	if o.noSave {
+		if o.continuing {
+			return o, errors.New("--no-save cannot be used with --continue (-c)")
+		}
+		if o.sessionSet {
+			return o, errors.New("--no-save cannot be used with --session (-s)")
+		}
+		if o.dbSet {
+			return o, errors.New("--no-save cannot be used with --db")
+		}
+		o.db = ":memory:"
+	}
+	if o.promptSet && o.promptFileSet {
+		return o, errors.New("cannot use both -p and --prompt-file")
+	}
+	if o.promptFileSet && (o.command != "" || len(o.args) > 0) {
+		return o, errors.New("cannot combine --prompt-file with positional arguments")
+	}
+	if o.promptFileSet && o.promptFile == "" {
+		return o, errors.New("--prompt-file needs a path")
+	}
+	if c.Sandbox != "on" && c.Sandbox != "off" && c.Sandbox != "require" {
+		return o, fmt.Errorf("invalid sandbox mode %s", c.Sandbox)
+	}
+	switch o.command {
+	case "", "sessions", "log", "secret", "models":
+	default:
+		o.prompt = strings.Join(append([]string{o.command}, o.args...), " ")
+		o.command = ""
+		o.args = nil
+	}
+	return o, nil
+}
+
+func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writer) (status int) {
+	// Keep the terminal's restore token out of child processes.
+	_ = os.Unsetenv("OSC7577_TOKEN")
+	var checkedOutput *commandOutput
+	usageError := func(err error) int { fmt.Fprintln(stderr, "ada:", ada.Redact(err.Error())); return 2 }
+	finish := func(err error) int {
+		if err == nil {
+			return 0
+		}
+		if checkedOutput == nil || checkedOutput.err == nil {
+			fmt.Fprintln(stderr, "ada:", ada.Redact(err.Error()))
+		}
+		return 1
+	}
+	if len(args) > 0 && args[0] == "__sandbox" {
+		return finish(ada.RunSandbox(args[1:]))
+	}
+	if len(args) == 1 && (args[0] == "-v" || args[0] == "--version") {
+		return printCommandOutput(out, stderr, "ada "+ada.Version+"\n")
+	}
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		return printCommandOutput(out, stderr, usage)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return finish(err)
+	}
+	cwd, err = ada.ResolvePath(cwd, cwd)
+	if err != nil {
+		return finish(err)
+	}
+	cfg, err := ada.LoadCLIConfig(cwd)
+	if err != nil {
+		return usageError(err)
+	}
+	opt, err := parse(args, &cfg)
+	if err != nil {
+		return usageError(err)
+	}
+	switch opt.command {
+	case "help":
+		return printCommandOutput(out, stderr, usage)
+	case "version":
+		return printCommandOutput(out, stderr, "ada "+ada.Version+"\n")
+	case "secret":
+		if len(opt.args) != 2 || opt.args[0] != "set" {
+			fmt.Fprintln(stderr, "usage: ada secret set <name>   (value is read from stdin)")
+			return 2
+		}
+		data, err := io.ReadAll(io.LimitReader(in, 1<<20+1))
+		if err != nil || len(data) > 1<<20 {
+			return finish(errors.New("could not read stdin"))
+		}
+		value := strings.TrimRight(string(data), "\r\n")
+		if value == "" {
+			return finish(errors.New("empty secret"))
+		}
+		path, err := ada.SaveSecret(opt.args[1], value)
+		if err != nil {
+			return finish(errors.New("could not store the secret: the OS keychain refused it and the fallback file is not writable"))
+		}
+		if path == "" {
+			path = "the OS keychain"
+		}
+		fmt.Fprintf(stderr, "stored %s in %s\n", opt.args[1], path)
+		return 0
+	}
+	switch opt.command {
+	case "sessions", "log", "models":
+		checkedOutput = &commandOutput{Writer: out}
+		out = checkedOutput
+		defer func() {
+			if checkedOutput.err != nil {
+				prefix := "error:"
+				status = outputStatus(stderr, prefix, checkedOutput.err)
+			}
+		}()
+	}
+	if opt.promptFileSet {
+		opt.prompt, err = readPromptFile(in, opt.promptFile)
+		if err != nil {
+			return usageError(err)
+		}
+	}
+
+	// Keep the default SIGINT action while reading stdin since canceling a context cannot unblock that read.
+	ctx, stopInterrupt := signal.NotifyContext(parent, os.Interrupt)
+	defer stopInterrupt()
+	kernelOptions := ada.OpenOptions{ValidateProviders: true, SkipMCPConfig: true}
+	switch opt.command {
+	case "":
+		kernelOptions.NotificationSchedule = ada.NotificationsDuringTurns
+		kernelOptions.ReportTerminalStalls = true
+		kernelOptions.OrderedTurnEvents = true
+		kernelOptions.ModelContext = ctx
+	case "models":
+		kernelOptions.LazyModelCatalog = opt.command == "models"
+		kernelOptions.ModelContext = ctx
+	}
+	cfg.Hooks = nil
+	cfg.Subagents = false
+	k, err := ada.OpenWithOptions(cwd, opt.db, cfg, kernelOptions)
+	if err != nil {
+		if opt.command == "models" && ctx.Err() == context.Canceled {
+			return 130
+		}
+		return finish(err)
+	}
+	defer k.Close()
+	k.DisablePlugins = true
+	switch opt.command {
+	case "sessions":
+		return finish(listSessions(k.Store, out, stderr))
+	case "log":
+		id := opt.session
+		if len(opt.args) > 0 {
+			id = opt.args[0]
+		}
+		return finish(printTree(k.Store, id, out))
+	case "models":
+		return listModels(ctx, k.Config, opt.args, out, stderr)
+	case "":
+	default:
+		return finish(fmt.Errorf("unknown command %q", opt.command))
+	}
+	id := opt.session
+	if id == "" && opt.continuing {
+		if sessions, err := k.Store.List(cwd, "", 1); err == nil && len(sessions) > 0 {
+			id = sessions[0].ID
+		}
+	}
+	if id != "" {
+		s, err := k.Store.Session(id)
+		if err != nil {
+			if errors.Is(err, ada.ErrNotFound) {
+				return finish(fmt.Errorf("no session %s", id))
+			}
+			return finish(err)
+		}
+		id = s.ID
+		if !opt.modelSet {
+			if unavailable := k.ResumeModel(ctx, id, &k.Config); unavailable != "" {
+				fmt.Fprintf(stderr, "\x1b[2m[session was on %s, which is no longer available; using %s]\x1b[0m\n",
+					plain(ada.Redact(unavailable)), k.Config.Model)
+			}
+			k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
+		}
+	}
+	if opt.prompt != "" {
+		if id == "" {
+			s, err := k.NewSession("")
+			if err != nil {
+				return finish(err)
+			}
+			id = s.ID
+		}
+		p := ada.Prompt{Text: opt.prompt}
+		return oneShot(ctx, k, id, p, opt.output, opt.noSave, in, out, stderr)
+	}
+	return usageError(errors.New("a prompt is required"))
+}
+
+// Keep write failures from commands that format output through the kernel.
+type commandOutput struct {
+	io.Writer
+	err error
+}
+
+func (o *commandOutput) Write(p []byte) (int, error) {
+	if o.err != nil {
+		return 0, o.err
+	}
+	n, err := o.Writer.Write(p)
+	o.err = err
+	return n, err
+}
+
+// MCP and subscription commands base their exit status on the request outcome.
+type bestEffortOutput struct{ io.Writer }
+
+func (o bestEffortOutput) Write(p []byte) (int, error) {
+	_, _ = o.Writer.Write(p)
+	return len(p), nil
+}
+
+func printCommandOutput(out, stderr io.Writer, text string) int {
+	_, err := io.WriteString(out, text)
+	return outputStatus(stderr, "error:", err)
+}
+
+func outputStatus(stderr io.Writer, prefix string, err error) int {
+	if err == nil {
+		return 0
+	}
+	fmt.Fprintln(stderr, prefix, "WriteFailed")
+	return 1
+}
+
+func readPromptFile(in io.Reader, path string) (string, error) {
+	const limit = 16 << 20
+	maxBytes := limit
+	source := "prompt from stdin"
+	if path != "-" {
+		f, err := os.Open(path)
+		if err != nil {
+			return "", ada.FileError("read prompt file", path, err)
+		}
+		defer f.Close()
+		in = f
+		source = "prompt file " + path
+		// Oi's file reader rejects a file right at the limit, while stdin accepts it.
+		maxBytes--
+	}
+	data, err := io.ReadAll(io.LimitReader(in, int64(maxBytes)+1))
+	if err != nil {
+		if path == "-" {
+			return "", errors.New("cannot read prompt from stdin")
+		}
+		return "", ada.FileError("read prompt file", path, err)
+	}
+	if len(data) > maxBytes {
+		return "", fmt.Errorf("%s exceeds %d MiB limit", source, limit>>20)
+	}
+	text := string(data)
+	if strings.Trim(text, terminalWhitespace) == "" {
+		return "", fmt.Errorf("%s is empty", source)
+	}
+	return strings.TrimRight(text, "\r\n"), nil
+}
+
+func printNotice(out io.Writer, u ada.Update) {
+	if u.IsError {
+		fmt.Fprintln(out, "error:", plain(u.Text))
+		return
+	}
+	fmt.Fprintf(out, "[%s]\n", plain(u.Text))
+}
+
+func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, format string, ephemeral bool, in *os.File, out, stderr io.Writer) int {
+	// The one-shot summary names the session model even when the command pins a model.
+	model := k.Config.Model
+	client := newLineClient(out, stderr)
+	var jsonLine bytes.Buffer
+	enc := json.NewEncoder(&jsonLine)
+	enc.SetEscapeHTML(false)
+	emitJSON := func(value any) error {
+		jsonLine.Reset()
+		if err := enc.Encode(value); err != nil {
+			return err
+		}
+		_, err := io.WriteString(out, wire.EscapeJSONControls(jsonLine.String()))
+		return err
+	}
+	var printMu sync.Mutex
+	finished := false
+	if format == "text" {
+		p.Approve = cliApproval(in, stderr)
+	}
+	p.Emit = func(u ada.Update) {
+		printMu.Lock()
+		defer printMu.Unlock()
+		if finished || u.BeforeTurnStart {
+			return
+		}
+		if format == "stream-json" {
+			_ = emitJSON(streamEvent(u))
+		}
+		if format == "text" {
+			client.emit(u)
+		}
+	}
+	if format != "json" {
+		unsubscribe := k.SubscribeNotices(p.Emit)
+		defer unsubscribe()
+	}
+	r, err := terminalPrompt(ctx, k, id, p)
+	if err != nil && r.Type == "" {
+		message := err.Error()
+		if errors.Is(err, ada.ErrBusy) {
+			message = "a turn is already running on this session"
+		}
+		r = ada.Result{Type: "result", Session: id, Stop: "error", IsError: true, Error: k.Config.Redact(message)}
+	}
+	// Account model discovery can resolve the session's alias during its first turn.
+	if resolved, ok := ada.ResolveModel(k.Config, model); ok && resolved == r.Model {
+		model = resolved
+	}
+	notificationsDone := k.DrainNotificationShells()
+	defer func() {
+		select {
+		case <-notificationsDone:
+		case <-ctx.Done():
+		}
+	}()
+	printMu.Lock()
+	defer printMu.Unlock()
+	finished = true
+	if format != "text" {
+		r.Model = model
+		r.Text = k.LastReport(id)
+		writeErr := emitJSON(struct {
+			ada.Result
+			Cost json.Number `json:"cost_usd"`
+		}{Result: r, Cost: decimalJSON(r.Cost)})
+		if writeErr != nil {
+			return outputStatus(stderr, "error:", writeErr)
+		}
+	} else {
+		client.endLine()
+		if err != nil {
+			fmt.Fprintln(stderr, "ada:", r.Error)
+			return 1
+		}
+		label := "session " + id
+		if ephemeral {
+			label = "ephemeral"
+		}
+		fmt.Fprintf(stderr, "\x1b[2m[%s · %s · %s · %d %s%s]\x1b[0m\n", model, label, r.Stop, r.Steps, stepLabel(r.Steps), usageLabel(r))
+	}
+	if err != nil {
+		return 1
+	}
+	if r.Stop == "cancelled" {
+		return 130
+	}
+	return 0
+}
+
+type streamUsage struct {
+	Input  int `json:"input_tokens"`
+	Output int `json:"output_tokens"`
+}
+
+type streamUpdate struct {
+	Type            string          `json:"type"`
+	SessionID       string          `json:"session_id"`
+	Text            string          `json:"text,omitempty"`
+	ToolID          string          `json:"tool_id,omitempty"`
+	ToolName        string          `json:"tool_name,omitempty"`
+	Input           json.RawMessage `json:"input,omitempty"`
+	IsError         bool            `json:"is_error,omitempty"`
+	ParentSessionID string          `json:"parent_session_id,omitempty"`
+	Agent           *string         `json:"agent,omitempty"`
+	MessageID       string          `json:"message_id,omitempty"`
+	Usage           *streamUsage    `json:"usage,omitempty"`
+	Cost            json.Number     `json:"cost_usd,omitempty"`
+}
+
+func streamEvent(u ada.Update) streamUpdate {
+	event := streamUpdate{
+		Type: u.Kind, SessionID: u.SessionID, Text: u.Text, ToolID: u.ToolID,
+		ToolName: u.ToolName, IsError: u.IsError, MessageID: u.MessageID,
+	}
+	if u.ParentSessionID != "" {
+		event.ParentSessionID, event.Agent = u.ParentSessionID, &u.Agent
+	}
+	if u.Kind == "tool_call" && u.Raw != "" {
+		event.Input = json.RawMessage(u.Raw)
+		if !json.Valid(event.Input) {
+			event.Input = json.RawMessage("{}")
+		}
+	}
+	if u.Kind == "turn_end" || u.Kind == "agent_end" {
+		event.Usage = &streamUsage{Input: u.TokensIn, Output: u.TokensOut}
+		event.Cost = decimalJSON(u.Cost)
+	}
+	return event
+}
+
+func decimalJSON(value float64) json.Number {
+	return json.Number(strconv.FormatFloat(value, 'f', -1, 64))
+}
+
+func usageLabel(r ada.Result) string {
+	if r.Usage.Input == 0 && r.Usage.Output == 0 {
+		return ""
+	}
+	out := " · " + ada.HumanTokens(r.Usage.Input) + " in / " + ada.HumanTokens(r.Usage.Output) + " out"
+	if r.Usage.CacheRead > 0 && r.Usage.Input > 0 {
+		out += fmt.Sprintf(" · %d%% cached", 100*r.Usage.CacheRead/r.Usage.Input)
+	}
+	if r.Cost > 0 {
+		out += " · $" + ada.FormatDecimal(r.Cost, 4)
+	}
+	return out
+}
