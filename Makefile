@@ -8,7 +8,7 @@ endif
 LDFLAGS := -X github.com/miantiao-me/ada/src.Version=$(VERSION)
 MODFILE := -modfile=build/ada.mod
 
-.PHONY: prepare build test staticcheck
+.PHONY: prepare build test staticcheck smoke
 prepare:
 	GOOS="$$(go env GOHOSTOS)" GOARCH="$$(go env GOHOSTARCH)" go run ./third_party/moejs
 
@@ -25,3 +25,6 @@ staticcheck: prepare
 	export GOWORK="$$work/go.work"; \
 	go work init "$$PWD" "$$moejs"; \
 	staticcheck ./...
+
+smoke: build
+	bash tests/smoke.sh ./build/$(BIN) "$(VERSION)"
