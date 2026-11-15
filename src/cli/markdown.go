@@ -36,7 +36,7 @@ type markdownRenderer struct {
 	bold, italic, code bool
 }
 
-// feed emits text as soon as the block prefix and inline markers can be classified.
+// Keep carriage returns while classifying Markdown, then drop them before display.
 func (m *markdownRenderer) feed(text string) string {
 	var out strings.Builder
 	for {
@@ -46,7 +46,7 @@ func (m *markdownRenderer) feed(text string) string {
 				m.line = append(m.line, line...)
 				m.renderLine(&out, m.line, false)
 			}
-			return out.String()
+			return strings.ReplaceAll(out.String(), "\r", "")
 		}
 		if len(m.line) > 0 {
 			m.line = append(m.line, line...)
@@ -69,7 +69,7 @@ func (m *markdownRenderer) finish() (string, bool) {
 		out.WriteString(terminalReset)
 	}
 	*m = markdownRenderer{width: m.width, measureWidth: m.measureWidth}
-	return out.String(), midLine
+	return strings.ReplaceAll(out.String(), "\r", ""), midLine
 }
 
 func (m *markdownRenderer) classify(line []byte, complete bool) (markdownBlock, int, int) {
