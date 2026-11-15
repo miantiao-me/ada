@@ -20,6 +20,7 @@ import (
 const usage = `ada — a headless coding agent for the CLI
 
 usage:
+  ada [flags]                      read prompts one line at a time
   ada [flags] -p "prompt"          one-shot: run a turn, print the answer, exit
   ada [flags] --prompt-file <path> one-shot: read the prompt from a file (or - for stdin)
         [--output-format text|json|stream-json]
@@ -323,7 +324,9 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		p := ada.Prompt{Text: opt.prompt}
 		return oneShot(ctx, k, id, p, opt.output, opt.noSave, in, out, stderr)
 	}
-	return usageError(errors.New("a prompt is required"))
+	stopInterrupt()
+	k.RefreshCatalogInBackground(nil)
+	return lineLoop(parent, k, id, opt.noSave, in, out, stderr)
 }
 
 // Keep write failures from commands that format output through the kernel.
