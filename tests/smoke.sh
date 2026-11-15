@@ -23,4 +23,27 @@ out=$(cd "$T/w" && ADA_MOCK_SCRIPT="$N/s.jsonl" "$ADA" --yolo -p "smoke" 2>&1) |
 grep -q "shell-42" <<<"$out" || { echo "$out"; echo "shell tool failed"; exit 1; }
 grep -q "hello from ada" <<<"$out" || { echo "$out"; echo "read/write failed"; exit 1; }
 "$ADA" sessions >/dev/null
+if [ "$(uname -s)" = Darwin ]; then
+  link="$(cd "$T" && pwd -P)/ada-link"
+  log="$T/linked-shell.log"
+  ln -s "$ADA" "$link"
+  # Wait for the CLI to open the kernel before removing its launch link.
+  {
+    for _ in {1..100}; do
+      if grep -Fq '› ' "$log" 2>/dev/null; then
+        unlink "$link" && printf 'smoke\n/exit\n'
+        break
+      fi
+      sleep 0.05
+    done
+  } | (
+    cd "$T/w"
+    ADA_SANDBOX_HELPER= ADA_MOCK_SCRIPT="$N/s.jsonl" "$link" --no-save --sandbox on --yolo >"$log" 2>&1
+  )
+  grep -q "shell-42" "$log" || {
+    cat "$log" >&2
+    echo "sandbox shell failed after the launch link was removed" >&2
+    exit 1
+  }
+fi
 echo "smoke ok"
