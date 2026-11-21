@@ -153,6 +153,9 @@ func parse(args []string, c *ada.Config) (options, error) {
 	if o.promptSet && o.promptFileSet {
 		return o, errors.New("cannot use both -p and --prompt-file")
 	}
+	if o.promptSet && strings.Trim(o.prompt, terminalWhitespace) == "" {
+		return o, errors.New("prompt is empty")
+	}
 	if o.promptFileSet && (o.command != "" || len(o.args) > 0) {
 		return o, errors.New("cannot combine --prompt-file with positional arguments")
 	}
