@@ -9,9 +9,11 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	ada "github.com/miantiao-me/ada/src"
 	"github.com/miantiao-me/ada/src/wire"
@@ -23,7 +25,7 @@ usage:
   ada [flags]                      read prompts one line at a time
   ada [flags] -p "prompt"          one-shot: run a turn, print the answer, exit
   ada [flags] --prompt-file <path> one-shot: read the prompt from a file (or - for stdin)
-        [--output-format text|json|stream-json]
+        [--output-format text|json|stream-json] [--file file ...] [--image file ...]
   ada sessions                     list recent sessions
   ada log [session]                show a session's event tree (● on head path, ◉ head)
   ada secret set <name>            store a secret in the OS keychain (reads stdin)
@@ -58,6 +60,7 @@ type options struct {
 	noSave, continuing, modelSet         bool
 	promptSet, promptFileSet, sessionSet bool
 	dbSet                                bool
+	files, images                        []string
 }
 
 func parse(args []string, c *ada.Config) (options, error) {
@@ -106,6 +109,10 @@ func parse(args []string, c *ada.Config) (options, error) {
 			o.db, o.dbSet = value(), true
 		case "--write-root":
 			c.WriteRoots = append(c.WriteRoots, value())
+		case "--file":
+			o.files = append(o.files, value())
+		case "--image":
+			o.images = append(o.images, value())
 		case "-c", "--continue":
 			o.continuing = true
 		case "--no-save":
@@ -322,7 +329,32 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			id = s.ID
 		}
 		p := ada.Prompt{Text: opt.prompt}
+		for _, f := range opt.images {
+			block, err := ada.ImageFile(f)
+			if err != nil {
+				return usageError(err)
+			}
+			p.Blocks = append(p.Blocks, block)
+		}
+		for _, file := range opt.files {
+			block, err := ada.Attachment(cwd, file)
+			if err != nil {
+				// Oi's file lookup on macOS reports a non-directory path component as missing.
+				if runtime.GOOS == "darwin" && errors.Is(err, syscall.ENOTDIR) {
+					err = os.ErrNotExist
+				}
+				return usageError(ada.FileError("attach", file, err))
+			}
+			p.Blocks = append(p.Blocks, block)
+		}
 		return oneShot(ctx, k, id, p, opt.output, opt.noSave, in, out, stderr)
+	}
+	if len(opt.files) > 0 || len(opt.images) > 0 {
+		flag := "--image"
+		if len(opt.files) > 0 {
+			flag = "--file"
+		}
+		return usageError(fmt.Errorf("%s needs a prompt (-p or --prompt-file)", flag))
 	}
 	stopInterrupt()
 	k.RefreshCatalogInBackground(nil)
