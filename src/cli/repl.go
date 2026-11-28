@@ -429,6 +429,31 @@ func sessionCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg
 			return true, errors.New("no session yet")
 		}
 		return true, printTree(k.Store, *id, out)
+	case "/rewind":
+		if *id == "" {
+			return true, errors.New("usage: /rewind <event-id> [--no-files] [--force]")
+		}
+		args := strings.FieldsFunc(arg, func(r rune) bool { return strings.ContainsRune(terminalWhitespace, r) })
+		target, files, force := rewindOptions(args)
+		if target == "" {
+			fmt.Fprintln(out, "usage: /rewind <event-id> [--no-files] [--force]")
+			return true, nil
+		}
+		event, err := k.Store.ResolveEvent(target)
+		if errors.Is(err, ada.ErrNotFound) || err == nil && event.Session != *id {
+			return true, fmt.Errorf("no event %s in this session", target)
+		}
+		if err != nil {
+			return true, err
+		}
+		result, err := k.Rewind(*id, event.ID, files, force)
+		if err != nil {
+			return true, err
+		}
+		fmt.Fprintf(out, "head → %s (%s). The next message starts a new branch.\n", ada.ShortID(event.ID), event.Kind)
+		if summary := result.Summary(k.CWD); summary != "" {
+			fmt.Fprintln(out, summary)
+		}
 	default:
 		return false, nil
 	}

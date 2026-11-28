@@ -28,8 +28,14 @@ usage:
         [--output-format text|json|stream-json] [--file file ...] [--image file ...]
   ada sessions                     list recent sessions
   ada log [session]                show a session's event tree (● on head path, ◉ head)
+  ada rewind <event> [-s session] [--no-files] [--force]
+                                  move the head to an earlier event and restore the files
+                                  ada wrote since (next turn branches)
+  ada checkpoint export <session> [file]
+  ada checkpoint import <file>     restore a session exported elsewhere
   ada secret set <name>            store a secret in the OS keychain (reads stdin)
   ada models [query] [--refresh]   list models (built-in + ada's catalog); --refresh re-downloads
+  ada doctor                       report sandbox, runtime and config status
 
 flags:
   -s, --session <id>   resume a session          -c, --continue   resume the latest session
@@ -166,7 +172,7 @@ func parse(args []string, c *ada.Config) (options, error) {
 		return o, fmt.Errorf("invalid sandbox mode %s", c.Sandbox)
 	}
 	switch o.command {
-	case "", "sessions", "log", "secret", "models":
+	case "", "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "models":
 	default:
 		o.prompt = strings.Join(append([]string{o.command}, o.args...), " ")
 		o.command = ""
@@ -243,7 +249,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		return 0
 	}
 	switch opt.command {
-	case "sessions", "log", "models":
+	case "sessions", "log", "rewind", "checkpoint", "doctor", "models":
 		checkedOutput = &commandOutput{Writer: out}
 		out = checkedOutput
 		defer func() {
@@ -270,7 +276,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		kernelOptions.ReportTerminalStalls = true
 		kernelOptions.OrderedTurnEvents = true
 		kernelOptions.ModelContext = ctx
-	case "models":
+	case "models", "doctor":
 		kernelOptions.LazyModelCatalog = opt.command == "models"
 		kernelOptions.ModelContext = ctx
 	}
@@ -286,14 +292,57 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	defer k.Close()
 	k.DisablePlugins = true
 	switch opt.command {
+	case "doctor":
+		return finish(k.Doctor(ctx, opt.db, out))
 	case "sessions":
 		return finish(listSessions(k.Store, out, stderr))
+	case "rewind":
+		target, files, force := rewindOptions(opt.args)
+		if target == "" {
+			fmt.Fprintln(stderr, "usage: ada rewind <event-id> [-s session] [--no-files] [--force]")
+			return 2
+		}
+		event, err := k.Store.ResolveEvent(target)
+		if errors.Is(err, ada.ErrNotFound) {
+			return finish(fmt.Errorf("no event %s", target))
+		}
+		if err != nil {
+			return finish(err)
+		}
+		if opt.session != "" {
+			s, err := k.Store.Session(opt.session)
+			if err != nil || s.ID != event.Session {
+				return finish(errors.New("that event belongs to another session"))
+			}
+		}
+		r, err := k.Rewind(event.Session, event.ID, files, force)
+		if err != nil {
+			return finish(err)
+		}
+		fmt.Fprintf(out, "session %s head → %s (%s)\n", event.Session, ada.ShortID(event.ID), event.Kind)
+		if summary := r.Summary(k.CWD); summary != "" {
+			fmt.Fprintln(out, summary)
+		}
+		if len(r.Conflicts) > 0 || len(r.Failed) > 0 {
+			return 1
+		}
+		return 0
 	case "log":
 		id := opt.session
 		if len(opt.args) > 0 {
 			id = opt.args[0]
 		}
 		return finish(printTree(k.Store, id, out))
+	case "checkpoint":
+		if len(opt.args) < 2 {
+			fmt.Fprintln(stderr, "usage: ada checkpoint export <session> [file] | ada checkpoint import <file>")
+			return 2
+		}
+		if opt.args[0] != "export" && opt.args[0] != "import" {
+			fmt.Fprintln(stderr, "usage: ada checkpoint export|import ...")
+			return 2
+		}
+		return finish(checkpoint(ctx, k, opt.args, opt.db, out, stderr))
 	case "models":
 		return listModels(ctx, k.Config, opt.args, out, stderr)
 	case "":
