@@ -38,7 +38,7 @@ if [ "$(uname -s)" = Darwin ]; then
     done
   } | (
     cd "$T/w"
-    ADA_SANDBOX_HELPER= ADA_MOCK_SCRIPT="$N/s.jsonl" "$link" --no-save --sandbox on --yolo >"$log" 2>&1
+    ADA_SANDBOX_HELPER= ADA_MOCK_SCRIPT="$N/s.jsonl" "$link" --no-plugins --no-save --sandbox on --yolo >"$log" 2>&1
   )
   grep -q "shell-42" "$log" || {
     cat "$log" >&2

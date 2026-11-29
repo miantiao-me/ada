@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,8 +59,10 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, ephemeral bool, in 
 			if lineCommand(ctx, k, &id, command, arg, ephemeral, stderr) {
 				continue
 			}
-			fmt.Fprintf(stderr, "unknown command %s (/help lists them)\n", plain(command))
-			continue
+			if !kernelCommand(command, k.AvailableCommands(ctx)) {
+				fmt.Fprintf(stderr, "unknown command %s (/help lists them)\n", plain(command))
+				continue
+			}
 		}
 		if id == "" {
 			session, err := k.NewSession("")
@@ -93,11 +96,24 @@ func printBanner(k *ada.Kernel, id string, ephemeral bool, stderr io.Writer) {
 	fmt.Fprint(stderr, "\x1b[2m/help for commands · Ctrl-C cancels a turn · Ctrl-D exits\x1b[0m\n\n")
 }
 
+func kernelCommand(command string, commands []ada.Command) bool {
+	name := strings.TrimPrefix(command, "/")
+	if name == "compact" || strings.HasPrefix(name, "mcp__") {
+		return true
+	}
+	for _, available := range commands {
+		if available.Name == name || slices.Contains(available.Aliases, name) {
+			return available.Source != "built-in"
+		}
+	}
+	return false
+}
+
 func lineCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg string, ephemeral bool, out io.Writer) bool {
 	first, _ := splitCommand(arg)
 	switch command {
 	case "/help":
-		fmt.Fprintln(out, "/new /resume /tree /mode /model /effort /fast /status /shells /exit")
+		fmt.Fprintln(out, replHelp(k.AvailableCommands(ctx)))
 	case "/status", "/session":
 		cfg := lineModelConfig(k.Config)
 		meta := ada.ModelDetails(cfg, cfg.Model)
@@ -114,6 +130,14 @@ func lineCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg st
 		}
 	case "/model", "/effort", "/fast":
 		lineSetting(ctx, k, strings.TrimPrefix(command, "/"), first, out)
+	case "/provider":
+		lineProvider(ctx, k, k.Config, arg, out)
+	case "/login":
+		lineSignIn(ctx, k, k.Config, first, out)
+	case "/logout", "/usage":
+		if err := replSubscription(ctx, k.Config, strings.TrimPrefix(command, "/"), first, out); err != nil {
+			fmt.Fprintln(out, ada.Redact(err.Error()))
+		}
 	default:
 		handled, err := sessionCommand(ctx, k, id, command, arg, out)
 		if err != nil {
@@ -184,6 +208,59 @@ func lineModelConfig(cfg ada.Config) ada.Config {
 		cfg.Model = ref
 	}
 	return cfg
+}
+
+func lineSignIn(ctx context.Context, k *ada.Kernel, cfg ada.Config, arg string, out io.Writer) {
+	provider := replLoginProvider(cfg.Model, arg)
+	if provider == "" {
+		fmt.Fprintln(out, replLoginUsage)
+		return
+	}
+	replSignIn(ctx, k, cfg, provider, out, func(message string) {
+		printNotice(out, ada.Update{Text: message})
+	})
+}
+
+func lineProvider(ctx context.Context, k *ada.Kernel, cfg ada.Config, id string, out io.Writer) {
+	if id == "" {
+		current, _ := ada.SplitModel(cfg.Model)
+		p, _ := ada.ProviderStatus(cfg, current)
+		if p.Connected {
+			fmt.Fprintf(out, "provider: %s · connected via %s\n", current, p.Credential)
+		} else if p.CredentialError != nil {
+			fmt.Fprintf(out, "provider: %s · %s\n", current, p.Credential)
+		} else {
+			fmt.Fprintf(out, "provider: %s · not connected\n", current)
+		}
+		fmt.Fprintln(out, "use /provider <name> to check another provider")
+		return
+	}
+	p, message := providerSelection(cfg, id)
+	if message != "" {
+		fmt.Fprintln(out, message)
+	} else if subscriptionID(p.ID) != "" {
+		lineSignIn(ctx, k, cfg, p.ID, out)
+	} else {
+		fmt.Fprintf(out, "run `ada secret set %s` to store its API key (reads stdin)\n", p.ID)
+	}
+}
+
+func providerSelection(cfg ada.Config, arg string) (ada.ProviderInfo, string) {
+	id, _ := splitCommand(arg)
+	p, ok := ada.ProviderSelectionStatus(cfg, id)
+	if !ok {
+		return ada.ProviderInfo{}, fmt.Sprintf("unknown provider %s (`ada models --refresh` updates the catalog)", plain(id))
+	}
+	env, expectsEnv := strings.CutPrefix(p.Credential, "config expects $")
+	switch {
+	case p.Connected:
+		return p, fmt.Sprintf("%s is connected via %s", p.Name, p.Credential)
+	case p.CredentialError != nil:
+		return p, plain(ada.Redact(p.CredentialError.Error()))
+	case expectsEnv:
+		return p, fmt.Sprintf("%s: your config reads the key from $%s; set it and restart ada", p.Name, env)
+	}
+	return p, ""
 }
 
 type lineClient struct {
@@ -406,8 +483,25 @@ func clipLine(text string, limit int) string {
 
 func sessionCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg string, out io.Writer) (bool, error) {
 	switch command {
+	case "/agents":
+		if target, stop := strings.CutPrefix(arg, "stop"); stop {
+			count := k.StopAgents(*id, strings.Trim(target, terminalWhitespace))
+			word := "sub-agents"
+			if count == 1 {
+				word = "sub-agent"
+			}
+			fmt.Fprintf(out, "stopping %d %s\n", count, word)
+			return true, nil
+		}
+		return true, k.DescribeTerminalSession(ctx, *id, "agents", out)
+	case "/skills":
+		return true, k.DescribeTerminalSession(ctx, *id, "skills", out)
+	case "/tools", "/plugins":
+		return true, k.DescribeSession(ctx, *id, strings.TrimPrefix(command, "/"), out)
 	case "/shells":
 		return true, k.ShellStatus("", arg, out)
+	case "/reload":
+		return true, k.ReloadPlugins(ctx, *id, out)
 	case "/resume":
 		ref, _ := splitCommand(arg)
 		if ref == "" {
@@ -556,5 +650,32 @@ func settingsStatus(cfg ada.Config, meta ada.ModelSpec, cwd, id string, ephemera
 		sandbox += " · no network"
 	}
 	fmt.Fprintf(&b, "mode      %s\nsandbox   %s\ncwd       %s", cfg.PermissionMode, sandbox, cwd)
+	return b.String()
+}
+
+func replHelp(commands []ada.Command) string {
+	var b strings.Builder
+	for _, group := range []string{"commands", "agent commands"} {
+		fmt.Fprintln(&b, terminalBold+group+terminalReset)
+		for _, cmd := range commands {
+			if (cmd.Source == "built-in") != (group == "commands") {
+				continue
+			}
+			if strings.HasPrefix(cmd.Source, "mcp:") {
+				continue
+			}
+			label := "/" + plain(cmd.Name) + " " + plain(cmd.ArgumentHint)
+			description := plain(cmd.Description)
+			switch {
+			case filepath.Base(cmd.Source) == "SKILL.md":
+				description = "skill: " + lineLabel(description, 90)
+			case cmd.Source != "built-in" && cmd.Source != "builtin":
+				description = lineLabel(description, 100)
+			}
+			padding := strings.Repeat(" ", max(0, 28-len(label)))
+			fmt.Fprintf(&b, "  %s%s%s%s %s\n", terminalAccent, label, padding, terminalReset, description)
+		}
+	}
+	b.WriteString(terminalDim + "@path attaches a file, @path:10-20 attaches a range\nCtrl+C cancels a turn · Ctrl+D exits" + terminalReset)
 	return b.String()
 }

@@ -190,6 +190,23 @@ var builtinTools = []wire.Tool{
 		"output_mode": {"enum": []string{"files_with_matches", "content", "count"}},
 	}),
 	tool("glob", "Find files by glob, newest first: ** spans directories, {a,b} alternates (e.g. **/*.zig). Respects .gitignore.", []string{"pattern"}, map[string]string{"pattern": "string", "path": "string"}),
+	toolFields(tool("agent", "Delegate a self-contained task to a sub-agent (sees only `task`, returns one report; parallel within a turn). Use for broad searches or independent work; do small lookups yourself. Parallel writers need disjoint files or isolation \"worktree\". background reports arrive later. Follow up: {to, task} or {to, stop: true}.", []string{"task"}, map[string]string{
+		"type": "string", "task": "string", "description": "string", "background": "boolean", "to": "string",
+		"stop": "boolean", "isolation": "string", "context": "string", "effort": "string", "output_schema": "object",
+	}), map[string]wire.Object{
+		"description":   {"description": "3-6 words for the user"},
+		"task":          {"description": "complete instructions: goal, paths, constraints, what to report"},
+		"effort":        {"enum": effortLevels},
+		"context":       {"enum": []string{"fresh", "fork"}, "description": "fork: start from this whole conversation"},
+		"isolation":     {"enum": []string{"none", "worktree"}},
+		"output_schema": {"description": "JSON Schema for a structured report"},
+	}),
+	toolFields(tool("tool_search", "Find more tools: web_fetch and web_search, plugin and MCP tools are not loaded up front. Returns matching tools; they become callable on your next turn.", []string{"query"}, map[string]string{
+		"query": "string", "limit": "integer",
+	}), map[string]wire.Object{"query": {"description": "keywords, e.g. 'github issues' or 'database query'"}}),
+	toolFields(tool("codemode", "", []string{"code"}, map[string]string{"code": "string"}), map[string]wire.Object{
+		"code": {"description": "body of an async function"},
+	}),
 }
 var deferredTools = slices.Concat(shellTools, webTools, []wire.Tool{
 	{
@@ -205,6 +222,12 @@ var deferredTools = slices.Concat(shellTools, webTools, []wire.Tool{
 func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult {
 	a := b.Input
 	p := wire.Str(a["path"])
+	pluginScope := s.withPluginSnapshot()
+	if isMCPResourceTool(b.Name) {
+		if plugin := k.plugin(pluginScope, b.Name); plugin != nil {
+			return k.callPlugin(ctx, pluginScope, b, plugin)
+		}
+	}
 	switch b.Name {
 	case "read", "write", "edit":
 		if p == "" && b.Name == "read" {
@@ -249,6 +272,50 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 			return failure(err)
 		}
 		return k.background(ctx, s, b.Name, a)
+	case "web_fetch":
+		return k.webFetch(ctx, s, a)
+	case "web_search":
+		return k.webSearch(ctx, s, a)
+	case "read_mcp_resource":
+		server, uri := wire.Str(a["server"]), wire.Str(a["uri"])
+		if err := k.authorizeMeta(ctx, s, b.Name, server+" "+uri); err != nil {
+			return failure(err)
+		}
+		result, err := k.readMCPResource(ctx, s, server, uri)
+		if err != nil {
+			return failure(err)
+		}
+		return result
+	case "list_mcp_resources":
+		server := wire.Str(a["server"])
+		if err := k.authorizeMeta(ctx, s, b.Name, server); err != nil {
+			return failure(err)
+		}
+		return k.listMCPResources(ctx, s, server)
+	case "tool_search":
+		if err := k.authorizeMeta(ctx, s, b.Name, wire.Str(a["query"])); err != nil {
+			return failure(err)
+		}
+		return k.searchTools(ctx, s, a)
+	case "codemode":
+		return k.codeMode(ctx, s, wire.Str(a["code"]))
+	case "agent":
+		if err := k.authorizeMeta(ctx, s, b.Name, ToolPreview(b)); err != nil {
+			return failure(err)
+		}
+		if s.toolOrigin() == "codemode" && wire.Str(a["to"]) == "" {
+			return failure(errors.New("sub-agents can only be started by the agent loop or a plugin, not from codemode"))
+		}
+		if s.Session.ID == "" {
+			return failure(errors.New("ada.agents.spawn needs the session_id of a running session"))
+		}
+		return k.agent(ctx, s, b)
+	}
+	if plugin := k.plugin(pluginScope, b.Name); plugin != nil {
+		return k.callPlugin(ctx, pluginScope, b, plugin)
+	}
+	if strings.HasPrefix(b.Name, "mcp__") {
+		return k.callMCP(ctx, s, b)
 	}
 	return unknownTool(b.Name)
 }

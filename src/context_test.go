@@ -281,6 +281,72 @@ func TestCompactionPublishesModelRetryNotice(t *testing.T) {
 	}
 }
 
+func TestCompactionKeepsBackgroundAgentAcrossLongSessionHistory(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"task":"Read the fixture later","description":"Pending release notes","background":true}}
+{"agent":"general","text":"Delayed report."}
+{"text":"Acknowledged."}
+{"text":"Model summary."}
+{"text":"Parent received the report."}
+`, func(c *Config) { c.Titles = false })
+	k.llm.record = filepath.Join(dir, "requests.jsonl")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	session, err := k.NewSession("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan string, 1)
+	release := make(chan struct{})
+	defer close(release)
+	first, err := k.Start(ctx, session.ID, Prompt{Text: "Start the fixture agent.", Emit: func(u Update) {
+		if u.ParentSessionID == session.ID && u.Kind == "text" {
+			started <- u.SessionID
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var child string
+	select {
+	case child = <-started:
+	case <-ctx.Done():
+		t.Fatal("background agent did not start")
+	}
+	if result := <-first; result.Stop != "end_turn" || result.Text != "Acknowledged." {
+		t.Fatalf("initial turn: %+v", result)
+	}
+
+	// An older agent can still be running when newer child sessions are already archived.
+	if _, err := k.Store.db.ExecContext(ctx, `
+		WITH RECURSIVE children(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM children WHERE n<2000)
+		INSERT INTO sessions(id, cwd, title, created_ns, parent_session, agent)
+		SELECT printf('s_ffffffffffffffff%08x', n), ?, 'Archived job', ?+n, ?, 'general' FROM children`, dir, time.Now().UnixNano(), session.ID); err != nil {
+		t.Fatal(err)
+	}
+	compact, err := k.Start(ctx, session.ID, Prompt{Text: "/compact keep pending work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := <-compact; result.Stop != "compacted" {
+		t.Fatalf("compaction turn: %+v", result)
+	}
+	data, err := os.ReadFile(k.llm.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	instruction := lines[len(lines)-1]
+	if !strings.Contains(instruction, "Background agents still running") ||
+		!strings.Contains(instruction, "- "+child+" (general): Pending release notes") ||
+		strings.Contains(instruction, "Archived job") {
+		t.Fatal("compaction did not list the active background agent alone")
+	}
+}
+
 func TestCompactionCountsStoredNonObjectToolInputs(t *testing.T) {
 	k, _ := mockKernel(t, `{"text":"A stored summary."}`+"\n", func(c *Config) {
 		c.Titles = false

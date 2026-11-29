@@ -33,7 +33,14 @@ usage:
                                   ada wrote since (next turn branches)
   ada checkpoint export <session> [file]
   ada checkpoint import <file>     restore a session exported elsewhere
+  ada replay <session> [--plugin a.js ...] [--vs b.js ...] [--deep]
+                                  re-run a recorded session against other plugins
   ada secret set <name>            store a secret in the OS keychain (reads stdin)
+  ada mcp list|login|logout [server]
+                                  MCP servers and their status; OAuth login for HTTP servers
+  ada login [codex|grok]           sign in with a ChatGPT or SuperGrok subscription
+  ada logout <codex|grok>          sign out of a subscription
+  ada usage [codex] [--json]       a subscription's usage limits
   ada models [query] [--refresh]   list models (built-in + ada's catalog); --refresh re-downloads
   ada doctor                       report sandbox, runtime and config status
 
@@ -43,30 +50,31 @@ flags:
       --prompt-file <p> read one-shot prompt from a file (or - for stdin)
   -y, --yes            auto mode: a reviewer model approves or blocks risky calls
       --yolo           approve every call, unreviewed
-      --read-only      deny writes, shell
+      --read-only      deny writes, shell and MCP
   -m, --model <ref>    provider/model (default deepseek/deepseek-flash), e.g.
                        openai/gpt-6.2-sol, google/gemini-pro-latest, opencode/claude-opus-5-5
       --effort <lvl>   low|medium|high|xhigh|max (default high)
       --fast           fast mode where the model has it (Claude Opus 5.5, OpenAI):
                        faster output at premium pricing
-      --no-net         deny outbound network to shell children
+      --no-net         deny outbound network to shell / MCP children
       --sandbox <m>    on|require|off (default off)
       --write-root <d> extra writable root (repeatable)
+      --plugin <file>  load a plugin (repeatable); --no-plugins disables all
       --db <path>      event store (default ~/.local/share/ada/ada.db)
 `
 
 type options struct {
-	command                              string
-	args                                 []string
-	session                              string
-	prompt                               string
-	promptFile                           string
-	output                               string
-	db                                   string
-	noSave, continuing, modelSet         bool
-	promptSet, promptFileSet, sessionSet bool
-	dbSet                                bool
-	files, images                        []string
+	command                                 string
+	args                                    []string
+	session                                 string
+	prompt                                  string
+	promptFile                              string
+	output                                  string
+	db                                      string
+	noSave, continuing, noPlugins, modelSet bool
+	promptSet, promptFileSet, sessionSet    bool
+	dbSet                                   bool
+	plugins, files, images                  []string
 }
 
 func parse(args []string, c *ada.Config) (options, error) {
@@ -115,6 +123,8 @@ func parse(args []string, c *ada.Config) (options, error) {
 			o.db, o.dbSet = value(), true
 		case "--write-root":
 			c.WriteRoots = append(c.WriteRoots, value())
+		case "--plugin":
+			o.plugins = append(o.plugins, value())
 		case "--file":
 			o.files = append(o.files, value())
 		case "--image":
@@ -123,6 +133,8 @@ func parse(args []string, c *ada.Config) (options, error) {
 			o.continuing = true
 		case "--no-save":
 			o.noSave = true
+		case "--no-plugins":
+			o.noPlugins = true
 		case "-y", "--yes":
 			c.PermissionMode = "auto"
 		case "--yolo":
@@ -172,7 +184,7 @@ func parse(args []string, c *ada.Config) (options, error) {
 		return o, fmt.Errorf("invalid sandbox mode %s", c.Sandbox)
 	}
 	switch o.command {
-	case "", "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "models":
+	case "", "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "replay", "models", "mcp", "login", "logout", "usage":
 	default:
 		o.prompt = strings.Join(append([]string{o.command}, o.args...), " ")
 		o.command = ""
@@ -249,12 +261,15 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		return 0
 	}
 	switch opt.command {
-	case "sessions", "log", "rewind", "checkpoint", "doctor", "models":
+	case "sessions", "log", "rewind", "checkpoint", "doctor", "models", "replay":
 		checkedOutput = &commandOutput{Writer: out}
 		out = checkedOutput
 		defer func() {
 			if checkedOutput.err != nil {
 				prefix := "error:"
+				if opt.command == "replay" {
+					prefix = "ada replay:"
+				}
 				status = outputStatus(stderr, prefix, checkedOutput.err)
 			}
 		}()
@@ -272,16 +287,17 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	kernelOptions := ada.OpenOptions{ValidateProviders: true, SkipMCPConfig: true}
 	switch opt.command {
 	case "":
+		kernelOptions.SkipMCPConfig = false
 		kernelOptions.NotificationSchedule = ada.NotificationsDuringTurns
 		kernelOptions.ReportTerminalStalls = true
 		kernelOptions.OrderedTurnEvents = true
 		kernelOptions.ModelContext = ctx
-	case "models", "doctor":
+	case "mcp":
+		kernelOptions.SkipMCPConfig = len(opt.args) > 0 && isMCPHelp(opt.args[0])
+	case "models", "doctor", "replay":
 		kernelOptions.LazyModelCatalog = opt.command == "models"
 		kernelOptions.ModelContext = ctx
 	}
-	cfg.Hooks = nil
-	cfg.Subagents = false
 	k, err := ada.OpenWithOptions(cwd, opt.db, cfg, kernelOptions)
 	if err != nil {
 		if opt.command == "models" && ctx.Err() == context.Canceled {
@@ -290,8 +306,38 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		return finish(err)
 	}
 	defer k.Close()
-	k.DisablePlugins = true
+	k.PluginPaths = opt.plugins
+	k.DisablePlugins = opt.noPlugins
+	startPlugins := func() func() {
+		emit := func(u ada.Update) { printNotice(stderr, u) }
+		unsubscribe := k.SubscribeNotices(emit)
+		unsubscribeErrors := k.Subscribe(func(u ada.Update) {
+			if u.SessionID == "" && u.Kind == "error" {
+				emit(u)
+			}
+		})
+		defer unsubscribeErrors()
+		k.StartPlugins(ctx)
+		return unsubscribe
+	}
 	switch opt.command {
+	case "login", "logout", "usage":
+		dst := out
+		if opt.command == "logout" {
+			dst = stderr
+		}
+		if err := subscriptionCommand(ctx, k.Config, opt.command, opt.args, dst); err != nil {
+			if invalid, ok := errors.AsType[subscriptionArgumentError](err); ok {
+				fmt.Fprintln(stderr, invalid)
+				return 2
+			}
+			if _, signedOut := errors.AsType[ada.SubscriptionSignedOutError](err); signedOut {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			return finish(err)
+		}
+		return 0
 	case "doctor":
 		return finish(k.Doctor(ctx, opt.db, out))
 	case "sessions":
@@ -345,10 +391,56 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		return finish(checkpoint(ctx, k, opt.args, opt.db, out, stderr))
 	case "models":
 		return listModels(ctx, k.Config, opt.args, out, stderr)
+	case "mcp":
+		return runMCPCommand(ctx, k, opt.args, out, stderr, finish)
+	case "replay":
+		if len(opt.args) == 0 {
+			fmt.Fprintln(stderr, "usage: ada replay <session> [--plugin a.js ...] [--vs b.js ...] [--deep]")
+			return 2
+		}
+		var b []string
+		deep := false
+		for i := 1; i < len(opt.args); i++ {
+			switch opt.args[i] {
+			case "--deep":
+				deep = true
+			case "--vs":
+				if b == nil {
+					b = []string{}
+				}
+				if i+1 < len(opt.args) {
+					i++
+					b = append(b, opt.args[i])
+				}
+			}
+		}
+		if err := k.Replay(ctx, opt.args[0], opt.plugins, b, deep, out); err != nil {
+			if checkedOutput.err != nil {
+				return 1
+			}
+			if ctx.Err() == context.Canceled {
+				return 130
+			}
+			if report, ok := errors.AsType[*ada.ReplayError](err); ok {
+				for _, detail := range report.Details {
+					fmt.Fprintln(stderr, ada.Redact(detail))
+				}
+				return 1
+			}
+			if errors.Is(err, ada.ErrReplayNoUserTurns) {
+				fmt.Fprintln(stderr, "ada replay:", err)
+				return 1
+			}
+			return finish(err)
+		}
+		return 0
 	case "":
 	default:
 		return finish(fmt.Errorf("unknown command %q", opt.command))
 	}
+	// Plugins take their startup configuration before a saved model is restored.
+	unsubscribe := startPlugins()
+	unsubscribe()
 	id := opt.session
 	if id == "" && opt.continuing {
 		if sessions, err := k.Store.List(cwd, "", 1); err == nil && len(sessions) > 0 {
