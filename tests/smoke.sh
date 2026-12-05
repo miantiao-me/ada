@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check a scripted CLI turn on each release platform.
+# Check a scripted CLI turn and the ACP handshake on each release platform.
 #   tests/smoke.sh ./ada [expected-version]
 set -eu
 ADA=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -23,6 +23,10 @@ out=$(cd "$T/w" && ADA_MOCK_SCRIPT="$N/s.jsonl" "$ADA" --yolo -p "smoke" 2>&1) |
 grep -q "shell-42" <<<"$out" || { echo "$out"; echo "shell tool failed"; exit 1; }
 grep -q "hello from ada" <<<"$out" || { echo "$out"; echo "read/write failed"; exit 1; }
 "$ADA" sessions >/dev/null
+for version in 1 2; do
+  reply=$(cd "$T/w" && printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":%s}}\n' "$version" | "$ADA" acp)
+  grep -q "\"protocolVersion\":$version" <<<"$reply" || { echo "ACP v$version handshake failed: $reply" >&2; exit 1; }
+done
 if [ "$(uname -s)" = Darwin ]; then
   link="$(cd "$T" && pwd -P)/ada-link"
   log="$T/linked-shell.log"
