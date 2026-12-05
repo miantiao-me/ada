@@ -19,7 +19,7 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
-const usage = `ada — a headless coding agent for the CLI
+const usage = `ada — a headless coding agent for the CLI and ACP
 
 usage:
   ada [flags]                      read prompts one line at a time
@@ -35,6 +35,7 @@ usage:
   ada checkpoint import <file>     restore a session exported elsewhere
   ada replay <session> [--plugin a.js ...] [--vs b.js ...] [--deep]
                                   re-run a recorded session against other plugins
+  ada acp                          ACP v1/v2 over stdio for editors and automation
   ada secret set <name>            store a secret in the OS keychain (reads stdin)
   ada mcp list|login|logout [server]
                                   MCP servers and their status; OAuth login for HTTP servers
@@ -184,7 +185,11 @@ func parse(args []string, c *ada.Config) (options, error) {
 		return o, fmt.Errorf("invalid sandbox mode %s", c.Sandbox)
 	}
 	switch o.command {
-	case "", "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "replay", "models", "mcp", "login", "logout", "usage":
+	case "rpc":
+		o.command = "acp"
+	case "serve":
+		return o, errors.New("use ada acp for editor integration or ada -p for a single prompt")
+	case "", "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "acp", "replay", "models", "mcp", "login", "logout", "usage":
 	default:
 		o.prompt = strings.Join(append([]string{o.command}, o.args...), " ")
 		o.command = ""
@@ -292,6 +297,15 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		kernelOptions.ReportTerminalStalls = true
 		kernelOptions.OrderedTurnEvents = true
 		kernelOptions.ModelContext = ctx
+	case "acp":
+		kernelOptions.OrderedTurnEvents = true
+		kernelOptions.ModelContext = ctx
+		if len(opt.args) > 0 && opt.args[0] == "login" {
+			opt.command, opt.args = "login", opt.args[1:]
+		} else {
+			kernelOptions.SkipMCPConfig = false
+			kernelOptions.TerminalAuthPath, _ = os.Executable()
+		}
 	case "mcp":
 		kernelOptions.SkipMCPConfig = len(opt.args) > 0 && isMCPHelp(opt.args[0])
 	case "models", "doctor", "replay":
@@ -302,6 +316,12 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	if err != nil {
 		if opt.command == "models" && ctx.Err() == context.Canceled {
 			return 130
+		}
+		if opt.command == "acp" {
+			if _, invalid := errors.AsType[ada.MCPConfigError](err); invalid {
+				fmt.Fprintln(stderr, "ada acp:", ada.Redact(err.Error()))
+				return 1
+			}
 		}
 		return finish(err)
 	}
@@ -340,6 +360,10 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		return 0
 	case "doctor":
 		return finish(k.Doctor(ctx, opt.db, out))
+	case "acp":
+		unsubscribe := startPlugins()
+		defer unsubscribe()
+		return finish(k.RPC(ctx, in, out))
 	case "sessions":
 		return finish(listSessions(k.Store, out, stderr))
 	case "rewind":
