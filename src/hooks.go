@@ -139,13 +139,10 @@ func (k *Kernel) pluginHooks(ctx context.Context, s Scope, event string, payload
 	if model != nil && len(hooks) != 0 {
 		model.queue, model.activity = k.modelHookEvents(s)
 	}
-	beforeTool := event == "before_tool" && len(hooks) > 0
-	if beforeTool && !s.replay {
-		s.releaseToolPreflight()
-	}
 	for i, hook := range hooks {
 		var callbacks plane.HookCallbacks
-		if beforeTool && s.replay {
+		// Synchronous rewrites must claim the resolved path in model order.
+		if event == "before_tool" {
 			callbacks.Pending = s.releaseToolPreflight
 		}
 		if i == 0 {

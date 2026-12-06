@@ -700,6 +700,39 @@ func TestToolBatchRunsIndependentWritesAndOrdersConflicts(t *testing.T) {
 	}
 }
 
+func TestToolBatchUsesThePathsRewrittenByHooks(t *testing.T) {
+	k, dir := mockKernel(t, `{"tools":[{"name":"write","input":{"path":"one.txt","content":"first"}},{"name":"edit","input":{"path":"two.txt","old_string":"first","new_string":"second"}}]}
+{"text":"done"}
+`)
+	plugin := filepath.Join(dir, "rewrite.js")
+	writeConfigFixture(t, plugin, `ada.on("before_tool", ({input}) => ({input: {...input, path: "shared.txt"}}));`)
+	k.PluginPaths = []string{plugin}
+	writeConfigFixture(t, filepath.Join(dir, "shared.txt"), "original")
+
+	session, err := k.NewSession("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var edits []string
+	result, err := k.Prompt(ctx, session.ID, Prompt{Text: "Update the shared file", Mode: "ask", Approve: func(_ context.Context, ask Ask) Answer {
+		if ask.Tool == "edit" {
+			edits = append(edits, ask.Diff)
+		}
+		return Allow
+	}})
+	if err != nil || result.Stop != "end_turn" {
+		t.Fatalf("turn: %v, %v", result, err)
+	}
+	if len(edits) != 1 || !strings.Contains(edits[0], "-first") || !strings.Contains(edits[0], "+second") {
+		t.Fatalf("edit approval must show the result of the earlier write, got %q", edits)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "shared.txt")); err != nil || string(data) != "second" {
+		t.Fatalf("shared file = %q, %v", data, err)
+	}
+}
+
 func TestPluginToolCanReleaseAWaitingWriteInTheSameBatch(t *testing.T) {
 	k, dir := mockKernel(t, `{"tools":[{"name":"write","input":{"path":"shared.txt","content":"updated"}},{"name":"release_write","input":{}},{"name":"read","input":{"path":"shared.txt"}}]}
 {"text":"done"}
