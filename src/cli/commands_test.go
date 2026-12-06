@@ -9,11 +9,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-
+	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	ada "github.com/miantiao-me/ada/src"
 )
@@ -50,7 +51,7 @@ func TestCLIAttachReportsUnreadableDirectory(t *testing.T) {
 	}
 	defer os.Chmod(name, 0700)
 	var out, stderr strings.Builder
-	args := []string{"--no-save", "-p", "Fixture prompt.", "--file", name}
+	args := []string{"--no-save", "--no-plugins", "-p", "Fixture prompt.", "--file", name}
 	if code := Run(t.Context(), args, nil, &out, &stderr); code != 2 || out.Len() != 0 ||
 		stderr.String() != "ada: cannot attach unreadable: AccessDenied\n" {
 		t.Fatalf("attachment: exit=%d, stdout=%q, stderr=%q", code, &out, &stderr)
@@ -248,6 +249,134 @@ func TestSessionsListsTitlesFromOlderStores(t *testing.T) {
 	}
 }
 
+func TestSubscriptionCommandsValidateTheirStartupDependencies(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	model := "unavailable-provider/fixture"
+	signedOut := "codex  not signed in · `ada login codex` (ChatGPT Plus, Pro, Business, Enterprise or Edu)\n" +
+		"grok   not signed in · `ada login grok` (SuperGrok or X Premium)\n"
+	for _, tc := range []struct {
+		args []string
+		exit int
+		out  string
+		err  string
+	}{
+		{[]string{"login"}, 0, signedOut, ""},
+		{[]string{"rpc", "login"}, 1, "", `ada: unknown model "unavailable-provider/fixture" (try ` + "`ada models`, or use provider/model)\n"},
+		{[]string{"-m", "grok/grok-build", "usage"}, 1, "", "ada: not signed in to a subscription (`ada login codex` or `ada login grok`)\n"},
+	} {
+		var out, stderr strings.Builder
+		args := append([]string{"--no-save", "-m", model}, tc.args...)
+		if code := Run(t.Context(), args, nil, &out, &stderr); code != tc.exit || out.String() != tc.out || stderr.String() != tc.err {
+			t.Errorf("%v: exit=%d, stdout=%q, stderr=%q", tc.args, code, &out, &stderr)
+		}
+	}
+	damaged := filepath.Join(t.TempDir(), "sessions.db")
+	const content = "This file is not a SQLite database."
+	if err := os.WriteFile(damaged, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range [][]string{{"sessions"}, {"login"}, {"rpc", "login"}, {"logout", "codex"}, {"usage"}} {
+		var out, stderr strings.Builder
+		args := append([]string{"--db", damaged, "-m", model}, command...)
+		if code := Run(t.Context(), args, nil, &out, &stderr); code != 1 || out.Len() != 0 ||
+			stderr.String() != "ada: schema: file is not a database\n" {
+			t.Errorf("%v: exit=%d, stdout=%q, stderr=%q", command, code, &out, &stderr)
+		}
+	}
+	if data, err := os.ReadFile(damaged); string(data) != content || err != nil {
+		t.Fatalf("startup modified the damaged database: %v", err)
+	}
+}
+
+func TestCheckpointExportPaths(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	db := filepath.Join(t.TempDir(), "sessions.db")
+	run := func(args ...string) (int, string, string) {
+		var out, stderr strings.Builder
+		code := Run(t.Context(), append([]string{"--db", db, "checkpoint"}, args...), nil, &out, &stderr)
+		return code, out.String(), stderr.String()
+	}
+	if err := os.WriteFile("checkpoint.json", []byte(`{"format":"oi-checkpoint","version":3,"session":{"id":"s_fixture"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := run("import", "checkpoint.json"); code != 0 {
+		t.Fatalf("import checkpoint: exit %d, stderr %q", code, stderr)
+	}
+	if err := os.WriteFile("regular", []byte("unchanged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	parentError, emptyError := "NotDir", "FileNotFound"
+	if runtime.GOOS == "windows" {
+		parentError, emptyError = "FileNotFound", "IsDir"
+	}
+	for _, tc := range []struct{ path, reason string }{
+		{".", "IsDir"}, {filepath.Join("regular", "export.json"), parentError}, {"", emptyError},
+	} {
+		code, out, stderr := run("export", "s_fixture", tc.path)
+		if want := "ada: write failed: " + tc.reason + "\n"; code != 1 || out != "" || stderr != want {
+			t.Errorf("export to %q: exit %d, stdout %q, stderr %q, want %q", tc.path, code, out, stderr, want)
+		}
+	}
+	if content, err := os.ReadFile("regular"); err != nil || string(content) != "unchanged" {
+		t.Fatalf("failed export changed its destination's parent: %q, %v", content, err)
+	}
+	if code, stdout, stderr := run("export", "s_fixture", "missing"+string(filepath.Separator)); code != 1 || stdout != "" || !strings.HasPrefix(stderr, "ada: write failed: ") {
+		t.Fatalf("export to a missing directory: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat("missing"); !os.IsNotExist(err) {
+		t.Fatalf("failed export created its destination as a directory: %v", err)
+	}
+	t.Run("parent traversal through a symlink", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows normalizes parent components before following links")
+		}
+		if err := os.MkdirAll("target/child", 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("target/child", "alias"); err != nil {
+			t.Fatal(err)
+		}
+		const path = "alias/../nested/export.json"
+		if code, _, stderr := run("export", "s_fixture", path); code != 0 {
+			t.Fatalf("export to %q: exit %d, stderr %q", path, code, stderr)
+		}
+		data, err := os.ReadFile("target/nested/export.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, stdout, stderr := run("export", "s_fixture"); code != 0 || string(data) != stdout {
+			t.Fatalf("file differs from stdout export: exit %d, stderr %q", code, stderr)
+		}
+		if _, err := os.Stat("nested"); !os.IsNotExist(err) {
+			t.Fatalf("export created a directory at the wrong path: %v", err)
+		}
+	})
+}
+
+func TestOneShotPendingCheckpointReportsOnlyTheResult(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	db := filepath.Join(t.TempDir(), "sessions.db")
+	if err := os.WriteFile("fork.json", []byte(`{"format":"oi-checkpoint","version":3,"session":{"id":"s_child","head":"e_inherited"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr strings.Builder
+	if code := Run(t.Context(), []string{"--db", db, "checkpoint", "import", "fork.json"}, nil, &out, &stderr); code != 0 {
+		t.Fatalf("import checkpoint: exit %d, stderr %q", code, stderr.String())
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := Run(t.Context(), []string{"--db", db, "-s", "s_child", "-p", "Continue the fork.", "--output-format", "stream-json"}, nil, &out, &stderr); code != 1 || stderr.Len() != 0 {
+		t.Fatalf("prompt before the parent is imported: exit %d, stderr %q", code, stderr.String())
+	}
+	var result ada.Result
+	if err := json.Unmarshal([]byte(out.String()), &result); err != nil || result.Type != "result" || result.Error != "not an error" || result.Steps != 0 {
+		t.Fatalf("expected just the failed result, got %q", out.String())
+	}
+}
+
 func TestOneShotReportsBusySession(t *testing.T) {
 	cwd := t.TempDir()
 	mock := filepath.Join(cwd, "mock.jsonl")
@@ -439,6 +568,50 @@ func TestModelsCancellationReturnsInterruptedExitStatus(t *testing.T) {
 	}
 }
 
+func TestProviderCatalogControlsModelResolutionAndDoctorInventory(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	t.Setenv("XAI_API_KEY", "fixture-key")
+	t.Setenv("XAI_BASE_URL", "")
+	t.Setenv("UNLISTED_BASE_URL", "http://127.0.0.1:9/v1")
+
+	for _, ref := range []string{"xai/fixture", "unlisted/fixture"} {
+		code, out, stderr := runModels(t, ref)
+		if code != 1 || out != "" || !strings.Contains(stderr, fmt.Sprintf("unknown model %q", ref)) {
+			t.Errorf("model %s: exit=%d, stdout=%q, stderr=%q", ref, code, out, stderr)
+		}
+	}
+	checkDoctor := func(ref string, want ...string) string {
+		t.Helper()
+		var out, stderr strings.Builder
+		code := Run(t.Context(), []string{"--no-save", "-m", ref, "doctor"}, nil, &out, &stderr)
+		if code != 0 || stderr.Len() != 0 {
+			t.Fatalf("doctor %s: exit=%d, stderr=%q", ref, code, &stderr)
+		}
+		for _, line := range want {
+			if !strings.Contains(out.String(), line) {
+				t.Errorf("doctor %s: missing %q in %q", ref, line, &out)
+			}
+		}
+		return out.String()
+	}
+	before := checkDoctor(ada.DefaultModel, "catalog     15 models in 10 providers (built-in only;")
+	if strings.Contains(before, "xai(XAI_API_KEY)") {
+		t.Error("doctor listed the environment key of a provider outside the catalog")
+	}
+
+	path := ada.ModelCatalogPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const registry = `{"xai":{"api":"openai-responses","env":["XAI_API_KEY"],"models":{"fixture":{"name":"Fixture xAI"}}}}`
+	if err := os.WriteFile(path, []byte(registry), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkDoctor("xai/fixture", "endpoint    https://api.x.ai/v1\n", "credential  XAI_API_KEY\n",
+		"catalog     16 models in 11 providers (catalog cache,", "xai(XAI_API_KEY)")
+}
+
 func TestModelsReportsFailedRefreshWithoutLosingTheCache(t *testing.T) {
 	isolateModelCommandTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -470,5 +643,266 @@ func TestModelsReportsFailedRefreshWithoutLosingTheCache(t *testing.T) {
 		if err != nil || string(got) != modelRegistry {
 			t.Fatalf("%s: cache=%q, err=%v", tc.path, got, err)
 		}
+	}
+}
+
+func TestModelsRefreshesTheNamedSubscriptionWithoutThePublicCatalog(t *testing.T) {
+	isolateModelCommandTest(t)
+	var publicRequests, accountRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/catalog":
+			publicRequests.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/codex/models", "/grok/models":
+			accountRequests.Add(1)
+			if r.Header.Get("Authorization") != "Bearer fixture-login" {
+				t.Error("model list request did not use the saved subscription")
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			io.WriteString(w, `{"models":[{"slug":"account-model"}],"data":[{"id":"account-model"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("ADA_MODELS_URL", server.URL+"/catalog")
+	config := fmt.Sprintf(`{"providers":{"codex":{"base_url":%q},"grok":{"base_url":%q}}}`, server.URL+"/codex", server.URL+"/grok")
+	if err := os.Mkdir(".ada", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(".ada/config.json", []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{"codex", "grok"} {
+		t.Run(provider, func(t *testing.T) {
+			if err := ada.SetSecret("login:"+provider, `{"access_token":"fixture-login","account_id":"fixture-account"}`); err != nil {
+				t.Fatal(err)
+			}
+			before := accountRequests.Load()
+			code, out, stderr := runModels(t, ada.DefaultModel, provider, "--refresh")
+			if code != 0 || !strings.Contains(out, provider+"/account-model") || stderr != "" ||
+				accountRequests.Load() != before+1 || publicRequests.Load() != 0 {
+				t.Fatalf("exit=%d, stdout=%q, stderr=%q, account requests=%d, public requests=%d",
+					code, out, stderr, accountRequests.Load()-before, publicRequests.Load())
+			}
+		})
+	}
+}
+
+func TestModelsExplicitRefreshLoadsOldCatalogOnlyForModelResolution(t *testing.T) {
+	isolateModelCommandTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, modelRegistry)
+	}))
+	defer server.Close()
+	t.Setenv("ADA_MODELS_URL", server.URL)
+	path := ada.ModelCatalogPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const old = `{"fixture":{"api":"openai-completions","base_url":"http://127.0.0.1:9/v1","models":{"stale":{}}}}`
+	for _, tc := range []struct {
+		model  string
+		merged bool
+	}{
+		{ada.DefaultModel, false},
+		{"fixture/stale", true},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+				t.Fatal(err)
+			}
+			code, out, stderr := runModels(t, tc.model, "--refresh", "fixture")
+			if code != 0 || !strings.Contains(out, "fixture/available") || strings.Contains(out, "fixture/stale") != tc.merged {
+				t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, out, stderr)
+			}
+		})
+	}
+}
+
+func TestStartupModelErrorsPrecedeMCPConfigErrors(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	configDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "ada")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "mcp.json"), []byte("{malformed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := ada.ModelCatalogPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const registry = `{"fixture":{"api":"unknown-wire","base_url":"https://example.invalid/v1","models":{"unsupported":{}}}}`
+	if err := os.WriteFile(path, []byte(registry), 0600); err != nil {
+		t.Fatal(err)
+	}
+	in, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+
+	for _, args := range [][]string{
+		{"-p", "prompt"}, {"acp"}, {"rpc"}, {"rpc", "login"},
+		{"replay", "unavailable-session"}, {"doctor"}, {"models"},
+	} {
+		for _, tt := range []struct{ model, want string }{
+			{"missing-provider/unavailable", `unknown model "missing-provider/unavailable"`},
+			{"fixture/unsupported", "fixture/unsupported uses an API ada does not speak yet"},
+			{"unsupported", "ada: unsupported uses an API ada does not speak yet"},
+			{"fixture/unlisted", `unknown model "fixture/unlisted"`},
+		} {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			var out, stderr strings.Builder
+			code := Run(ctx, append([]string{"--no-save", "-m", tt.model}, args...), in, &out, &stderr)
+			cancel()
+			if code != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), tt.want) {
+				t.Errorf("%s with %s: exit=%d, stdout=%q, stderr=%q", args[0], tt.model, code, out.String(), stderr.String())
+			}
+		}
+	}
+}
+
+func TestMCPCommandReportsStdioLaunchFailures(t *testing.T) {
+	isolateModelCommandTest(t)
+	if err := os.Mkdir(".ada", 0700); err != nil {
+		t.Fatal(err)
+	}
+	invalid, err := filepath.Abs("invalid.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(invalid, []byte("Invalid executable fixture.\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct {
+		command string
+		reason  string
+	}{
+		{"nonexistent-ada-mcp-fixture", "FileNotFound"},
+		{invalid, "InvalidExe"},
+	} {
+		t.Run(fixture.reason, func(t *testing.T) {
+			config := fmt.Sprintf(`{"servers":{"fixture":{"command":%q}}}`, fixture.command)
+			if err := os.WriteFile(filepath.Join(".ada", "mcp.json"), []byte(config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			message := fmt.Sprintf("cannot start MCP server fixture (%s): %s", fixture.command, fixture.reason)
+			var out, stderr strings.Builder
+			if code := Run(t.Context(), []string{"--no-save", "mcp", "resources", "fixture"}, nil, &out, &stderr); code != 1 || out.Len() != 0 || stderr.String() != "ada: "+message+"\n" {
+				t.Errorf("mcp resources fixture: exit=%d, stdout=%q, stderr=%q", code, out.String(), stderr.String())
+			}
+			out.Reset()
+			stderr.Reset()
+			want := fmt.Sprintf("{\"resources\":[],\"errors\":%q}\n", "fixture: "+message)
+			if code := Run(t.Context(), []string{"--no-save", "mcp", "resources"}, nil, &out, &stderr); code != 0 || out.String() != want || stderr.Len() != 0 {
+				t.Errorf("mcp resources: exit=%d, stdout=%q, stderr=%q", code, out.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestMCPCommandAdvertisesClientVersionAndProtocolCapabilities(t *testing.T) {
+	isolateModelCommandTest(t)
+	info := map[string]any{"name": "ada", "version": ada.Version}
+	modernCaps := map[string]any{"roots": map[string]any{}, "extensions": map[string]any{"io.modelcontextprotocol/tasks": map[string]any{}}}
+	legacyCaps := map[string]any{"roots": map[string]any{"listChanged": false}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var result string
+		switch req.Method {
+		case "server/discover":
+			meta, _ := req.Params["_meta"].(map[string]any)
+			if !reflect.DeepEqual(meta["io.modelcontextprotocol/clientInfo"], info) || !reflect.DeepEqual(meta["io.modelcontextprotocol/clientCapabilities"], modernCaps) {
+				t.Errorf("discover metadata = %#v", meta)
+			}
+			result = `{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"resources":{}}}`
+			if r.URL.Path == "/legacy" {
+				result = `{"supportedVersions":["2025-11-25"]}`
+			}
+		case "initialize":
+			if !reflect.DeepEqual(req.Params["clientInfo"], info) || !reflect.DeepEqual(req.Params["capabilities"], legacyCaps) {
+				t.Errorf("initialize parameters = %#v", req.Params)
+			}
+			result = `{"protocolVersion":"2025-11-25","serverInfo":{"name":"fixture","version":"1"},"capabilities":{"resources":{}}}`
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "resources/list":
+			result = `{"resources":[{"uri":"mem://fixture","name":"fixture"}]}`
+		case "resources/read":
+			result = `{"contents":[{"uri":"mem://fixture","text":"<fixture>\b\f\u007f literal \\b"}]}`
+		default:
+			t.Errorf("unexpected MCP request %q", req.Method)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, req.ID, result)
+	}))
+	defer server.Close()
+	if err := os.Mkdir(".ada", 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf(`{"servers":{"modern":{"url":%q},"legacy":{"url":%q}}}`, server.URL+"/modern", server.URL+"/legacy")
+	if err := os.WriteFile(filepath.Join(".ada", "mcp.json"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"legacy", "modern"} {
+		var out, stderr strings.Builder
+		code := Run(t.Context(), []string{"--no-save", "mcp", "resources", name}, nil, &out, &stderr)
+		want := fmt.Sprintf("{\"resources\":[{\"server\":%q,\"uri\":\"mem://fixture\",\"name\":\"fixture\",\"description\":\"\",\"mimeType\":\"\"}],\"errors\":\"\"}\n", name)
+		if code != 0 || out.String() != want || stderr.Len() != 0 {
+			t.Errorf("mcp resources %s: exit=%d, stdout=%q, stderr=%q", name, code, out.String(), stderr.String())
+		}
+		out.Reset()
+		stderr.Reset()
+		code = Run(t.Context(), []string{"--no-save", "mcp", "read", name, "mem://fixture"}, nil, &out, &stderr)
+		want = `{"content":"<fixture>\u0008\u000c\u007f literal \\b"}` + "\n"
+		if code != 0 || out.String() != want || stderr.Len() != 0 {
+			t.Errorf("mcp read %s: exit=%d, stdout=%q, stderr=%q, want stdout=%q", name, code, out.String(), stderr.String(), want)
+		}
+	}
+}
+
+func TestDoctorLoadsStartupModelFromTheRegistry(t *testing.T) {
+	isolateModelCommandTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, modelRegistry)
+	}))
+	defer server.Close()
+	t.Setenv("ADA_MODELS_URL", server.URL)
+
+	var out, stderr strings.Builder
+	code := Run(t.Context(), []string{"--no-save", "-m", "available", "doctor"}, nil, &out, &stderr)
+	if code != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "model       fixture/available · openai-completions · effort n/a\n") {
+		t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, out.String(), stderr.String())
+	}
+}
+
+func TestDoctorAcceptsSandboxAutoAlias(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	var out, stderr strings.Builder
+	code := Run(t.Context(), []string{"--no-save", "--sandbox", "auto", "doctor"}, nil, &out, &stderr)
+	if code != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "(mode on, network on)\n") {
+		t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, out.String(), stderr.String())
 	}
 }

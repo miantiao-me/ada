@@ -1,0 +1,219 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	ada "github.com/miantiao-me/ada/src"
+	"github.com/miantiao-me/ada/src/wire"
+)
+
+func TestReplHelpStylesAndAlignsCommands(t *testing.T) {
+	help := replHelp([]ada.Command{
+		{Name: "help", Description: "Show commands", Source: "built-in"},
+		{Name: "group", ArgumentHint: "[任务]", Description: "Group notes\nAdditional details", Source: "group.md"},
+	})
+	for _, want := range []string{
+		"\x1b[1mcommands\x1b[0m\n  \x1b[36m/help                       \x1b[0m Show commands\n",
+		"\x1b[1magent commands\x1b[0m\n  \x1b[36m/group [任务]             \x1b[0m Group notes\n",
+		"@path attaches a file",
+		"Ctrl+C cancels a turn · Ctrl+D exits",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("help missing %q\n%s", want, help)
+		}
+	}
+	if !strings.HasSuffix(help, terminalReset) {
+		t.Error("help leaves the terminal's dim style active")
+	}
+}
+
+func TestLineOutputSeparatesTextFromActivity(t *testing.T) {
+	var text, activity strings.Builder
+	c := lineClient{out: &text, activity: &activity}
+	c.emit(ada.Update{Kind: "text", Text: "First"})
+	c.emit(ada.Update{Kind: "notice", Text: "tool activated"})
+	c.emit(ada.Update{Kind: "text", Text: " reply"})
+	c.emit(ada.Update{Kind: "turn_end"})
+	c.endLine()
+	if got := text.String(); got != "First reply\n" {
+		t.Fatalf("text = %q", got)
+	}
+	if got := activity.String(); got != "[tool activated]\n" {
+		t.Fatalf("activity = %q", got)
+	}
+
+	c.tty = true
+	activity.Reset()
+	preview := strings.Repeat("中", 39) + "字a"
+	c.emit(ada.Update{Kind: "tool_call", ToolID: "probe", ToolName: "read", Text: preview})
+	framed := "<untrusted-data source=\"read\">\n \n\u3000file missing\u00a0\n\n</untrusted-data>\n\n[footer]"
+	c.emit(ada.Update{Kind: "tool_result", ToolID: "probe", ToolName: "read", Text: framed, IsError: true})
+	want := "\x1b[36m●\x1b[0m \x1b[1mread\x1b[0m \x1b[2m" + strings.TrimSuffix(preview, "a") + "\x1b[0m\n" +
+		"\x1b[31m  ⎿ \u3000file missing\u00a0\x1b[0m\n"
+	if got := activity.String(); got != want {
+		t.Fatalf("activity = %q, want %q", got, want)
+	}
+}
+
+func TestLineShowsRecoveredSessionModelAcrossCommands(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	t.Setenv("GROK_BASE_URL", "")
+	cwd := t.TempDir()
+	t.Setenv("HOME", cwd)
+	script := filepath.Join(cwd, "model.jsonl")
+	if err := os.WriteFile(script, []byte("{\"text\":\"Ready.\"}\n{\"text\":\"Reviewed.\"}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ADA_MOCK_SCRIPT", script)
+	commands := filepath.Join(cwd, ".ada", "commands")
+	if err := os.MkdirAll(commands, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const pinned = "openai/gpt-6.2-sol"
+	if err := os.WriteFile(filepath.Join(commands, "review.md"), []byte("---\nmodel: "+pinned+"\n---\nReview the fixture.\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ada.LoadConfig(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Model, cfg.Titles = "grok/grok-build", false
+	k, err := ada.Open(cwd, ":memory:", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	session, err := k.NewSession("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cache := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "ada")
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const catalog = `{"grok":{"models":{"grok-4.7":{"name":"Grok 4.7"}}}}`
+	if err := os.WriteFile(filepath.Join(cache, "grok-catalog.json"), []byte(catalog), 0600); err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(cwd, "input")
+	if err := os.WriteFile(input, []byte("Hello.\n/model\n/status\n/review\n/exit\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	in, err := os.Open(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	var reply, activity strings.Builder
+	if code := lineLoop(t.Context(), k, session.ID, true, in, &reply, &activity); code != 0 || reply.String() != "Ready.\nReviewed.\n" {
+		t.Fatalf("exit %d, reply %q, activity %q", code, reply.String(), activity.String())
+	}
+	if model := k.LastModel(session.ID); model != pinned {
+		t.Errorf("stored model = %q, want command model %q", model, pinned)
+	}
+	if count := strings.Count(activity.String(), "grok/grok-4.7 · 1 step"); count != 2 {
+		t.Errorf("found %d summaries for the recovered session model, want 2\n%s", count, activity.String())
+	}
+	for _, want := range []string{"grok/grok-4.7 · openai-responses", "model     grok/grok-4.7 ·"} {
+		if !strings.Contains(activity.String(), want) {
+			t.Errorf("line output is missing %q\n%s", want, activity.String())
+		}
+	}
+}
+
+func TestTerminalLineReplyKeepsStylesAcrossChunks(t *testing.T) {
+	const text = "Warm \x1b[38;5;202mcolor\x1b[0m.\x1b[2K Done."
+	want := terminalReset + "Warm \x1b[38;5;202mcolor\x1b[0m. Done." + terminalReset + "\n"
+	for i := range len(text) + 1 {
+		var out strings.Builder
+		c := lineClient{tty: true, out: &out}
+		c.emit(ada.Update{Kind: "text", Text: text[:i]})
+		c.emit(ada.Update{Kind: "text", Text: text[i:]})
+		c.emit(ada.Update{Kind: "turn_end"})
+		c.endLine()
+		if got := out.String(); got != want {
+			t.Fatalf("reply split at byte %d = %q, want %q", i, got, want)
+		}
+	}
+}
+
+func TestTerminalLineReplyEndsAtTheLastVisibleLine(t *testing.T) {
+	for _, fences := range []string{"```go", "```\n```\n"} {
+		var out strings.Builder
+		c := lineClient{tty: true, out: &out}
+		c.emit(ada.Update{Kind: "text", Text: "Finished.\n" + fences})
+		c.emit(ada.Update{Kind: "turn_end"})
+		c.endLine()
+		if got := strings.Count(out.String(), "\n"); got != 1 {
+			t.Errorf("reply ending in %q has %d newlines, want 1", fences, got)
+		}
+	}
+}
+
+func TestProviderSelectionChecksMacStoredKeyByName(t *testing.T) {
+	root := t.TempDir()
+	keys := filepath.Join(root, "keys.json")
+	t.Setenv("ADA_KEYCHAIN_FILE", filepath.Join(root, "other-keys.json"))
+	if err := os.WriteFile(keys, []byte(`{"fixture":"stored-fixture"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ada.LoadConfigWithEnvironment(root, []string{
+		"ADA_KEYCHAIN_FILE=" + keys,
+		"XDG_CACHE_HOME=" + root,
+		"XDG_CONFIG_HOME=" + root,
+		"XDG_DATA_HOME=" + root,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Providers = map[string]ada.Provider{"fixture": {
+		Name: "Fixture", BaseURL: "https://example.test/v1", APIKey: wire.Object{"env": "FIXTURE_REQUIRED_KEY"},
+	}}
+	p, message := providerSelection(cfg, "fixture ignored")
+	want := "Fixture: your config reads the key from $FIXTURE_REQUIRED_KEY; set it and restart ada"
+	if runtime.GOOS == "darwin" {
+		want = "Fixture is connected via stored key"
+	}
+	if p.Connected != (runtime.GOOS == "darwin") || message != want {
+		t.Fatalf("provider selection: connected=%t, message=%q, want %q", p.Connected, message, want)
+	}
+}
+
+func TestLogoutRemovesSavedItemsWithEmptyOrNonStringValues(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "keys.json")
+	t.Setenv("ADA_KEYCHAIN_FILE", file)
+	if err := os.WriteFile(file, []byte(`{"anthropic":"","google":null,"openai":"fixture-key"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{"anthropic", "google"} {
+		var out strings.Builder
+		if err := replSubscription(t.Context(), ada.Config{}, "logout", provider, &out); err != nil {
+			t.Fatal(err)
+		}
+		if want := "removed the " + provider + " key from " + file + "\n"; out.String() != want {
+			t.Fatalf("logout output = %q, want %q", out.String(), want)
+		}
+		out.Reset()
+		if err := replSubscription(t.Context(), ada.Config{}, "logout", provider, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(out.String(), "no stored "+provider+" key") {
+			t.Fatalf("second logout output = %q", out.String())
+		}
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]string
+	if err := json.Unmarshal(data, &saved); err != nil || len(saved) != 1 || saved["openai"] != "fixture-key" {
+		t.Fatalf("logout should leave the OpenAI entry intact, parse error: %v", err)
+	}
+}

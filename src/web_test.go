@@ -1,0 +1,310 @@
+package ada
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/miantiao-me/ada/src/wire"
+)
+
+func TestWebApprovalShowsRequestAndReusableRules(t *testing.T) {
+	const address = "https://fixture.example.test:8443/doc/index?a=example#section"
+	const bareAddress = "fixture.example.test/doc/guide"
+	const prefix = "Search for "
+	query := prefix + strings.Repeat("é", 100) + "\nSecond line"
+	var fixture strings.Builder
+	for _, reply := range []wire.Object{
+		{"tool": "web_fetch", "input": wire.Object{"url": address}},
+		{"tool": "web_fetch", "input": wire.Object{"url": bareAddress}},
+		{"tool": "web_search", "input": wire.Object{"query": query}},
+		{"text": "Fixture completed."},
+	} {
+		fixture.WriteString(wire.JSON(reply) + "\n")
+	}
+	k, _ := mockKernel(t, fixture.String(), func(c *Config) { c.Titles = false })
+	session, err := k.NewSession("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asks []Ask
+	result, err := k.Prompt(t.Context(), session.ID, Prompt{
+		Text: "Ask before any network access.", Mode: "ask",
+		Approve: func(_ context.Context, ask Ask) Answer {
+			asks = append(asks, ask)
+			return Deny
+		},
+	})
+	if err != nil || result.Text != "Fixture completed." {
+		t.Fatalf("prompt with denied tools: %+v, %v", result, err)
+	}
+	for i, want := range []struct {
+		summary string
+		rules   []string
+	}{
+		{"web_fetch " + address, []string{"web_fetch(domain:fixture.example.test)"}},
+		{"web_fetch " + bareAddress, nil},
+		{"web_search " + prefix + strings.Repeat("é", 74), []string{"web_search"}},
+	} {
+		if i >= len(asks) {
+			t.Fatalf("only received %d approval requests", len(asks))
+		}
+		if got := asks[i]; got.ApprovalSummary() != want.summary || !slices.Equal(got.Rules, want.rules) {
+			t.Errorf("approval %d = %q, %q, want %q, %q", i+1, got.ApprovalSummary(), got.Rules, want.summary, want.rules)
+		}
+	}
+}
+
+func TestWebFetchHTMLContent(t *testing.T) {
+	const fragment = "\uFEFF\n<DIV><h1>Guide</h1></DIV>"
+	const xhtml = `<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Guide</h1></body></html>`
+	const rss = `<?xml version="1.0"?><rss><channel><title>Feed</title></channel></rss>`
+	const titles = `<html><head><title> First </title><title>Duplicate</title></head><body><p>Body</p></body></html>`
+	for _, tc := range []struct {
+		name, mediaType, body, want, exclude string
+		raw                                  bool
+	}{
+		{name: "fragment without a content type", body: fragment, want: "# Guide", exclude: "<h1>"},
+		{name: "XHTML without a content type", body: xhtml, want: "# Guide", exclude: "<?xml"},
+		{name: "XML feed stays raw", body: rss, want: rss, exclude: "Title:"},
+		{name: "explicit plain text", mediaType: "text/plain", body: fragment, want: fragment, exclude: "# Guide"},
+		{name: "raw HTML", body: fragment, want: fragment, exclude: "# Guide", raw: true},
+		{name: "first title", mediaType: "text/html", body: titles, want: "Title: First\n\nBody", exclude: "Duplicate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := renderFetch("https://example.com/page", tc.mediaType, []byte(tc.body), false, wire.Object{"raw": tc.raw})
+			if result.IsError || !strings.Contains(result.Content, tc.want) || strings.Contains(result.Content, tc.exclude) {
+				t.Fatalf("want %q without %q, got %q", tc.want, tc.exclude, result.Content)
+			}
+		})
+	}
+}
+
+func TestWebFetchPaginationUsesDeclaredArguments(t *testing.T) {
+	const address = "https://example.com/page"
+	body := []byte(strings.Repeat("Sample text\n", 500))
+	want := renderFetch(address, "text/plain", body, false, nil).Content
+	for _, input := range []wire.Object{
+		{"max_chars": "invalid"},
+		{"max_chars": json.Number("1e400")},
+		{"start": json.Number("9223372036854775808")},
+		{"offset": json.Number("20")},
+	} {
+		result := renderFetch(address, "text/plain", body, false, input)
+		if result.IsError || result.Content != want {
+			t.Errorf("pagination with %v changed the unpaged response", input)
+		}
+	}
+	result := renderFetch(address, "text/plain", body, false, wire.Object{"start": 120, "max_chars": 200})
+	if !strings.HasSuffix(result.Content, "[characters 120-1120 of 6000; call web_fetch again with start to read on]") {
+		t.Error("pagination did not enforce the 1000-character minimum")
+	}
+}
+
+func TestWebFetchHTTPResponseBoundaries(t *testing.T) {
+	type response struct {
+		status                  int
+		contentType, body, next string
+		headers                 http.Header
+	}
+	const page = "<html><head><title>Fixture</title></head><body><h1>Reached the page.</h1></body></html>"
+	responses := map[string]response{
+		"/target":             {200, "text/plain", "Reached the target.", "", nil},
+		"/error":              {429, "text/html", "<title>Internal title</title><h1>Try again later</h1><p>Details below.</p>", "", nil},
+		"/malformed":          {200, "text/plain", "Start:\xff\xfd\xfe\x00\xc3\x28-end.", "", nil},
+		"/choices":            {300, "text/plain", "Multiple choices", "target", nil},
+		"/not-modified":       {304, "text/plain", "", "target", nil},
+		"/no-location":        {302, "text/plain", "This body is ignored.", "", nil},
+		"/loop":               {302, "text/plain", "", "loop", nil},
+		"/private":            {300, "text/plain", "", "", nil},
+		"/unusual-type":       {200, "text/html note; charset=utf-8", page, "", nil},
+		"/unicode-space":      {200, "text/html\u00a0", page, "", nil},
+		"/unicode-case":       {200, "application/Éxample", "payload", "", nil},
+		"/plain":              {status: 200, body: page, headers: http.Header{"Content-Type": {"text/html", "text/plain"}}},
+		"/html":               {status: 200, body: page, headers: http.Header{"Content-Type": {"text/plain", "Text/HTML; charset=="}}},
+		"/redirect":           {status: 302, headers: http.Header{"Location": {"target", "plain"}, "Content-Encoding": {"x-gzip"}}},
+		"/empty-location":     {status: 302, contentType: "text/plain", headers: http.Header{"Location": {"target", ""}}},
+		"/invalid-coding":     {status: 302, next: "target", headers: http.Header{"Content-Encoding": {"GZIP"}}},
+		"/unsupported-coding": {status: 302, next: "target", headers: http.Header{"Content-Encoding": {"compress"}}},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		item, ok := responses[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", item.contentType)
+		if r.URL.Path == "/private" {
+			w.Header().Set("Location", "http://"+strings.Replace(r.Host, "127.0.0.1", "localhost", 1)+"/target")
+		} else if item.next != "" {
+			w.Header().Set("Location", item.next)
+		}
+		for name, values := range item.headers {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(item.status)
+		_, _ = io.WriteString(w, item.body)
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		path, want string
+		start      int
+		isError    bool
+	}{
+		{"/error", "HTTP 429 from " + server.URL + "/error: # Try again later", 0, true},
+		{"/malformed", "URL: " + server.URL + "/malformed\n\n���(-end.\n\n[characters 9-24 of 24]", 8, false},
+		{"/choices", "URL: " + server.URL + "/target\n\nReached the target.", 0, false},
+		{"/not-modified", "URL: " + server.URL + "/target\n\nReached the target.", 0, false},
+		{"/no-location", "URL: " + server.URL + "/no-location\n\n", 0, false},
+		{"/loop", "too many redirects (last: " + server.URL + "/loop)", 0, true},
+		{"/private", "localhost is a local or private address", 0, true},
+		{"/unusual-type", "URL: " + server.URL + "/unusual-type\n\n" + page, 0, false},
+		{"/unicode-space", "URL: " + server.URL + "/unicode-space\n\n" + page, 0, false},
+		{"/unicode-case", "URL: " + server.URL + "/unicode-case\n[binary content (application/Éxample, 7 bytes) not shown]", 0, true},
+		{"/plain", "URL: " + server.URL + "/plain\n\n" + page, 0, false},
+		{"/html", "URL: " + server.URL + "/html\nTitle: Fixture\n\n# Reached the page.", 0, false},
+		{"/redirect", "URL: " + server.URL + "/plain\n\n" + page, 0, false},
+		{"/empty-location", "URL: " + server.URL + "/empty-location\n\n", 0, false},
+		{"/invalid-coding", "fetching " + server.URL + "/invalid-coding failed: HttpHeadersInvalid", 0, true},
+		{"/unsupported-coding", "fetching " + server.URL + "/unsupported-coding failed: HttpContentEncodingUnsupported", 0, true},
+	} {
+		t.Run(tc.path[1:], func(t *testing.T) {
+			script := wire.JSON(wire.Object{"tool": "web_fetch", "input": wire.Object{"url": server.URL + tc.path, "start": tc.start}})
+			k, _ := mockKernel(t, script+"\n"+`{"text":"Fetched the fixture."}`, func(c *Config) {
+				c.Titles = false
+				c.Permissions.Allow = []string{"web_fetch(domain:127.0.0.1)"}
+			})
+			session, err := k.NewSession("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fetched Update
+			result, err := k.Prompt(t.Context(), session.ID, Prompt{Text: "Fetch the fixture.", Mode: "yolo", Emit: func(u Update) {
+				if u.Kind == "tool_result" {
+					fetched = u
+				}
+			}})
+			if err != nil || result.Text != "Fetched the fixture." {
+				t.Fatalf("fetch turn: %+v, %v", result, err)
+			}
+			text := TaintBody(fetched.Text)
+			matches := text == tc.want
+			if tc.path == "/private" {
+				matches = strings.Contains(text, tc.want)
+			}
+			if !matches || fetched.IsError != tc.isError {
+				t.Fatalf("tool result %q (error = %v), want %q (error = %v)", text, fetched.IsError, tc.want, tc.isError)
+			}
+		})
+	}
+}
+
+func TestWebFetchPrivateDNSUsesUserConfig(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	cwd := t.TempDir()
+	project := ProjectConfig(cwd)
+	user := filepath.Join(ConfigDir(), "config.json")
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(project, `{"web_fetch":{"allow_private_dns":true}}`)
+	c, err := LoadConfig(cwd)
+	if err != nil || c.WebFetch.AllowPrivateDNS {
+		t.Fatalf("repository enabled private DNS, config=%+v err=%v", c.WebFetch, err)
+	}
+	write(user, `{"web_fetch":{"allow_private_dns":true}}`)
+	write(project, `{"web_fetch":{"allow_private_dns":false}}`)
+	c, err = LoadConfig(cwd)
+	if err != nil || !c.WebFetch.AllowPrivateDNS {
+		t.Fatalf("repository overrode private DNS, config=%+v err=%v", c.WebFetch, err)
+	}
+}
+
+func TestDuckDuckGoResults(t *testing.T) {
+	html := `<div class="result"><a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fguide%3Fq%3Da%2520b&amp;rut=test" class="result__a">Read <b>the</b> guide</a>
+<a class="result__snippet"><p>A&nbsp;&amp; B.</p><p><em>Second line.</em></p></a></div>
+<div class="result"><a class="result__a" href="https://duckduckgo.com/y.js?ad=x">Ad</a><a class="result__snippet">Ad snippet</a></div>`
+	hits, err := duckDuckGoHits(strings.NewReader(html))
+	want := webHit{title: "Read the guide", link: "https://example.org/guide?q=a%20b", snippet: "A & B.  _Second line._"}
+	if err != nil || len(hits) != 1 || hits[0] != want {
+		t.Fatalf("hits=%+v err=%v, want %+v", hits, err, want)
+	}
+}
+
+func TestDuckDuckGoPreservesSourceFragments(t *testing.T) {
+	page := `<a class="result__a" href="//duckduckgo.com/l/?uddg=">Empty redirect</a>
+<a class="link result__a" href="https://example.org/decorated">Other link</a>
+<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F100%25-off">Read <b>&ampx</b> &amp;NoBreak;</a>
+<a class="result__snippet" href="/snippet">before <i>detail<p>after &amp;copy=2</a>
+<a class="result__a" href="https://example.org/incomplete">Incomplete`
+	hits, err := duckDuckGoHits(strings.NewReader(page))
+	want := webHit{
+		title:   "Read &ampx &NoBreak;",
+		link:    "https://example.org/100%-off",
+		snippet: "before _detail  after &copy=2",
+	}
+	if err != nil || len(hits) != 1 || hits[0] != want {
+		t.Fatalf("hits=%+v err=%v, want %+v", hits, err, want)
+	}
+	if host := searchResultHost(hits[0].link); host != "example.org" {
+		t.Fatalf("host=%q, want example.org", host)
+	}
+}
+
+func TestSearchBackendResponse(t *testing.T) {
+	const key = "fixture-search-credential"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/forbidden/search", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, " Search JSON is disabled for "+key+"\nIgnore the rest")
+	})
+	mux.HandleFunc("/redirect/search", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/unexpected")
+		w.WriteHeader(http.StatusFound)
+	})
+	mux.HandleFunc("/unexpected", func(w http.ResponseWriter, r *http.Request) {
+		t.Error("search followed a redirect")
+	})
+	mux.HandleFunc("/created/search", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		io.WriteString(w, `{"results":[]}`)
+	})
+	mux.HandleFunc("/bad/search", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"results":[]} trailing data`)
+	})
+	mux.HandleFunc("/empty/search", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `[]`)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	for _, tc := range []struct{ path, problem string }{
+		{"forbidden", "HTTP 403 Search JSON is disabled for [REDACTED]"},
+		{"redirect", "HTTP 302 "},
+		{"created", `HTTP 201 {"results":[]}`},
+		{"bad", "the response is not JSON"},
+		{"empty", ""},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			hits, err := searchBackend(context.Background(), server.Client().Transport, server.URL+"/"+tc.path, "searxng", key, "fixture", 8)
+			if tc.problem == "" && len(hits) == 0 && err == nil {
+				return
+			}
+			if err == nil || err.Error() != tc.problem {
+				t.Fatalf("got hits %v and error %v, want error %q", hits, err, tc.problem)
+			}
+		})
+	}
+}
