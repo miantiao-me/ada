@@ -44,6 +44,7 @@ usage:
   ada usage [codex] [--json]       a subscription's usage limits
   ada models [query] [--refresh]   list models (built-in + ada's catalog); --refresh re-downloads
   ada doctor                       report sandbox, runtime and config status
+  ada update [--check]             install the latest release (also automatic, daily)
 
 flags:
   -s, --session <id>   resume a session          -c, --continue   resume the latest session
@@ -189,7 +190,7 @@ func parse(args []string, c *ada.Config) (options, error) {
 		o.command = "acp"
 	case "serve":
 		return o, errors.New("use ada acp for editor integration or ada -p for a single prompt")
-	case "", "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "acp", "replay", "models", "mcp", "login", "logout", "usage":
+	case "", "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "acp", "replay", "models", "update", "mcp", "login", "logout", "usage":
 	default:
 		o.prompt = strings.Join(append([]string{o.command}, o.args...), " ")
 		o.command = ""
@@ -214,6 +215,17 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	}
 	if len(args) > 0 && args[0] == "__sandbox" {
 		return finish(ada.RunSandbox(args[1:]))
+	}
+	if len(args) > 0 && args[0] == "__update" {
+		if len(args) != 2 {
+			return 2
+		}
+		ctx, stopInterrupt := signal.NotifyContext(parent, os.Interrupt)
+		defer stopInterrupt()
+		if err := runBackgroundUpdate(ctx, args[1]); err != nil {
+			return 1
+		}
+		return 0
 	}
 	if len(args) == 1 && (args[0] == "-v" || args[0] == "--version") {
 		return printCommandOutput(out, stderr, "ada "+ada.Version+"\n")
@@ -285,10 +297,22 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			return usageError(err)
 		}
 	}
+	cleanupUpdateBinary()
 
 	// Keep the default SIGINT action while reading stdin since canceling a context cannot unblock that read.
 	ctx, stopInterrupt := signal.NotifyContext(parent, os.Interrupt)
 	defer stopInterrupt()
+	if opt.command == "update" {
+		check := len(opt.args) > 0 && opt.args[0] == "--check"
+		if err := Update(ctx, out, stderr, check); err != nil {
+			if ctx.Err() == context.Canceled {
+				return 130
+			}
+			fmt.Fprintln(stderr, "ada update:", ada.Redact(err.Error()))
+			return 1
+		}
+		return 0
+	}
 	kernelOptions := ada.OpenOptions{ValidateProviders: true, SkipMCPConfig: true}
 	switch opt.command {
 	case "":
@@ -524,6 +548,8 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}
 		return usageError(fmt.Errorf("%s needs a prompt (-p or --prompt-file)", flag))
 	}
+	backgroundUpdate(cfg.AutoUpdate)
+	defer reportUpdate(stderr)
 	stopInterrupt()
 	k.RefreshCatalogInBackground(nil)
 	return lineLoop(parent, k, id, opt.noSave, in, out, stderr)
