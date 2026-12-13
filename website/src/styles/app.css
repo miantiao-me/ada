@@ -1,0 +1,185 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/preflight.css" layer(base);
+
+@font-face {
+  font-family: "Archivo Variable";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-display: swap;
+  src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2");
+}
+
+:root {
+  --paper: #f8f8f5;
+  --ink: #191a17;
+  --muted: #54564f;
+  --line: #d6d7d0;
+  --accent: #7842c5;
+  --mono: "IBM Plex Mono", ui-monospace, monospace;
+  --gutter: clamp(1.25rem, 6vw, 6rem);
+  --bar: 4.75rem;
+  color: var(--ink);
+  background: var(--paper);
+  font: 100%/1.5 "Archivo Variable", sans-serif;
+  scroll-padding-top: calc(var(--bar) + 1.5rem);
+  -webkit-font-smoothing: antialiased;
+}
+
+button { cursor: pointer }
+code, pre { font-family: var(--mono) }
+::selection { background: #e1d2fa; color: #151613 }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px }
+.wrap { box-sizing: content-box; max-inline-size: 77rem; margin-inline: auto; padding-inline: var(--gutter) }
+
+.bar {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 30;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+.bar .wrap, .bar nav, .section-head, footer.wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.bar .wrap { min-block-size: var(--bar) }
+.brand { inline-size: 4.8rem }
+.bar nav { gap: clamp(1.25rem, 3vw, 2.5rem); font-size: .9375rem; font-weight: 550 }
+.bar nav a { padding-block: .65rem }
+.bar nav a[aria-current], .wrap a:hover { text-decoration: underline; text-underline-offset: .25em; text-decoration-color: var(--accent) }
+
+/* Home */
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 4%;
+  padding-block: clamp(4rem, 8vw, 7.5rem);
+}
+.hero h1, .lost h1 {
+  font-size: clamp(3rem, .75rem + 5.7vw, 6rem);
+  line-height: .96;
+  letter-spacing: -.042em;
+  font-weight: 650;
+}
+.wrap h1 span, .start span, .section-head span { color: var(--accent) }
+.intro p {
+  max-inline-size: 42ch;
+  margin-block: 1.6rem 2rem;
+  font-size: clamp(1.0625rem, .875rem + .4vw, 1.25rem);
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.machine { inline-size: 100% }
+.install {
+  min-inline-size: 0;
+  max-inline-size: 31rem;
+  padding: 0;
+  border: 0;
+  font-size: .875rem;
+}
+.install legend {
+  float: left;
+  padding: .65rem 0;
+  margin-inline-end: 1.5rem;
+  font-weight: 650;
+}
+.install label {
+  display: inline-flex;
+  align-items: center;
+  padding-block: .65rem;
+  cursor: pointer;
+  color: var(--muted);
+  position: relative;
+}
+.install label + label { margin-inline-start: 1rem }
+.install input { position: absolute; opacity: 0 }
+.install label:has(:checked) {
+  color: var(--ink);
+  text-decoration: underline 2px var(--accent);
+  text-underline-offset: .4em;
+}
+.install label:has(:focus-visible) { outline: 2px solid currentColor }
+.install:has([value="windows"]:checked) .snippet:first-of-type,
+.install:has([value="unix"]:checked) .snippet:last-of-type { display: none }
+.snippet {
+  display: flex;
+  align-items: center;
+  position: relative;
+  gap: .5rem;
+  padding: .6rem .625rem .6rem 1.125rem;
+  background: #edeee9;
+  border-radius: .5rem;
+  font-size: .875rem;
+  line-height: 1.65;
+}
+.snippet code { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; user-select: all }
+.snippet code span { white-space: nowrap }
+.install .snippet {
+  clear: both;
+  background: var(--ink);
+  color: white;
+  min-block-size: 2.75rem;
+}
+.copy:not([hidden]) {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  border-radius: .25rem;
+}
+.copy svg { inline-size: 1.2rem }
+.copy:hover { background: #8883 }
+.copy:focus-visible { outline-color: currentColor; outline-offset: -2px }
+.snippet [role="status"]:not(:empty) {
+  position: absolute;
+  inset: auto 0 calc(100% + .25rem) auto;
+  font-size: .8rem;
+  background: var(--ink);
+  color: white;
+  padding: .25rem .6rem;
+  border-radius: .25rem;
+}
+.start, .section-head a { font-size: .9375rem; font-weight: 550 }
+.start { display: inline-block; margin-top: 1.25rem }
+.start span, .section-head span { margin-left: .25rem }
+.section-head { border-bottom: 1.5px solid var(--ink); padding-bottom: 1.25rem; flex-wrap: wrap }
+.section-head h2 { font-size: clamp(1.75rem, 1.25rem + 1.4vw, 2.5rem); font-weight: 600; letter-spacing: -.045em }
+.example {
+  display: grid;
+  grid-template-columns: 12% minmax(0, .72fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 4%;
+  padding-block: 1.875rem;
+  border-bottom: 1px solid var(--line);
+}
+.example h3 a { display: inline-flex; align-items: center; gap: .7rem; font-size: 1.25rem; font-weight: 600 }
+.example h3 svg { inline-size: 1.4rem }
+.example p, footer.wrap { color: var(--muted) }
+footer.wrap { flex-wrap: wrap; padding-block: 3rem; font-size: .875rem }
+footer.wrap a:last-child { margin-inline-start: auto }
+.lost { padding-block: 12dvh }
+.lost p { margin-block: 1.5rem }
+
+@media (width < 56rem) {
+  :root { --bar: 4rem }
+  .hero { grid-template-columns: minmax(0, 1fr); gap: 3rem; padding-block: 3rem }
+  .intro, .illustration { inline-size: 100%; max-inline-size: 32rem; justify-self: center }
+  .hero h1 { font-size: clamp(2.65rem, .625rem + 10.5vw, 5rem) }
+  .example { grid-template-columns: minmax(0, 1fr); gap: .875rem; padding-block: 1.5rem }
+  .snippet { font-size: .8125rem }
+}
+@media (width < 26rem) {
+  .bar nav { gap: 1rem }
+  .install legend { margin-inline-end: 1rem }
+  .install label + label { margin-inline-start: .625rem }
+  .section-head { gap: .5rem }
+  .section-head a { font-size: .8125rem }
+}

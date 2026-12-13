@@ -1,0 +1,30 @@
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "fumadocs-ui/css/neutral.css";
+@import "fumadocs-ui/css/preset.css";
+
+:root {
+  --color-fd-background: var(--paper);
+  --color-fd-foreground: var(--ink);
+  --color-fd-muted-foreground: var(--muted);
+  --color-fd-border: var(--line);
+  --color-fd-primary: var(--accent);
+  --color-fd-card: #efefeb;
+  --fd-layout-width: 80rem;
+  --font-mono: var(--mono);
+}
+
+#nd-notebook-layout { --fd-header-height: var(--bar) }
+#nd-notebook-layout .bar { grid-area: header; grid-column: 1 / -1; contain: inline-size }
+:is(#nd-sidebar, #nd-sidebar-mobile) [aria-current="page"] { font-weight: 650 }
+#nd-page h1 { font-size: clamp(2.25rem, 1.5rem + 2.7vw, 4rem); letter-spacing: -.042em; line-height: 1.04; font-weight: 620 }
+#nd-page { overflow-wrap: anywhere }
+#nd-page pre { inline-size: 100%; white-space: pre-wrap }
+#nd-page pre .line { padding-inline-end: 2.75rem }
+#nd-page :not(pre) > code { display: inline-block; max-inline-size: 100%; line-height: 1.35 }
+.contents-toggle, .fallback-nav { display: none }
+
+@media (width < 48rem) {
+  .contents-toggle:not([hidden]) { display: grid; place-items: center; width: 2.5rem; height: 2.5rem }
+  .fallback-nav, .fallback-nav a { display: block; padding-block: .5rem }
+}

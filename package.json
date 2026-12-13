@@ -1,0 +1,16 @@
+{
+  "name": "ada-workspace",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "website"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w website",
+    "build": "npm run build -w website",
+    "deploy": "npm run deploy -w website"
+  }
+}
