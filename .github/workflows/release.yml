@@ -1,0 +1,144 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Version
+        id: version
+        run: |
+          version=dev
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install -y sqlite3
+      - run: make prepare && go test -modfile=build/ada.mod -race ./...
+      - name: End-to-end tests
+        env:
+          TERM: xterm-256color
+        run: make e2e
+      - run: tests/smoke.sh ./build/ada dev
+      - name: Build release artifacts
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          mkdir -p dist
+          ldflags="-s -w -X github.com/miantiao-me/ada/src.Version=$VERSION"
+          if [[ "$VERSION" != dev ]]; then
+            release_path="latest/download"
+            if [[ "$VERSION" == *-* ]]; then release_path="download/v$VERSION"; fi
+            catalog_url="https://github.com/$GITHUB_REPOSITORY/releases/$release_path/models.json"
+            ldflags="$ldflags -X github.com/miantiao-me/ada/src.defaultCatalogURL=$catalog_url"
+          fi
+          build() {
+            GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build -modfile=build/ada.mod -trimpath \
+              -ldflags "$ldflags" \
+              -o "dist/$3" ./cmd/ada
+          }
+          build linux amd64 ada-linux-x64
+          build linux arm64 ada-linux-arm64
+          build darwin arm64 ada-darwin-arm64
+          build windows amd64 ada-windows-x64.exe
+          build windows arm64 ada-windows-arm64.exe
+          cp LICENSE dist/LICENSE
+          cp third_party/UPSTREAM_LICENSE dist/upstream-LICENSE
+          cp third_party/esbuild/LICENSE dist/esbuild-LICENSE
+          cp third_party/moejs/LICENSE dist/moejs-LICENSE
+          cp third_party/moejs/THIRD_PARTY_NOTICES dist/moejs-THIRD_PARTY_NOTICES
+      - name: Build release model catalog
+        run: node website/scripts/models.ts dist/models.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: dist/*
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {asset: ada-linux-x64, os: ubuntu-latest}
+          - {asset: ada-linux-arm64, os: ubuntu-24.04-arm}
+          - {asset: ada-darwin-arm64, os: macos-latest}
+          - {asset: ada-windows-x64.exe, os: windows-latest}
+          - {asset: ada-windows-arm64.exe, os: windows-11-arm}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist/
+      - name: Smoke test
+        shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          chmod +x "dist/$ASSET"
+          tests/smoke.sh "dist/$ASSET" "$VERSION"
+      - name: Windows installer smoke test
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: ./tests/install.ps1 -AssetPath "dist/$env:ASSET"
+      - uses: actions/setup-go@v5
+        if: runner.os == 'Windows'
+        with:
+          go-version-file: go.mod
+      - name: Windows runtime tests
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          go run ./third_party/moejs
+          go test -modfile=build/ada.mod ./src/cli -run '^TestWindowsUpdate'
+          go test -modfile=build/ada.mod ./src -run '^Test(EmbeddedConfigUsesWindowsUserProfile|WindowsOptionalSandboxPreservesShellExitCode|WindowsShellSelection|WindowsEmbeddedProcessUsesSnapshotSearchPath|ShellCancellationStopsDescendants)$'
+          go test -modfile=build/ada.mod ./src -run '^Test(WindowsVolumeRelative(Paths|FileLookup)|WindowsEmbeddedWorkspaceFollowsHostDirectory|WindowsStoreReopensVolumeRelativePaths)$'
+          go test -modfile=build/ada.mod ./src -run '^Test(Checkpoint|Rewind|HardLink|WindowsExistingPath|GlobLiteralSymlinkPrefixHonorsPermissions|SearchCountsOnlyExcludedFileCandidates)'
+
+  release:
+    needs: [build, smoke]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist/
+      - name: Publish binaries and checksums
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum ada-* > checksums.txt
+          printf '{"version":"%s"}\n' "${TAG#v}" > latest.json
+          args=()
+          if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
+          gh release create "$TAG" --repo "$REPO" --title "$TAG" --verify-tag --generate-notes "${args[@]}" ./*
