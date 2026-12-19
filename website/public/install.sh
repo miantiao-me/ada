@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs ada from GitHub Releases on Linux and macOS.
 #
-#   curl -fsSL https://raw.githubusercontent.com/miantiao-me/ada/main/website/public/install.sh | sh
+#   curl -fsSL https://ada.agi.li/install.sh | sh
 #
 # Environment:
 #   ADA_VERSION      version to install, e.g. 0.2.0 (default: the latest release)
@@ -21,7 +21,7 @@ err() { printf 'ada install: %s\n' "$*" >&2; exit 1; }
 case "$(uname -s)" in
   Linux) os=linux ;;
   Darwin) os=darwin ;;
-  MINGW* | MSYS* | CYGWIN*) err "on Windows, run in PowerShell: irm https://raw.githubusercontent.com/miantiao-me/ada/main/website/public/install.ps1 | iex" ;;
+  MINGW* | MSYS* | CYGWIN*) err "on Windows, run in PowerShell: irm https://ada.agi.li/install.ps1 | iex" ;;
   *) err "unsupported OS: $(uname -s)" ;;
 esac
 case "$(uname -m)" in

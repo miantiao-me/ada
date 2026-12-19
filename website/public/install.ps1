@@ -1,6 +1,6 @@
 # Installs ada from GitHub Releases on Windows.
 #
-#   irm https://raw.githubusercontent.com/miantiao-me/ada/main/website/public/install.ps1 | iex
+#   irm https://ada.agi.li/install.ps1 | iex
 #
 # Environment:
 #   ADA_VERSION      version to install, e.g. 0.2.0 (default: the latest release)

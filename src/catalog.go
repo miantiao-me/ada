@@ -56,10 +56,8 @@ const (
 	catalogDownloadMax = 64 << 20
 )
 
+const defaultCatalogURL = "https://ada.agi.li/v1/models.json"
 const upstreamCatalogURL = "https://oi.egoist.dev/v1/models.json"
-
-// Release builds point to the Ada catalog shipped with the release assets.
-var defaultCatalogURL = upstreamCatalogURL
 
 type catalogMeta struct {
 	Source  string `json:"source"`
@@ -118,10 +116,7 @@ func (env environment) refreshCatalog(ctx context.Context, revalidate bool) (cat
 	if override := env.get("ADA_MODELS_URL"); override != "" {
 		return env.refreshCatalogFrom(ctx, revalidate, override)
 	}
-	if defaultCatalogURL != upstreamCatalogURL {
-		return env.refreshCatalogFrom(ctx, revalidate, defaultCatalogURL, upstreamCatalogURL)
-	}
-	return env.refreshCatalogFrom(ctx, revalidate, defaultCatalogURL)
+	return env.refreshCatalogFrom(ctx, revalidate, defaultCatalogURL, upstreamCatalogURL)
 }
 
 func (env environment) refreshCatalogFrom(ctx context.Context, revalidate bool, target string, fallbacks ...string) (catalogRefresh, error) {

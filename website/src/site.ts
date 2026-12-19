@@ -1,4 +1,5 @@
-const configuredURL = process.env.ADA_SITE_URL?.trim()
+export const sourceInstallBase = "https://ada.agi.li"
+const configuredURL = process.env.ADA_SITE_URL?.trim() ?? sourceInstallBase
 const origin = configuredURL ? new URL(configuredURL) : undefined
 if (origin && origin.protocol !== "https:" && origin.protocol !== "http:") {
   throw new Error("ADA_SITE_URL must be an HTTP or HTTPS origin")
@@ -9,8 +10,6 @@ const binarySize = Number.isSafeInteger(binaryBytes) && binaryBytes > 0
   ? `${(binaryBytes / 1024 ** 2).toFixed(1)} MiB`
   : ""
 const version = process.env.ADA_VERSION?.trim() || "dev"
-
-export const sourceInstallBase = "https://raw.githubusercontent.com/miantiao-me/ada/main/website/public"
 
 export const site = {
   name: "Ada",
