@@ -185,7 +185,27 @@ func latestRelease(ctx context.Context) (string, error) {
 	return "", errors.New("latest.json has no version")
 }
 
+func managedUpdateCommand() string {
+	tag := "latest"
+	if strings.Contains(ada.Version, "-") {
+		tag = "next"
+	}
+	switch os.Getenv("ADA_MANAGED_BY") {
+	case "npm":
+		return "npm install -g ada@" + tag
+	case "pnpm":
+		return "pnpm add -g ada@" + tag
+	case "npx":
+		return "npx ada@" + tag
+	}
+	return ""
+}
+
 func Update(ctx context.Context, out, stderr io.Writer, check bool) error {
+	if command := managedUpdateCommand(); command != "" {
+		fmt.Fprintf(out, "To update ada %s, run %s\n", ada.Version, command)
+		return nil
+	}
 	version, err := latestRelease(ctx)
 	if err != nil {
 		return err
@@ -344,7 +364,7 @@ func backgroundUpdate(enabled bool) {
 }
 
 func runBackgroundUpdate(ctx context.Context, dir string) error {
-	if ada.Version == "dev" || !updateDue(dir) {
+	if managedUpdateCommand() != "" || ada.Version == "dev" || !updateDue(dir) {
 		return nil
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {

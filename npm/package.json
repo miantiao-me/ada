@@ -1,0 +1,18 @@
+{
+  "name": "ada",
+  "private": true,
+  "description": "A headless coding agent for ADEs, shells and CI.",
+  "license": "MIT",
+  "homepage": "https://ada.agi.li",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/miantiao-me/ada.git"
+  },
+  "type": "module",
+  "bin": {
+    "ada": "bin/ada.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -445,6 +445,23 @@ func TestUpdateRejectsUnusableManifestEncoding(t *testing.T) {
 	}
 }
 
+func TestManagedUpdateUsesPackageManager(t *testing.T) {
+	t.Setenv("ADA_RELEASES_URL", "invalid")
+	for _, tc := range []struct{ manager, command string }{
+		{"npm", "npm install -g ada@latest"},
+		{"pnpm", "pnpm add -g ada@latest"},
+		{"npx", "npx ada@latest"},
+	} {
+		t.Setenv("ADA_MANAGED_BY", tc.manager)
+		for _, args := range [][]string{{"update"}, {"update", "--check"}} {
+			var out, stderr bytes.Buffer
+			if code := Run(t.Context(), args, nil, &out, &stderr); code != 0 || !strings.Contains(out.String(), tc.command) || stderr.Len() != 0 {
+				t.Errorf("%s %v: exit=%d, stdout=%q, stderr=%q", tc.manager, args, code, out.String(), stderr.String())
+			}
+		}
+	}
+}
+
 func TestUpdateCheckComparesReleaseNumbers(t *testing.T) {
 	priorVersion := ada.Version
 	ada.Version = "0.1.22"

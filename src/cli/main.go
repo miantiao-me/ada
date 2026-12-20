@@ -44,7 +44,7 @@ usage:
   ada usage [codex] [--json]       a subscription's usage limits
   ada models [query] [--refresh]   list models (built-in + ada's catalog); --refresh re-downloads
   ada doctor                       report sandbox, runtime and config status
-  ada update [--check]             install the latest release (also automatic, daily)
+  ada update [--check]             update Ada or show the package manager command
 
 flags:
   -s, --session <id>   resume a session          -c, --continue   resume the latest session
@@ -297,7 +297,9 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			return usageError(err)
 		}
 	}
-	cleanupUpdateBinary()
+	if managedUpdateCommand() == "" {
+		cleanupUpdateBinary()
+	}
 
 	// Keep the default SIGINT action while reading stdin since canceling a context cannot unblock that read.
 	ctx, stopInterrupt := signal.NotifyContext(parent, os.Interrupt)
@@ -548,8 +550,10 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}
 		return usageError(fmt.Errorf("%s needs a prompt (-p or --prompt-file)", flag))
 	}
-	backgroundUpdate(cfg.AutoUpdate)
-	defer reportUpdate(stderr)
+	if managedUpdateCommand() == "" {
+		backgroundUpdate(cfg.AutoUpdate)
+		defer reportUpdate(stderr)
+	}
 	stopInterrupt()
 	k.RefreshCatalogInBackground(nil)
 	return lineLoop(parent, k, id, opt.noSave, in, out, stderr)
