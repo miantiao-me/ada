@@ -86,28 +86,30 @@ code, pre { font-family: var(--mono) }
 }
 .install legend {
   float: left;
-  padding: .65rem 0;
+  line-height: 3rem;
   margin-inline-end: 1.5rem;
   font-weight: 650;
 }
 .install label {
   display: inline-flex;
   align-items: center;
+  min-block-size: 3rem;
   padding-block: .65rem;
   cursor: pointer;
   color: var(--muted);
   position: relative;
 }
 .install label + label { margin-inline-start: 1rem }
-.install input { position: absolute; opacity: 0 }
+.install input { position: absolute; clip-path: inset(50%); width: 1px; height: 1px }
 .install label:has(:checked) {
   color: var(--ink);
   text-decoration: underline 2px var(--accent);
   text-underline-offset: .4em;
 }
 .install label:has(:focus-visible) { outline: 2px solid currentColor }
-.install:has([value="windows"]:checked) .snippet:first-of-type,
-.install:has([value="unix"]:checked) .snippet:last-of-type { display: none }
+.install:has([value="npm"]:not(:checked)) .snippet:first-of-type,
+.install:has([value="unix"]:not(:checked)) .snippet:nth-of-type(2),
+.install:has([value="windows"]:not(:checked)) .snippet:last-of-type { display: none }
 .snippet {
   display: flex;
   align-items: center;
@@ -178,7 +180,7 @@ footer.wrap a:last-child { margin-inline-start: auto }
 }
 @media (width < 26rem) {
   .bar nav { gap: 1rem }
-  .install legend { margin-inline-end: 1rem }
+  .install legend { position: absolute; clip-path: inset(50%); width: 1px; height: 1px }
   .install label + label { margin-inline-start: .625rem }
   .section-head { gap: .5rem }
   .section-head a { font-size: .8125rem }

@@ -41,8 +41,10 @@ export function Install() {
   const base = useInstallBase()
   return <fieldset className="install">
     <legend>Install Ada</legend>
-    <label><input type="radio" name="platform" value="unix" defaultChecked />macOS / Linux</label>
+    <label><input type="radio" name="platform" value="npm" defaultChecked />npm</label>
+    <label><input type="radio" name="platform" value="unix" />macOS / Linux</label>
     <label><input type="radio" name="platform" value="windows" />Windows</label>
+    <Snippet code={`npm install -g ada${site.version.includes("-") ? "@next" : ""}`} label="npm install command" />
     <Snippet code={`curl -fsSL ${base}/install.sh | sh`} label="install command" />
     <Snippet code={`irm ${base}/install.ps1 | iex`} label="PowerShell install command" />
   </fieldset>

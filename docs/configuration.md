@@ -37,7 +37,7 @@ A Boolean `titles` setting toggles automatic titles and keeps any title model ch
 | `max_steps` | steps per turn | `200` |
 | `compact_threshold` | the most input tokens before the conversation is compacted; a model with a smaller context window compacts earlier (see [Context](tools.md#context)) | `400000` |
 | `bash_timeout_ms` | shell command timeout | `120000` |
-| `auto_update` | install new releases in the background | `true` |
+| `auto_update` | install new releases in the background for standalone binaries | `true` |
 | `titles` | name new sessions with a small model: `true`, `false`, or the `provider/model` to use | `true` |
 | `codemode_mem_mb`, `codemode_timeout_ms` | Codemode memory and time limits | `64`, `60000` |
 | `plugin_mem_mb` | memory cap per plugin | `128` |

@@ -2,19 +2,31 @@
 
 ## Install
 
+With Node.js 22 or later, install Ada globally or use `npx ada` for a single run. The coding agent starts at v2. For prereleases, use `npm install -g ada@next` or `npx ada@next`.
+
 ```sh
-curl -fsSL https://raw.githubusercontent.com/miantiao-me/ada/main/website/public/install.sh | sh
+npm install -g ada
 ```
 
-On Windows:
+Keep optional dependencies enabled so npm can install the native binary for your platform. Update with `npm install -g ada@latest`. To pin a version in CI, use an exact version such as `npx --yes ada@2.0.0 --version`.
+
+### Standalone binary
+
+On macOS or Linux, run
+
+```sh
+curl -fsSL https://ada.agi.li/install.sh | sh
+```
+
+On Windows, use PowerShell.
 
 ```powershell
-irm https://raw.githubusercontent.com/miantiao-me/ada/main/website/public/install.ps1 | iex
+irm https://ada.agi.li/install.ps1 | iex
 ```
 
 This installs a checksum-verified binary to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ada`). Set `ADA_VERSION` to pin a release, `ADA_INSTALL_DIR` to install elsewhere, or `ADA_RELEASES_URL` to use a mirror for installation and updates. Relative install paths are resolved from the directory where you run the installer.
 
-Published releases check for updates in the background once a day. Run `ada update` to update now, or set `"auto_update": false` to turn off automatic updates. You can also [build Ada from a local checkout](development.md#build).
+Standalone releases check for updates in the background once a day. Run `ada update` to update now, or set `"auto_update": false` to turn off automatic updates. You can also [build Ada from a local checkout](development.md#build).
 
 ## First run
 

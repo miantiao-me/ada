@@ -31,6 +31,12 @@ Configure your client to launch this process and keep stdin and stdout open for 
 { "command": "ada", "args": ["acp"] }
 ```
 
+To launch a pinned version without a global installation, use `npx` with Node.js 22 or later. The `--yes` option keeps the install prompt off the protocol stream.
+
+```json
+{ "command": "npx", "args": ["--yes", "ada@2.0.0", "acp"] }
+```
+
 `ada acp` speaks [ACP](https://agentclientprotocol.com) over stdio, for editors and other clients: v2 (schema `v2.0.0-beta.4`) and v1 (schema `v1.22`). `initialize` picks the version the client asks for.
 
 - **Methods:** `initialize`, `session/new`, `session/list`, `session/resume`, `session/close`, `session/prompt`, `session/cancel`, `session/set_config_option` (`model`, `mode`, `effort`, and `fast` on models that have it) and `$/cancel_request`.

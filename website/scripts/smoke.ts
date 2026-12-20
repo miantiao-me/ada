@@ -19,6 +19,17 @@ try {
   await page.setViewport({ width: 390, height: 844 })
   await page.goto(origin)
   await page.waitForSelector(".copy:not([hidden])")
+  const install = () => page.$$eval(".install .snippet", nodes => nodes
+    .filter(node => node.getClientRects().length)
+    .map(node => node.querySelector("code")!.textContent).join("\n"))
+  assert.match(await install(), /^npm install -g ada(@next)?$/)
+  await page.focus('.install input:checked')
+  await page.keyboard.press("ArrowRight")
+  assert.match(await install(), /^curl -fsSL https?:\/\/.+\/install\.sh \| sh$/)
+  await page.keyboard.press("ArrowRight")
+  assert.match(await install(), /^irm https?:\/\/.+\/install\.ps1 \| iex$/)
+  await page.keyboard.press("ArrowRight")
+  assert.match(await install(), /^npm install -g ada(@next)?$/)
   const marks = await page.evaluate(async () => {
     const logo = document.querySelector(".brand svg")!.outerHTML
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')!.href

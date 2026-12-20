@@ -4,19 +4,25 @@ Ada is a headless coding agent. Launch it from an ADE over ACP, run a task from 
 
 ## Install
 
-[Build Ada from a local checkout](docs/development.md#build) with Go on macOS, Linux, or Windows. For a published release, use the installer for your platform.
+Install [Ada](https://ada.agi.li) with Node.js 22 or later, or run it directly with `npx ada`. The coding agent starts at v2. For prereleases, use `npx ada@next`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/miantiao-me/ada/main/website/public/install.sh | sh
+npm install -g ada
 ```
 
-On Windows:
+To install a standalone binary on macOS or Linux, run
+
+```sh
+curl -fsSL https://ada.agi.li/install.sh | sh
+```
+
+On Windows, use PowerShell.
 
 ```powershell
-irm https://raw.githubusercontent.com/miantiao-me/ada/main/website/public/install.ps1 | iex
+irm https://ada.agi.li/install.ps1 | iex
 ```
 
-The installers verify release checksums. Ada checks for updates daily in the background. Run `ada update` to check and install now.
+Update an npm installation with `npm install -g ada@latest`. Standalone installers verify release checksums. Standalone builds check for updates daily or when you run `ada update`.
 
 ## Quick start
 

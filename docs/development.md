@@ -46,7 +46,7 @@ npm run smoke -w website     # Chrome or Chromium
 npm run preview -w website
 ```
 
-Set `ADA_SITE_URL` to the deployed website origin for installation commands and social previews. Set `ADA_VERSION` and `ADA_BINARY_BYTES` to display the release version and the Linux x64 binary size. With `ADA_SITE_URL` set, the documentation build needs Chrome or Chromium to render the share image from `website/og/og.html`. Set `CHROME_BIN` if the browser is installed in a custom location. A local build can skip the image when no browser is installed.
+Installation commands and social previews use `https://ada.agi.li` by default. Set `ADA_SITE_URL` to override this origin. Set `ADA_VERSION` and `ADA_BINARY_BYTES` to display the release version and the Linux x64 binary size. Chrome or Chromium renders the share image from `website/og/og.html`. Set `CHROME_BIN` for a custom browser path. For a local build without a browser, use `ADA_SITE_URL="" npm run build`.
 
 ## Testing
 
@@ -60,4 +60,19 @@ Set `ADA_MOCK_SCRIPT` to use scripted replies from a JSON Lines file smaller tha
 
 ## Releases
 
-A `v*` tag triggers Linux end-to-end tests and native smoke tests for the five CLI targets. The release ships the binaries, checksums, update manifest, model catalog and license notices. Prereleases use a tag suffix. Deploy the homepage and documentation together from `website/dist/client/`.
+A version tag such as `v2.0.0-beta.1` or `v2.0.0` sets the binary and npm versions. The release workflow runs the Linux end-to-end suite and tests both the standalone and npm installations on each of the five target platforms. GitHub Releases includes binaries, checksums, the update manifest, a model catalog snapshot and license notices. Deploy the homepage and documentation together from `website/dist/client/`.
+
+### npm packages
+
+To test a release locally, place the five binaries and license files from the workflow's `binaries` artifact in `dist/`. Use the version printed by `ada --version`, or `dev` for an untagged build.
+
+```sh
+npm run pack:cli -- 2.0.0-beta.1
+npm run smoke:cli
+```
+
+The archives and manifest live in `build/npm/`. The smoke test serves them from a temporary loopback registry, installs with lifecycle scripts disabled, and checks the CLI and ACP with an isolated prefix and cache.
+
+The `npm` job uses npm trusted publishing. Configure each package for GitHub Actions, repository `miantiao-me/ada`, workflow `release.yml`. For a new platform package, first publish its tested prerelease archive with `npm publish <archive> --access public --tag next` using an authorized npm session. Configure trust just before the first automated publish. Reuse the same workflow artifacts on retry.
+
+The workflow publishes the five `@agili/ada-*` packages before `ada`. It checks each archive against the registry and stops on a conflicting version. Prereleases use `next` and stable releases use `latest`. The 1.x line belongs to the previous frontend build tool.
