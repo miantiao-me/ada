@@ -44,12 +44,6 @@ jobs:
           set -eu
           mkdir -p dist
           ldflags="-s -w -X github.com/miantiao-me/ada/src.Version=$VERSION"
-          if [[ "$VERSION" != dev ]]; then
-            release_path="latest/download"
-            if [[ "$VERSION" == *-* ]]; then release_path="download/v$VERSION"; fi
-            catalog_url="https://github.com/$GITHUB_REPOSITORY/releases/$release_path/models.json"
-            ldflags="$ldflags -X github.com/miantiao-me/ada/src.defaultCatalogURL=$catalog_url"
-          fi
           build() {
             GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build -modfile=build/ada.mod -trimpath \
               -ldflags "$ldflags" \
@@ -67,6 +61,17 @@ jobs:
           cp third_party/moejs/THIRD_PARTY_NOTICES dist/moejs-THIRD_PARTY_NOTICES
       - name: Build release model catalog
         run: node website/scripts/models.ts dist/models.json
+      - name: Pack npm distributions
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: npm run pack:cli -- "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-packages
+          path: |
+            build/npm/*.tgz
+            build/npm/packages.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: binaries
@@ -105,6 +110,16 @@ jobs:
         env:
           ASSET: ${{ matrix.asset }}
         run: ./tests/install.ps1 -AssetPath "dist/$env:ASSET"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: build/npm/
+      - name: Install and test the npm CLI
+        shell: bash
+        run: npm run smoke:cli
       - uses: actions/setup-go@v5
         if: runner.os == 'Windows'
         with:
@@ -142,3 +157,26 @@ jobs:
           args=()
           if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
           gh release create "$TAG" --repo "$REPO" --title "$TAG" --verify-tag --generate-notes "${args[@]}" ./*
+
+  npm:
+    needs: [build, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: build/npm/
+      - name: Publish verified npm packages
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: node npm/publish.ts "$VERSION"
