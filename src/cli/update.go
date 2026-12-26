@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -185,6 +186,50 @@ func latestRelease(ctx context.Context) (string, error) {
 	return "", errors.New("latest.json has no version")
 }
 
+// Resolve Homebrew links once. Running a standalone copy inside a mise shell
+// must not change who owns that binary.
+var installedUpdateCommand = sync.OnceValue(func() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := ada.ResolveExistingPath(exe); err == nil {
+		exe = resolved
+	}
+	return nativeUpdateCommand(exe)
+})
+
+func nativeUpdateCommand(exe string) string {
+	const mise = "mise upgrade github:miantiao-me/ada"
+	dir := filepath.Dir(exe)
+	if filepath.Base(dir) == "bin" {
+		dir = filepath.Dir(dir)
+	}
+	tool := filepath.Dir(dir)
+	// mise's identity layout resolves version links to ada-<hash> in its store.
+	if name := filepath.Base(dir); strings.HasPrefix(name, "ada-") {
+		if _, err := os.Stat(filepath.Join(tool, ".mise-receipts", name)); err == nil {
+			return mise
+		}
+	}
+	name, root := filepath.Base(tool), filepath.Dir(tool)
+	if name == "ada" && filepath.Base(root) == "Cellar" {
+		return "brew upgrade ada"
+	}
+	if name != "github-miantiao-me-ada" && name != "ada" {
+		return ""
+	}
+	if filepath.Base(root) != "installs" {
+		if _, err := os.Stat(filepath.Join(tool, ".mise.backend.toml")); err != nil {
+			return ""
+		}
+	}
+	if name == "ada" {
+		return "mise upgrade ada"
+	}
+	return mise
+}
+
 func managedUpdateCommand() string {
 	tag := "latest"
 	if strings.Contains(ada.Version, "-") {
@@ -198,7 +243,7 @@ func managedUpdateCommand() string {
 	case "npx":
 		return "npx ada@" + tag
 	}
-	return ""
+	return installedUpdateCommand()
 }
 
 func Update(ctx context.Context, out, stderr io.Writer, check bool) error {

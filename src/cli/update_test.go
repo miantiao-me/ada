@@ -462,6 +462,37 @@ func TestManagedUpdateUsesPackageManager(t *testing.T) {
 	}
 }
 
+func TestNativePackageUpdates(t *testing.T) {
+	base := t.TempDir()
+	for _, marker := range []string{"store/.mise-receipts/ada-cckkxm5b", "custom/github-miantiao-me-ada/.mise.backend.toml"} {
+		path := filepath.Join(base, marker)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ path, command string }{
+		{"Cellar/ada/2.0.0_1/bin/ada", "brew upgrade ada"},
+		{"mise/installs/github-miantiao-me-ada/2.0.0/ada", "mise upgrade github:miantiao-me/ada"},
+		{"custom/installs/github-miantiao-me-ada/2.0.0-beta.1/ada.exe", "mise upgrade github:miantiao-me/ada"},
+		{"mise/installs/ada/2.0.0/ada", "mise upgrade ada"},
+		{"custom/github-miantiao-me-ada/2.0.0/ada", "mise upgrade github:miantiao-me/ada"},
+		{"store/ada-cckkxm5b/ada", "mise upgrade github:miantiao-me/ada"},
+		{"store/ada-standalone/ada", ""},
+		{"bin/ada", ""},
+		{"Cellar/other/2.0.0/bin/ada", ""},
+		{"mise/installs/node/24/bin/ada", ""},
+		{"projects/ada/2.0.0/ada", ""},
+	} {
+		path := filepath.Join(base, tc.path)
+		if got := nativeUpdateCommand(path); got != tc.command {
+			t.Errorf("%s: got %q, want %q", tc.path, got, tc.command)
+		}
+	}
+}
+
 func TestUpdateCheckComparesReleaseNumbers(t *testing.T) {
 	priorVersion := ada.Version
 	ada.Version = "0.1.22"
