@@ -2,7 +2,25 @@
 
 ## Install
 
-Install Ada with npm, Homebrew or mise, or download a standalone binary from [GitHub Releases](https://github.com/miantiao-me/ada/releases/latest). Run `ada --version` to verify the installation.
+### Standalone binary
+
+On macOS (Apple silicon) or Linux, install Ada with curl.
+
+```sh
+curl -fsSL https://ada.agi.li/install.sh | sh
+```
+
+On Windows, use PowerShell.
+
+```powershell
+irm https://ada.agi.li/install.ps1 | iex
+```
+
+The installer downloads the latest [GitHub release](https://github.com/miantiao-me/ada/releases/latest), verifies its checksum and installs Ada in `~/.local/bin` on macOS and Linux or `%LOCALAPPDATA%\Programs\ada` on Windows. Run `ada --version` to verify the installation.
+
+Set `ADA_VERSION` to pin a release, `ADA_INSTALL_DIR` to install elsewhere, or `ADA_RELEASES_URL` to use a mirror for installation and updates. Relative install paths are resolved from the directory where you run the installer.
+
+Standalone releases check for updates in the background once a day. Run `ada update` to update now, or set `"auto_update": false` to turn off automatic updates.
 
 ### npm
 
@@ -45,24 +63,6 @@ Run `mise upgrade github:miantiao-me/ada` to update. To pin Ada for a project, a
 ```
 
 For a prerelease, use a version such as `{ version = "2.0.0-beta.1", prerelease = true }` in place of `"2.0.0"`. Homebrew and mise manage their own upgrades. Running `ada update` prints the corresponding command and leaves the installed binary intact.
-
-### Standalone binary
-
-On macOS or Linux, run
-
-```sh
-curl -fsSL https://ada.agi.li/install.sh | sh
-```
-
-On Windows, use PowerShell.
-
-```powershell
-irm https://ada.agi.li/install.ps1 | iex
-```
-
-This installs a checksum-verified binary to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ada`). Set `ADA_VERSION` to pin a release, `ADA_INSTALL_DIR` to install elsewhere, or `ADA_RELEASES_URL` to use a mirror for installation and updates. Relative install paths are resolved from the directory where you run the installer.
-
-Standalone releases check for updates in the background once a day. Run `ada update` to update now, or set `"auto_update": false` to turn off automatic updates.
 
 ### Build from source
 

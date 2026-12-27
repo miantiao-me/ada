@@ -4,7 +4,23 @@ Ada is a headless coding agent. Launch it from an ADE over ACP, run a task from 
 
 ## Install
 
-With Node.js 22 or later, run [Ada](https://ada.agi.li) once with `npx ada` or install it globally.
+On macOS (Apple silicon) or Linux, install [Ada](https://ada.agi.li) with curl.
+
+```sh
+curl -fsSL https://ada.agi.li/install.sh | sh
+```
+
+On Windows, use PowerShell.
+
+```powershell
+irm https://ada.agi.li/install.ps1 | iex
+```
+
+Both installers verify the download checksum. Run `ada --version` to check the installation.
+
+### Package managers
+
+With Node.js 22 or later, run Ada once with `npx ada` or install it globally.
 
 ```sh
 npm install -g ada
@@ -23,19 +39,7 @@ With mise, install the latest stable binary on macOS, Linux or Windows.
 mise use -g github:miantiao-me/ada@latest
 ```
 
-To install a standalone binary on macOS or Linux, run
-
-```sh
-curl -fsSL https://ada.agi.li/install.sh | sh
-```
-
-On Windows, use PowerShell.
-
-```powershell
-irm https://ada.agi.li/install.ps1 | iex
-```
-
-Run `ada update` to see the upgrade command for your package manager. Standalone installers verify release checksums. Standalone builds check for updates daily or when you run `ada update`.
+Run `ada update` to see the upgrade command for your package manager. Standalone builds check for updates daily or when you run `ada update`.
 
 ## Quick start
 

@@ -22,30 +22,24 @@ try {
   const install = () => page.$$eval(".install .snippet", nodes => nodes
     .filter(node => node.getClientRects().length)
     .map(node => node.querySelector("code")!.textContent).join("\n"))
+  const curl = /^curl -fsSL https?:\/\/\S+\/install\.sh \| sh$/
   const first = await install()
-  let brew = ""
-  if (first.startsWith("git clone")) {
-    assert.equal(first, "git clone --depth 1 https://github.com/miantiao-me/ada &&\ncd ada && make build && ./build/ada --version")
-  } else {
-    assert.match(await install(), /^npm install -g ada(@next)?$/)
-    await page.focus('.install input:checked')
-    await page.keyboard.press("ArrowRight")
-    brew = await install()
-    assert.match(brew, /^brew tap miantiao-me\/ada https:\/\/github\.com\/miantiao-me\/ada &&\nbrew install (--HEAD )?miantiao-me\/ada\/ada$/)
-  }
+  assert.match(first, curl)
+  await page.focus(".install input:checked")
+  await page.keyboard.press("ArrowRight")
+  assert.match(await install(), /^irm https?:\/\/\S+\/install\.ps1 \| iex$/)
+  await page.keyboard.press("ArrowRight")
+  assert.match(await install(), /^npm install -g ada(@next)?$/)
+  await page.keyboard.press("ArrowRight")
+  const brew = await install()
+  assert.match(brew, /^brew tap miantiao-me\/ada https:\/\/github\.com\/miantiao-me\/ada &&\nbrew install (--HEAD )?miantiao-me\/ada\/ada$/)
   await page.setViewport({ width: 320, height: 760 })
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await page.setViewport({ width: 390, height: 844 })
-  if (brew) {
-    await page.keyboard.press("ArrowRight")
-    assert.match(await install(), /^mise use -g (github:miantiao-me\/ada@latest|'github:miantiao-me\/ada\[prerelease=true\]@[\w.-]+')$/)
-    await page.keyboard.press("ArrowRight")
-    assert.match(await install(), /^curl -fsSL https?:\/\/.+\/install\.sh \| sh$/)
-    await page.keyboard.press("ArrowRight")
-    assert.match(await install(), /^irm https?:\/\/.+\/install\.ps1 \| iex$/)
-    await page.keyboard.press("ArrowRight")
-    assert.match(await install(), /^npm install -g ada(@next)?$/)
-  }
+  await page.keyboard.press("ArrowRight")
+  assert.match(await install(), /^mise use -g (github:miantiao-me\/ada@latest|'github:miantiao-me\/ada\[prerelease=true\]@[\w.-]+')$/)
+  await page.keyboard.press("ArrowRight")
+  assert.equal(await install(), first)
   const marks = await page.evaluate(async () => {
     const logo = document.querySelector(".brand svg")!.outerHTML
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')!.href
@@ -75,6 +69,7 @@ try {
   assert.deepEqual(marks, [true, true], "The a needs a straight purple stem and a clear counter")
   await page.click('nav a[href="/docs/getting-started"]')
   await page.waitForSelector("article h1")
+  assert.equal(await page.$eval("article pre code", el => el.textContent.trim()), first)
   assert.ok(await page.$eval("article", el => el.clientWidth >= innerWidth * 0.9))
   await page.click("button[aria-label=Contents]")
   await page.waitForSelector('aside a[href="/docs/integrations"]', { visible: true })
@@ -82,8 +77,9 @@ try {
   // Every public article must also work on a direct visit without JavaScript.
   await page.setJavaScriptEnabled(false)
   await page.goto(origin)
-  if (brew) await page.click('.install label:has([value="Homebrew"])')
-  assert.equal(await install(), brew || first)
+  assert.match(await install(), curl)
+  await page.click('.install label:has([value="Homebrew"])')
+  assert.equal(await install(), brew)
   for (const file of await readdir("../docs")) {
     if (!file.endsWith(".md") || file === "development.md") continue
     const title = (await readFile("../docs/" + file, "utf8")).split("\n")[0].slice(2).trim()

@@ -39,28 +39,21 @@ export function Snippet({ code, label }: { code: string; label: string }) {
 
 export function Install() {
   const base = useInstallBase()
-  if (site.version === "dev") {
-    return <div className="install">
-      <span>Build from source with Go 1.26, Git and Make</span>
-      <Snippet code={`git clone --depth 1 ${site.repo} &&\ncd ada && make build && ./build/ada --version`} label="build command" />
-    </div>
-  }
-
   const prerelease = site.version.includes("-")
   const brewFlags = prerelease ? "--HEAD " : ""
   const methods = [
+    ["Shell", `curl -fsSL ${base}/install.sh | sh`],
+    ["PowerShell", `irm ${base}/install.ps1 | iex`],
     ["npm", `npm install -g ada${prerelease ? "@next" : ""}`],
     ["Homebrew", `brew tap miantiao-me/ada ${site.repo} &&\nbrew install ${brewFlags}miantiao-me/ada/ada`],
     ["mise", prerelease
       ? `mise use -g 'github:miantiao-me/ada[prerelease=true]@${site.version.slice(1)}'`
       : "mise use -g github:miantiao-me/ada@latest"],
-    ["Shell", `curl -fsSL ${base}/install.sh | sh`],
-    ["PowerShell", `irm ${base}/install.ps1 | iex`],
   ]
   return <fieldset className="install">
     <legend>Install Ada</legend>
-    {methods.map(([name, code]) => <Fragment key={name}>
-      <label><input type="radio" name="method" value={name} defaultChecked={name === "npm"} />{name}</label>
+    {methods.map(([name, code], index) => <Fragment key={name}>
+      <label><input type="radio" name="method" value={name} defaultChecked={index === 0} />{name}</label>
       <Snippet code={code} label={name + " install command"} />
     </Fragment>)}
   </fieldset>
