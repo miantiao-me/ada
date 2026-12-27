@@ -12,7 +12,7 @@ var exceptionBinding = "$adaException_" + rand.Text()
 
 // Adapt exceptions before guest catch bindings are initialized and before
 // they leave a guest frame, including callbacks invoked by native promises.
-func (c resourceCompiler) adaptExceptionHandlers(fn *bytecode.Function) *bytecode.Function {
+func (c guestCompiler) adaptExceptionHandlers(fn *bytecode.Function) *bytecode.Function {
 	if fn == nil {
 		return nil
 	}

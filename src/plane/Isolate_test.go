@@ -1421,7 +1421,7 @@ ada.registerTool({name:"positions"}, () => {
 	}
 }
 
-func TestCallStackPositionsInResourceScope(t *testing.T) {
+func TestGuestCallStackPositions(t *testing.T) {
 	const script = `
 function fail() { throw new Error("fixture"); }
 const first = 1, second = 2;
@@ -1430,7 +1430,7 @@ function trace(fn) {
 }
 const spaced = () => fail(first +( 123 ));
 const append = () => {
-  using item = null;
+  const item = null;
   return fail(first, second);
 };
 class Child extends fail {
@@ -1453,80 +1453,32 @@ return "ok";
 	testIsolateScopes(t, script)
 }
 
-func TestResourceScopeDeclarations(t *testing.T) {
+func TestGuestCleanupOnThrow(t *testing.T) {
 	const script = `
-const ordered = [];
-function resource(label) { return { [Symbol.dispose]() { ordered.push(label); } }; }
-function scope() {
-  using outer = resource("outer");
-  for (using entry of [resource("first"), resource("second")]) {
-    ordered.push("loop");
-    continue;
+const order = [];
+async function work() {
+  const stack = new AsyncDisposableStack();
+  stack.defer(async () => { await Promise.resolve(); order.push("closed"); });
+  try {
+    throw new Error("fixture");
+  } finally {
+    await stack.disposeAsync();
   }
-  return "value";
 }
-if (scope() !== "value" || ordered.join(",") !== "loop,first,loop,second,outer") {
-  throw new Error("scope or iteration did not dispose on exit");
-}
-try {
-  using outer = {[Symbol.dispose]() { throw "cleanup"; }};
-  throw "body";
-} catch (error) {
-  if (!(error instanceof SuppressedError) || error.message || error.error !== "cleanup" || error.suppressed !== "body") throw error;
-}
-let lexical = 0;
-const completion = eval("{ using entry = resource('eval'); lexical += 2; lexical; }");
-const constructed = Function("resource", "using entry = resource('constructor'); return 7;");
-if (completion !== 2 || lexical !== 2 || constructed(resource) !== 7 ||
-    ordered.slice(-2).join(",") !== "eval,constructor") {
-  throw new Error("dynamic code lost its lexical scope or completion value");
-}
-class Base { value() { return 9; } }
-class Child extends Base {
-  value() { return eval("{ using entry = resource('method eval'); super.value(); }"); }
-}
-if (new Child().value() !== 9 || ordered.at(-1) !== "method eval") {
-  throw new Error("direct eval lost its method context");
-}
-let cycles = 0;
-outer: for (using entry = resource("loop closed"); cycles < 2; cycles++) {
-  ordered.push("classic loop");
-  continue outer;
-}
-if (ordered.slice(-3).join(",") !== "classic loop,classic loop,loop closed") {
-  throw new Error("classic loop disposed before its outer scope exited");
-}
-const globals = Object.getOwnPropertyNames(globalThis).join(",");
-(0, eval)("for (using entry of [null]) {}");
-if (Object.getOwnPropertyNames(globalThis).join(",") !== globals) throw new Error("temporary bindings escaped to the global object");
-
-const later = [];
-const work = (async () => {
-  await using fallback = {
-    [Symbol.asyncDispose]: null,
-    [Symbol.dispose]() {
-      later.push("fallback");
-      return { get then() { throw new Error("sync fallback result was awaited"); } };
-    },
-  };
-  using last = {[Symbol.dispose]() { later.push("sync"); }};
-  later.push("body");
-})();
-later.push("caller");
-await work;
-if (later.join(",") !== "body,sync,caller,fallback") throw new Error("mixed async cleanup has the wrong order");
+try { await work(); } catch (err) { order.push(err.message); }
+if (order.join(",") !== "closed,fixture") throw new Error(order);
 return "ok";
 `
 	testIsolateScopes(t, script)
 }
 
-func TestResourceScopeSource(t *testing.T) {
+func TestGuestFunctionSource(t *testing.T) {
 	const script = `
 function /* retain */ diagnostic() {
-  using item = null;
+  const item = null;
   return new Error("fixture");
 }
-const original = "function /* retain */ diagnostic() {\n  using item = null;\n  return new Error(\"fixture\");\n}";
+const original = "function /* retain */ diagnostic() {\n  const item = null;\n  return new Error(\"fixture\");\n}";
 if (String(diagnostic) !== original) throw new Error("function source lost its original spelling");
 const literal = () => '🧪';
 if (String(literal) !== "() => '🧪'") throw new Error("source lost the end of an expression-bodied function");
@@ -1536,14 +1488,14 @@ if (String(escaped) !== "() => \\u0061" || String(wrapped) !== "() => (42 /* kee
   throw new Error("source lost an escape or body parentheses");
 }
 
-const loop = function () { for (using item = null; ; ) { return () => item; } };
-if (String(loop) !== "function () { for (using item = null; ; ) { return () => item; } }" ||
-    String(loop()) !== "() => item") throw new Error("classic loop source was lost during the two transformations");
+const loop = function () { for (const item = null; ; ) { return () => item; } };
+if (String(loop) !== "function () { for (const item = null; ; ) { return () => item; } }" ||
+    String(loop()) !== "() => item") throw new Error("classic loop source was lost");
 
-const evaluated = eval("{ using item = null; function /* keep */ f() { return item; } f; }");
+const evaluated = eval("{ const item = null; function /* keep */ f() { return item; } f; }");
 if (String(evaluated) !== "function /* keep */ f() { return item; }") throw new Error("eval lost its function source");
-const constructed = Function("value", "{ using item = value; return item; }");
-if (!String(constructed).includes("{ using item = value; return item; }") ||
+const constructed = Function("value", "{ const item = value; return item; }");
+if (!String(constructed).includes("{ const item = value; return item; }") ||
     constructed(null) !== null) throw new Error("Function lost the original body");
 
 Error.prepareStackTrace = (_, frames) => frames[0].getLineNumber();
@@ -1559,7 +1511,7 @@ func TestFunctionLocations(t *testing.T) {
 	const script = `
 const text = "寒😀"; const arrow = x => x;
 class Located {
-  constructor /* keep */ (n) { using item = null; }
+  constructor /* keep */ (n) { const item = null; }
   ["sample".slice(0)]
     (n) {}
   attached() {}
@@ -1573,10 +1525,10 @@ for (const [fn, file, line, column] of [
   [Located, scriptName, start + 2, 26],
   [Located.prototype.sample, scriptName, start + 4, 5],
   [Located.prototype.attached, scriptName, start + 5, 3],
-  [Defaulted, scriptName, start + 7, 18],
+  [Defaulted, scriptName, start + 7, 17],
   [plain.method, scriptName, start + 8, 17],
   [eval(" /*\r*/  function f(){};f"), "<input>", 1, 8],
-  [Function("using item = null;"), "<input>", 1, 1],
+  [Function("const item = null;"), "<input>", 1, 1],
   [new Proxy(Located, {}), undefined, undefined, undefined],
   [Located.bind(null), undefined, undefined, undefined],
   [Object, undefined, undefined, undefined],

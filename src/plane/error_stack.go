@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 	"weak"
 
 	"github.com/MoeForge/moejs"
@@ -356,31 +358,64 @@ func (s *errorStacks) callStackPosition(code *bytecode.Function, pc uint32, line
 }
 
 func constructorOperandPosition(source string, line, column int) (int, int) {
-	// MoeJS marks construction at `new`. Oi starts the location at the
-	// operand, including when comments or a newline follow the keyword.
-	positions := indexResourceSource(source)
-	offset, ok := positions.offset(line-1, column-1, false)
-	if !ok {
+	// MoeJS points to "new" in rune columns. Report the operand's byte column.
+	if line < 1 || column < 1 {
 		return line, column
 	}
-	tail, ok := strings.CutPrefix(source[offset:], "new")
-	if !ok {
-		return line, column
+	row, col, start := 1, 1, 0
+	operand := -1
+	for pos, r := range source {
+		if pos == operand {
+			return row, pos - start + 1
+		}
+		if row == line && col == column {
+			tail, ok := strings.CutPrefix(source[pos:], "new")
+			if !ok {
+				return line, column
+			}
+			operand = len(source) - len(constructorOperand(tail))
+		}
+		if r == '\r' && pos+1 < len(source) && source[pos+1] == '\n' {
+			continue
+		}
+		if r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029' {
+			row, start, col = row+1, pos+utf8.RuneLen(r), 1
+		} else {
+			col++
+		}
 	}
-	operand := skipResourceTrivia(tail)
+	return line, column
+}
+
+func constructorOperand(tail string) string {
+	operand := skipJSTrivia(tail)
 	for strings.HasPrefix(operand, "(") {
-		grouped := skipResourceTrivia(operand[1:])
+		grouped := skipJSTrivia(operand[1:])
 		if strings.HasPrefix(grouped, ")") {
 			break
 		}
 		operand = grouped
 	}
-	if operand == "" {
-		return line, column
+	return operand
+}
+
+func skipJSTrivia(source string) string {
+	for {
+		source = strings.TrimLeftFunc(source, unicode.IsSpace)
+		switch {
+		case strings.HasPrefix(source, "/*"):
+			if end := strings.Index(source[2:], "*/"); end >= 0 {
+				source = source[end+4:]
+				continue
+			}
+		case strings.HasPrefix(source, "//"):
+			if end := strings.IndexAny(source, "\r\n\u2028\u2029"); end >= 0 {
+				source = source[end:]
+				continue
+			}
+		}
+		return source
 	}
-	offset = len(source) - len(operand)
-	line, _ = positions.lineColumn(offset)
-	return line, offset - positions[line-1].start + 1
 }
 
 func newCallSitePrototype(r *moejs.Realm) (*engine.Object, error) {

@@ -131,7 +131,7 @@ func (v *Isolate) CodeWithNotice(ctx context.Context, code string, timeout time.
 	if err != nil {
 		return v.code.CodeResult, err
 	}
-	script, err := (resourceCompiler{}).compileGuestScript("<codemode>", "(async () => {\n"+code+"\n})()")
+	script, err := (guestCompiler{}).compileGuestScript("<codemode>", "(async () => {\n"+code+"\n})()")
 	if err != nil {
 		return v.code.CodeResult, err
 	}

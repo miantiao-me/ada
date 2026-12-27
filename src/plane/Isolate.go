@@ -533,7 +533,7 @@ func (v *Isolate) InitPlugin(name, source string, config PluginConfig, secretNam
 	if err != nil {
 		return err
 	}
-	script, err := (resourceCompiler{observePromises: true}).compileGuestScript(v.Name, source)
+	script, err := (guestCompiler{observePromises: true}).compileGuestScript(v.Name, source)
 	if err != nil {
 		return err
 	}

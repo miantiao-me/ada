@@ -43,6 +43,8 @@ A slash command takes its definition from the latest registration. When that plu
 
 `ada.log` and `console.log`, `info`, `warn`, `error` and `debug` emit notices prefixed with the plugin name. They appear in the terminal. With `--output-format stream-json`, startup logs go to stderr and logs during the turn arrive as notice events.
 
+Plugins and Codemode run directly in MoeJS. The `using` and `await using` declarations are unsupported. Use `try`/`finally` for cleanup. For a `DisposableStack` or `AsyncDisposableStack`, call `stack.dispose()` or `await stack.disposeAsync()` in the `finally` block.
+
 ## Settings
 
 `ada.version` contains the running version (for example, `ada/0.1.22`). Ada loads project plugins from its launch workspace and shares their state across sessions and projects. When a plugin loads, `ada.config` provides its workspace path (`cwd`), model, permission mode, plugin name and options. At CLI startup, `ada.config.model` reflects the launch settings even when a turn resumes with the session's last-used model. Use `/reload` to reload plugins with the terminal's current model and permission mode.

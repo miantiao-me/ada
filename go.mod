@@ -6,7 +6,6 @@ require (
 	github.com/MoeForge/moejs v0.1.1
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/danieljoos/wincred v1.2.3
-	github.com/evanw/esbuild v0.28.2
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/gofrs/flock v0.13.0
 	github.com/klauspost/compress v1.20.5

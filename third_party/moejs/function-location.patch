@@ -1,12 +1,10 @@
 --- a/bytecode/bytecode.go
 +++ b/bytecode/bytecode.go
-@@ -148,6 +148,11 @@
+@@ -148,6 +148,9 @@
  	Src   string // full module/script source text
  	Start int    // byte offset of the function's first character
  	End   int    // byte offset one past the function's last character
 +
-+	ClassMethodStart int // byte offset of the method key or modifier, zero for other functions
-+	DefinitionOffset int // byte offset of the token defining the function
 +	DefinitionLine   int // 1-based line, or zero if no defining token was recorded
 +	DefinitionColumn int // 1-based column in QuickJS
  }
@@ -19,17 +17,17 @@
  	child.out.Generator = fn.IsGenerator
  	child.out.Async = fn.IsAsync
 -	child.out.Source = &bytecode.SourceInfo{Name: f.c.file.Name, Src: f.c.file.Src, Start: fn.Pos, End: fn.End}
-+	definition, methodStart := fn.Pos, 0
++	definition := fn.Pos
 +	switch {
 +	case fn.DefaultCtor:
 +		definition = fn.End - 1
 +	case fn.ClassParameterStart != 0:
-+		definition, methodStart = fn.ClassParameterStart, fn.Pos
++		definition = fn.ClassParameterStart
 +	}
 +	line, column := f.c.file.DefinitionPosition(definition)
 +	child.out.Source = &bytecode.SourceInfo{
 +		Name: f.c.file.Name, Src: f.c.file.Src, Start: fn.Pos, End: fn.End,
-+		ClassMethodStart: methodStart, DefinitionOffset: definition, DefinitionLine: line, DefinitionColumn: column,
++		DefinitionLine: line, DefinitionColumn: column,
 +	}
  	child.compileBody()
  	if len(f.children) > bytecode.MaxBx {
@@ -192,48 +190,7 @@
  			raw = append(raw, c)
 --- a/syntax/parser_expr.go
 +++ b/syntax/parser_expr.go
-@@ -1452,7 +1452,7 @@
- 				continue
- 			}
- 		} else {
--			m = p.parseClassMember()
-+			m = p.parseClassMember(false)
- 		}
- 		if fn, ok := m.Value.(*Function); ok && fn.Kind == FuncClassConstructor {
- 			if c.Ctor != nil {
-@@ -1495,7 +1495,20 @@
- 	return ""
- }
- 
--func (p *parser) parseClassMember() *ClassMember {
-+// ClassMethodParameterOffset reads only the method key and returns the offset
-+// of its parameter list in the original, untransformed method.
-+func ClassMethodParameterOffset(src string) (int, bool) {
-+	p := newParser("", src, nil, false)
-+	p.strict = true
-+	p.locationMark = 0 // the fragment starts at the method key
-+	err := p.run(func() {
-+		p.next()
-+		p.parseClassMember(true)
-+	})
-+	return p.locationMark, err == nil && p.tok == LParen
-+}
-+
-+func (p *parser) parseClassMember(headOnly bool) *ClassMember {
- 	m := &ClassMember{Span: Span{p.start, 0}}
- 	if p.tok == KwStatic {
- 		if tok, _, _ := p.peek(); tok != LParen && tok != Assign && tok != Semicolon && tok != RBrace {
-@@ -1548,6 +1561,9 @@
- 	} else {
- 		m.Key, m.Computed = p.parsePropertyKey()
- 	}
-+	if headOnly {
-+		return m
-+	}
- 	name := ""
- 	if !m.Computed {
- 		name = staticPropName(m.Key)
-@@ -1567,7 +1583,10 @@
+@@ -1567,7 +1567,10 @@
  			}
  			kind = FuncClassConstructor
  		}

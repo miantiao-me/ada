@@ -71,9 +71,6 @@ func (v *Isolate) installRuntimeGlobals() error {
 	if err := installDisposableStacks(rt); err != nil {
 		return err
 	}
-	if err := installResourceScope(rt); err != nil {
-		return err
-	}
 	if err := installIterator(rt); err != nil {
 		return err
 	}
