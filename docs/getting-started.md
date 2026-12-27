@@ -2,24 +2,19 @@
 
 ## Install
 
-Until a v2 build is available on [GitHub Releases](https://github.com/miantiao-me/ada/releases), build from source with Go 1.26, Git and Make.
-
-```sh
-git clone --depth 1 https://github.com/miantiao-me/ada &&
-cd ada && make build && ./build/ada --version
-```
-
-Run `./build/ada` from the checkout. For Windows, see the [build instructions](development.md#build).
+Install Ada with npm, Homebrew or mise, or download a standalone binary from [GitHub Releases](https://github.com/miantiao-me/ada/releases/latest). Run `ada --version` to verify the installation.
 
 ### npm
 
-With Node.js 22 or later, install Ada globally or use `npx ada@2` for a single run. The 1.x package is a separate build tool. For prereleases, use `npm install -g ada@next` or `npx ada@next`.
+With Node.js 22 or later, run Ada once with `npx ada` or install it globally.
 
 ```sh
-npm install -g ada@2
+npm install -g ada
 ```
 
-Keep optional dependencies enabled so npm can install the native binary for your platform. Update with `npm install -g ada@latest`. To pin a version in CI, use an exact version such as `npx --yes ada@2.0.0 --version`.
+Keep optional dependencies enabled so npm can install the native binary for your platform. Update with `npm install -g ada@latest`.
+
+The coding agent starts at v2. The 1.x package is a separate build tool. To pin a version in CI, use an exact version such as `npx --yes ada@2.0.0 --version`.
 
 ### Homebrew
 
@@ -67,7 +62,18 @@ irm https://ada.agi.li/install.ps1 | iex
 
 This installs a checksum-verified binary to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ada`). Set `ADA_VERSION` to pin a release, `ADA_INSTALL_DIR` to install elsewhere, or `ADA_RELEASES_URL` to use a mirror for installation and updates. Relative install paths are resolved from the directory where you run the installer.
 
-Standalone releases check for updates in the background once a day. Run `ada update` to update now, or set `"auto_update": false` to turn off automatic updates. You can also [build Ada from a local checkout](development.md#build).
+Standalone releases check for updates in the background once a day. Run `ada update` to update now, or set `"auto_update": false` to turn off automatic updates.
+
+### Build from source
+
+On macOS or Linux, build the latest source with Go 1.26, Git and Make.
+
+```sh
+git clone --depth 1 https://github.com/miantiao-me/ada &&
+cd ada && make build && ./build/ada --version
+```
+
+Run `./build/ada` from the checkout. For Windows, see the [build instructions](development.md#build).
 
 ## First run
 

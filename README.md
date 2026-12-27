@@ -4,13 +4,13 @@ Ada is a headless coding agent. Launch it from an ADE over ACP, run a task from 
 
 ## Install
 
-Install [Ada](https://ada.agi.li) with Node.js 22 or later, or run it directly with `npx ada`. The coding agent starts at v2. For prereleases, use `npx ada@next`.
+With Node.js 22 or later, run [Ada](https://ada.agi.li) once with `npx ada` or install it globally.
 
 ```sh
 npm install -g ada
 ```
 
-With Homebrew on Apple silicon or Linux, add this repository as a tap and install the stable release. Before the first stable release, use `brew install --HEAD miantiao-me/ada/ada` for the second command.
+On Apple silicon or Linux, add this repository as a Homebrew tap and install the stable release.
 
 ```sh
 brew tap miantiao-me/ada https://github.com/miantiao-me/ada &&
