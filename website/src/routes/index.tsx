@@ -50,7 +50,7 @@ function Home() {
     <footer className="wrap">
       <a href={site.repo + "/releases"}>Releases{site.version !== "dev" && " · " + site.version}</a>
       {site.binarySize && <span>Linux x64 · {site.binarySize}</span>}
-      <a href={site.repo + "/blob/main/LICENSE"}>MIT License</a>
+      <a href={site.repo + "/blob/master/LICENSE"}>MIT License</a>
     </footer>
   </>
 }

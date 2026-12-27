@@ -2,10 +2,21 @@
 
 ## Install
 
-With Node.js 22 or later, install Ada globally or use `npx ada` for a single run. The coding agent starts at v2. For prereleases, use `npm install -g ada@next` or `npx ada@next`.
+Until a v2 build is available on [GitHub Releases](https://github.com/miantiao-me/ada/releases), build from source with Go 1.26, Git and Make.
 
 ```sh
-npm install -g ada
+git clone --depth 1 https://github.com/miantiao-me/ada &&
+cd ada && make build && ./build/ada --version
+```
+
+Run `./build/ada` from the checkout. For Windows, see the [build instructions](development.md#build).
+
+### npm
+
+With Node.js 22 or later, install Ada globally or use `npx ada@2` for a single run. The 1.x package is a separate build tool. For prereleases, use `npm install -g ada@next` or `npx ada@next`.
+
+```sh
+npm install -g ada@2
 ```
 
 Keep optional dependencies enabled so npm can install the native binary for your platform. Update with `npm install -g ada@latest`. To pin a version in CI, use an exact version such as `npx --yes ada@2.0.0 --version`.
@@ -19,7 +30,7 @@ brew tap miantiao-me/ada https://github.com/miantiao-me/ada &&
 brew install miantiao-me/ada/ada
 ```
 
-The default installation uses a checksum-verified stable release. To build the current `main` branch, including before the first stable release, use `brew install --HEAD miantiao-me/ada/ada` after adding the tap. Homebrew installs Go for this build.
+The default installation uses a checksum-verified stable release. To build the latest source, use `brew install --HEAD miantiao-me/ada/ada` after adding the tap. Homebrew installs Go for this build.
 
 Run `brew upgrade ada` to update or `brew uninstall ada` to remove the binary.
 

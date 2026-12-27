@@ -57,7 +57,7 @@ const components = {
     const match = /^([\w-]+)\.md(#.*)?$/.exec(href)
     if (match) {
       const chapter = chapters.find(p => p.slug === match[1])
-      href = chapter ? chapter.url + (match[2] ?? "") : site.repo + "/blob/main/docs/" + href
+      href = chapter ? chapter.url + (match[2] ?? "") : site.repo + "/blob/master/docs/" + href
     }
     return <mdx.a href={href} {...props} />
   },
@@ -83,7 +83,7 @@ function Documentation() {
         </noscript>
         <DocsTitle>{name}</DocsTitle>
         <DocsBody><Body components={components} /></DocsBody>
-        <EditOnGitHub href={`${site.repo}/edit/main/docs/${slug}.md`} />
+        <EditOnGitHub href={`${site.repo}/edit/master/docs/${slug}.md`} />
       </DocsPage>
     </DocsLayout>
   </RootProvider>

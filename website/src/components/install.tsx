@@ -39,8 +39,15 @@ export function Snippet({ code, label }: { code: string; label: string }) {
 
 export function Install() {
   const base = useInstallBase()
+  if (site.version === "dev") {
+    return <div className="install">
+      <span>Build from source with Go 1.26, Git and Make</span>
+      <Snippet code={`git clone --depth 1 ${site.repo} &&\ncd ada && make build && ./build/ada --version`} label="build command" />
+    </div>
+  }
+
   const prerelease = site.version.includes("-")
-  const brewFlags = site.version === "dev" || prerelease ? "--HEAD " : ""
+  const brewFlags = prerelease ? "--HEAD " : ""
   const methods = [
     ["npm", `npm install -g ada${prerelease ? "@next" : ""}`],
     ["Homebrew", `brew tap miantiao-me/ada ${site.repo} &&\nbrew install ${brewFlags}miantiao-me/ada/ada`],

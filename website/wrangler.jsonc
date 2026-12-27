@@ -1,6 +1,11 @@
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "ada-website",
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "ada",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "ada.agi.li", "custom_domain": true }
+  ],
   "compatibility_date": "2026-11-01",
   "dev": {
     "ip": "127.0.0.1",
