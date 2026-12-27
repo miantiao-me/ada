@@ -74,7 +74,13 @@ function Documentation() {
       sidebar={{ collapsible: false }}
       themeSwitch={{ enabled: false }}
     >
-      <DocsPage toc={toc} tableOfContent={{ single: true }} breadcrumb={{ enabled: false }}>
+      <DocsPage
+        toc={toc}
+        full={!toc?.length}
+        tableOfContent={{ single: true, style: "block" }}
+        tableOfContentPopover={{ style: "block" }}
+        breadcrumb={{ enabled: false }}
+      >
         <noscript>
           <details className="fallback-nav">
             <summary>Contents</summary>

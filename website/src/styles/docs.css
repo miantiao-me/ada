@@ -9,20 +9,38 @@
   --color-fd-muted-foreground: var(--muted);
   --color-fd-border: var(--line);
   --color-fd-primary: var(--accent);
-  --color-fd-card: #efefeb;
-  --fd-layout-width: 80rem;
+  --color-fd-card: var(--code);
+  --color-fd-accent: var(--tint);
+  /* Fumadocs includes a 1rem inset at each outer edge of the grid. */
+  --fd-layout-width: calc(var(--content-width) + 2rem);
   --font-mono: var(--mono);
 }
 
 #nd-notebook-layout { --fd-header-height: var(--bar) }
 #nd-notebook-layout .bar { grid-area: header; grid-column: 1 / -1; contain: inline-size }
-:is(#nd-sidebar, #nd-sidebar-mobile) [aria-current="page"] { font-weight: 650 }
+#nd-sidebar-mobile { border-inline-start: 0 }
+:is(#nd-sidebar, #nd-sidebar-mobile) a { border-radius: 0 }
+:is(#nd-sidebar, #nd-sidebar-mobile) [aria-current="page"] {
+  background: var(--tint);
+  font-weight: 600;
+}
+#nd-page :is(h2, h3), #nd-toc { font-family: var(--mono) }
+#nd-page h2 { border-bottom: 1px dashed var(--line); padding-block-end: .5rem }
 #nd-page h1 { font-size: clamp(2.25rem, 1.5rem + 2.7vw, 4rem); letter-spacing: -.042em; line-height: 1.04; font-weight: 620 }
 #nd-page { overflow-wrap: anywhere }
+#nd-page[data-full="true"] { padding-inline-end: 1rem }
+#nd-page figure.shiki {
+  border-radius: 0;
+  border-inline-start: 3px double var(--accent);
+}
 #nd-page pre { inline-size: 100%; white-space: pre-wrap }
 #nd-page pre .line { padding-inline-end: 2.75rem }
-#nd-page :not(pre) > code { display: inline-block; max-inline-size: 100%; line-height: 1.35 }
+#nd-page :not(pre) > code { display: inline-block; max-inline-size: 100%; line-height: 1.35; border-radius: 0 }
 .contents-toggle, .fallback-nav { display: none }
+
+@media (width < 80rem) {
+  #nd-page { padding-inline-end: 1rem }
+}
 
 @media (width < 48rem) {
   .contents-toggle { display: grid; place-items: center; width: 2.5rem; height: 2.5rem }

@@ -13,7 +13,7 @@ const version = process.env.ADA_VERSION?.trim() || "dev"
 
 export const site = {
   name: "Ada",
-  title: "Ada — Headless coding agent",
+  title: "Ada — Headless Agent",
   description: "Run Ada from your ADE, shell, or CI pipeline. Connect over ACP, pipe in a prompt, or stream JSON events from a single binary.",
   url,
   installBase: url || sourceInstallBase,

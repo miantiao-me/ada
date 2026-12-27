@@ -1,58 +1,86 @@
-import { letters } from "../../assets/brand.ts"
+// Each character surface has its own isometric transform. The same SVG renders
+// in the prerendered page and the share image without a canvas or a font loader.
+const logo = [
+  "                @@         ",
+  "                @@         ",
+  "  +@@@+@@  +@@@+@@  +@@@+@@",
+  " @@@@@@@@ @@@@@@@@ @@@@@@@@",
+  "@@     @@ @@    @@ @@    @@",
+  "@@     @@ @@    @@ @@    @@",
+  "@@     @@ @@    @@ @@    @@",
+  " @@@@@@@@ @@@@@@@@ @@@@@@@@",
+  "  +@@@+@@  +@@@+@@  +@@@+@@",
+].map(line => line.replaceAll(" ", "\u00a0"))
 
-// All three plates share the same isometric footprint.
-function plate(y: number, height: number, top: string, left: string, right: string) {
-  return `<g transform="translate(0 ${y})">
-    <path fill="${left}" d="M106 102 290 194 474 102v${height}l-184 92-184-92Z"/>
-    <path fill="${right}" d="M290 194 474 102v${height}l-184 92Z"/>
-    <path fill="${top}" d="M106 102 290 10 474 102 290 194Z"/>
+function texture(id: string, glyphs: string, ink: string, paper: string) {
+  const width = glyphs.length * 7
+  return `<pattern id="${id}" width="${width}" height="12" patternUnits="userSpaceOnUse">
+    <rect width="${width}" height="12" fill="${paper}"/>
+    <text y="10" fill="${ink}" font-size="11.6">${glyphs}</text>
+  </pattern>`
+}
+
+function layer(y: number, height: number, top: string, left: string, right: string) {
+  return `<g transform="translate(0 ${y})" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+    <path d="M100 114L300 214V${214 + height}L100 ${114 + height}Z" fill="url(#${left})"/>
+    <path d="M300 214L500 114V${114 + height}L300 ${214 + height}Z" fill="url(#${right})"/>
+    <path d="M100 114L300 14L500 114L300 214Z" fill="url(#${top})"/>
   </g>`
 }
 
-export const machine = `<svg class="machine" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 580 440"
-  role="img" aria-label="ADE, Shell and CI connect to the same Ada agent">
+export const machine = `<svg class="machine" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 472"
+  font-family="IBM Plex Mono,monospace" style="font-size-adjust:none" role="img" aria-label="ADE, Shell and CI connect to the same Ada agent">
   <defs>
-    <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse">
-      <circle cx="1" cy="1" r=".85" fill="#a6a7a0"/>
+    ${texture("lid", "·", "#c9bfd8", "#fcfbff")}
+    ${texture("case", ":", "#b1a3c7", "#e8e2ef")}
+    ${texture("vents", "#", "#5b5369", "#afa6c1")}
+    ${texture("board", "+=", "#9768e7", "#d7bffa")}
+    ${texture("violet", "%", "#a57cec", "#8045d9")}
+    ${texture("plum", "@", "#8552da", "#56269d")}
+    ${texture("base", "=", "#9c94ac", "#686074")}
+    ${texture("port", "+", "#625870", "#352e45")}
+    ${texture("mesh", "#", "#504861", "#201a2b")}
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <text y="12" font-size="12" fill="#a79ab8">+</text>
     </pattern>
-    <pattern id="vents" width="7" height="22" patternUnits="userSpaceOnUse">
-      <rect x="1" width="3" height="22" rx="1.5" fill="#0f100f"/>
-    </pattern>
-    <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse">
-      <path d="M0 5 5 0" stroke="#aaa9a3" stroke-width="1.6"/>
-    </pattern>
-    <radialGradient id="fade"><stop offset=".54" stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient>
-    <mask id="field"><rect width="580" height="440" fill="url(#fade)"/></mask>
+    <radialGradient id="fade"><stop offset=".55" stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient>
+    <mask id="field"><rect width="600" height="450" fill="url(#fade)"/></mask>
   </defs>
-  <rect width="580" height="440" fill="url(#dots)" mask="url(#field)"/>
-  <path d="M86 246 290 144 494 246 290 348Z" fill="url(#hatch)"/>
-  <g stroke="#1a1b18" stroke-width="1.6" stroke-linejoin="round">
-    ${plate(112, 28, "#565751", "#262724", "#373833")}
-    <path d="M110 174V213M290 266V303M470 174V213" fill="none" stroke-dasharray="4 4"/>
-    ${plate(64, 14, "#ab83ed", "var(--accent)", "#51278e")}
-    <path d="M110 117V166M290 210V257M470 117V166" fill="none" stroke-dasharray="4 4"/>
-    ${plate(0, 41, "#fafaf6", "#e3e4de", "#bcbdb7")}
+  <rect width="600" height="450" fill="url(#grid)" mask="url(#field)"/>
+  <path d="M78 303L300 192L522 303L300 414Z" fill="url(#case)" opacity=".5"/>
+  ${layer(138, 42, "base", "port", "mesh")}
+  <g transform="matrix(1 .5 0 1 116 274)" fill="#ded6ed" font-size="15">
+    <text y="6">[::] [::]</text>
+    <text x="120" y="6" fill="#c295ff">+ + +</text>
   </g>
-  <g transform="matrix(1.04 -.52 1.04 .52 186 119)" color="#1b1c19">
-    ${letters}
+  <g stroke="currentColor" fill="none" stroke-width="1.5" stroke-dasharray="4 4">
+    <path d="M102 151V250M300 252V350M498 151V250"/>
   </g>
-  <path d="M123 102 290 18 457 102 290 186Z" stroke="#c2c2b9" stroke-width="1" fill="none"/>
-  <g transform="matrix(1 -.5 0 1 315 192)">
-    <rect width="140" height="22" fill="url(#vents)"/>
+  ${layer(78, 23, "board", "violet", "plum")}
+  ${layer(0, 45, "lid", "case", "vents")}
+  <g transform="matrix(1 -.5 1 .5 100 114)">
+    <rect x="8" y="8" width="184" height="184" fill="none" stroke="#c1b2d2"/>
+    <g font-size="10.8" stroke-width=".85" stroke="currentColor" fill="currentColor">
+      ${logo.map((line, i) => `<text x="12" y="${58 + 12 * i}">${line.slice(0, 25)}<tspan fill="var(--accent)" stroke="var(--accent)">${line.slice(25)}</tspan></text>`).join("")}
+    </g>
   </g>
-  <g transform="matrix(1 .5 0 1 126 130)" fill="#1b1c19">
-    <rect y="-3" width="34" height="9" rx="1"/>
-    <rect x="42" y="-3" width="34" height="9" rx="1"/>
-    <circle cx="127" cy="1" r="4"/><circle cx="141" cy="1" r="4" fill="var(--accent)"/>
+  <g transform="matrix(1 .5 0 1 116 144)">
+    <rect width="38" height="9" fill="currentColor"/>
+    <rect x="48" width="38" height="9" fill="currentColor"/>
+    <rect x="134" width="9" height="9" fill="currentColor"/>
+    <rect x="155" width="9" height="9" fill="var(--accent)"/>
   </g>
-  <g fill="none" stroke="#292a27" stroke-width="2" stroke-linejoin="round">
-    <path d="M154 254 61 301V373M290 323V373M426 254 519 301V373"/>
+  <g transform="matrix(1 -.5 0 1 316 215)" fill="#201a2b" font-size="18">
+    <text y="8">|||||||||||||||</text>
+    <text y="24">|||||||||||||||</text>
   </g>
-  <g fill="var(--accent)" stroke="#f8f8f5" stroke-width="2">
-    <circle cx="154" cy="254" r="5"/><circle cx="290" cy="323" r="5"/><circle cx="426" cy="254" r="5"/>
-    <circle cx="61" cy="373" r="5"/><circle cx="290" cy="373" r="5"/><circle cx="519" cy="373" r="5"/>
+  <path d="M154 321L58 369V418M300 394V418M446 321L542 369V418"
+    stroke="currentColor" stroke-width="2" fill="none"/>
+  <g fill="var(--accent)" stroke="var(--paper)" stroke-width="2">
+    <path d="M148 315H160V327H148Z M294 388H306V400H294Z M440 315H452V327H440Z"/>
+    <path d="M52 412H64V424H52Z M294 412H306V424H294Z M536 412H548V424H536Z"/>
   </g>
-  <g text-anchor="middle" font-family="IBM Plex Mono,monospace" font-size="19" letter-spacing="2" fill="#242520">
-    <text x="61" y="405">ADE</text><text x="290" y="405">SHELL</text><text x="519" y="405">CI</text>
+  <g fill="currentColor" text-anchor="middle" font-size="18">
+    <text x="58" y="453">[ ADE ]</text><text x="300" y="453">[ Shell ]</text><text x="542" y="453">[ CI ]</text>
   </g>
 </svg>`

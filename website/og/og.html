@@ -4,35 +4,34 @@
     <meta charset="utf-8">
     <style>
       @font-face {
-        font-family: Archivo;
-        font-weight: 100 900;
-        src: url(../node_modules/@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2);
+        font-family: VT323;
+        src: url(../../node_modules/@fontsource/vt323/files/vt323-latin-400-normal.woff2);
       }
       @font-face {
         font-family: "IBM Plex Mono";
-        src: url(../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2);
+        src: url(../../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2);
       }
-      :root { --accent: #7842c5 }
+      :root { --accent: #7842c5; --paper: #faf9f6 }
       body {
         margin: 0;
         padding: 60px;
-        background: #f8f8f5;
-        color: #191a17;
+        background: var(--paper);
+        color: #201d27;
         font: 27px "IBM Plex Mono", monospace;
       }
       .brand svg { width: 100px }
       h1 {
         margin: 114px 0 150px;
-        font: 650 88px/0.98 Archivo, sans-serif;
-        letter-spacing: -.042em;
+        font: 100px/.9 VT323, monospace;
       }
       span { color: var(--accent) }
-      .machine { position: absolute; right: 36px; top: 100px; width: 554px }
+      .cursor { display: inline-block; width: .36em; height: .65em; margin-left: .09em; vertical-align: -.045em; background: var(--accent) }
+      .machine { position: absolute; right: 26px; top: 82px; width: 580px }
     </style>
   </head>
   <body>
     <div class="brand"></div>
-    <h1>Headless<br>coding agent<span>.</span></h1>
+    <h1><span>Headless</span><br>Agent<span class="cursor"></span></h1>
     <div class="url"></div>
   </body>
 </html>
