@@ -24,7 +24,20 @@ import (
 	ada "github.com/miantiao-me/ada/src"
 )
 
-func TestUnixInstallerRejectsDuplicateChecksums(t *testing.T) {
+func gzipAsset(t *testing.T, binary string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := gzip.NewWriter(&b)
+	if _, err := io.WriteString(w, binary); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func TestUnixInstallerChecksums(t *testing.T) {
 	arch := runtime.GOARCH
 	if arch == "amd64" {
 		arch = "x64"
@@ -40,19 +53,30 @@ func TestUnixInstallerRejectsDuplicateChecksums(t *testing.T) {
 	const binary = "#!/bin/sh\necho ada 0.1.22\n"
 	asset := "ada-" + runtime.GOOS + "-" + arch
 	checksum := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(binary)), asset)
+	packed := gzipAsset(t, binary)
+	gzSum := fmt.Sprintf("%x  %s.gz\n", sha256.Sum256(packed), asset)
 	for _, tc := range []struct {
-		name, checksums string
-		install         bool
+		name, checksums     string
+		install, compressed bool
 	}{
-		{"single checksum", strings.ToUpper(checksum[:64]) + " *" + asset + "\r\n", true},
-		{"duplicate checksum", checksum + checksum, false},
-		{"conflicting checksums", strings.Repeat("0", 64) + "  " + asset + "\n" + checksum, false},
+		{"legacy", strings.ToUpper(checksum[:64]) + " *" + asset + "\r\n", true, false},
+		{"duplicate checksum", checksum + checksum, false, false},
+		{"conflicting checksums", strings.Repeat("0", 64) + "  " + asset + "\n" + checksum, false, false},
+		{"gzip", checksum + gzSum, true, true},
+		{"duplicate gzip checksum", checksum + gzSum + gzSum, false, true},
+		{"bad gzip checksum", checksum + strings.Repeat("0", 64) + "  " + asset + ".gz\n", false, true},
+		{"bad binary checksum", strings.Repeat("0", 64) + "  " + asset + "\n" + gzSum, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/latest/download/" + asset:
+					if tc.compressed {
+						t.Error("downloaded the raw binary despite a gzip entry")
+					}
 					_, _ = io.WriteString(w, binary)
+				case "/latest/download/" + asset + ".gz":
+					_, _ = w.Write(packed)
 				case "/latest/download/checksums.txt":
 					_, _ = io.WriteString(w, tc.checksums)
 				default:
@@ -77,10 +101,55 @@ func TestUnixInstallerRejectsDuplicateChecksums(t *testing.T) {
 					t.Fatalf("install failed: %v\n%s", err, output)
 				}
 			} else if err == nil || !strings.Contains(string(output), "checksum mismatch for "+asset) {
-				t.Fatalf("ambiguous checksum: %v\n%s", err, output)
+				t.Fatalf("expected checksum failure: %v\n%s", err, output)
 			}
 			if got, err := os.ReadFile(exe); err != nil || string(got) != want {
 				t.Fatalf("installed binary = %q, %v, want %q", got, err, want)
+			}
+		})
+	}
+}
+
+func TestDownloadRelease(t *testing.T) {
+	const name = "ada-linux-x64"
+	const binary = "ada binary"
+	packed := gzipAsset(t, binary)
+	rawSum := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(binary)), name)
+	gzSum := fmt.Sprintf("%x  *%s.gz\r\n", sha256.Sum256(packed), name)
+	for _, tc := range []struct {
+		name, manifest, file string
+		data                 []byte
+		wantError            bool
+	}{
+		{"legacy", rawSum, name, []byte(binary), false},
+		{"gzip", gzSum + rawSum, name + ".gz", packed, false},
+		{"duplicate gzip", rawSum + gzSum + gzSum, "", nil, true},
+		{"missing raw checksum", gzSum, "", nil, true},
+		{"corrupt archive", rawSum + gzSum, name + ".gz", packed[:len(packed)-1], true},
+		{"wrong binary", strings.Repeat("0", 64) + "  " + name + "\n" + gzSum, name + ".gz", packed, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				const base = "/download/v2.0.1/"
+				switch r.URL.Path {
+				case base + "checksums.txt":
+					io.WriteString(w, tc.manifest)
+				case base + tc.file:
+					w.Write(tc.data)
+				default:
+					t.Errorf("unexpected download: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("ADA_RELEASES_URL", server.URL)
+			got, err := downloadRelease(t.Context(), "2.0.1", name)
+			if tc.wantError {
+				if err == nil || got != nil {
+					t.Fatalf("accepted invalid release: %q, %v", got, err)
+				}
+			} else if err != nil || string(got) != binary {
+				t.Fatalf("downloaded %q, %v", got, err)
 			}
 		})
 	}

@@ -62,6 +62,8 @@ Set `ADA_MOCK_SCRIPT` to use scripted replies from a JSON Lines file smaller tha
 
 A version tag such as `v2.0.0-beta.1` or `v2.0.0` sets the binary and npm versions. The release workflow runs the Linux end-to-end suite and tests both the standalone and npm installations on each of the five target platforms. GitHub Releases includes binaries, checksums, the update manifest and a model catalog snapshot. Run `ada --licenses` to list license names. Deploy the homepage and documentation together from `website/dist/client/`.
 
+Keep the original binary names for existing clients, Homebrew and mise. The standalone installers and `ada update` prefer a `.gz` download when listed in `checksums.txt`. They verify both the archive and the extracted binary against the manifest. Older releases and Unix hosts without gzip use the original binary.
+
 ### npm packages
 
 To test a release locally, place the five binaries from the workflow's `binaries` artifact in `dist/`. Use the version printed by `ada --version`, or `dev` for an untagged build.

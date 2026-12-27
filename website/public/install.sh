@@ -60,22 +60,38 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-printf 'Downloading %s\n' "$base/$asset"
-fetch "$base/$asset" "$tmp/$asset" || err "download failed: $base/$asset"
 fetch "$base/checksums.txt" "$tmp/checksums.txt" || err "download failed: $base/checksums.txt"
 
-want=$(awk -v a="$asset" '
-  { gsub(/\r/, " ") }
-  NF == 2 && ($2 == a || $2 == "*"a) { sum = tolower($1); matches++ }
-  END { if (matches > 1) exit 1; print sum }
-' "$tmp/checksums.txt") || err "checksum mismatch for $asset"
+checksum() {
+  awk -v a="$1" '
+    { gsub(/\r/, " ") }
+    NF == 2 && ($2 == a || $2 == "*"a) { sum = tolower($1); matches++ }
+    END { if (matches > 1) exit 1; print sum }
+  ' "$tmp/checksums.txt"
+}
+verify() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    got=$(sha256sum "$tmp/$1" | awk '{ print $1 }')
+  else
+    got=$(shasum -a 256 "$tmp/$1" | awk '{ print $1 }')
+  fi
+  [ "$got" = "$2" ] || err "checksum mismatch for $1"
+}
+
+want=$(checksum "$asset") || err "checksum mismatch for $asset"
 [ -n "$want" ] || err "checksums.txt has no entry for $asset"
-if command -v sha256sum >/dev/null 2>&1; then
-  got=$(sha256sum "$tmp/$asset" | awk '{ print $1 }')
-else
-  got=$(shasum -a 256 "$tmp/$asset" | awk '{ print $1 }')
+packed=$(checksum "$asset.gz") || err "checksum mismatch for $asset.gz"
+download=$asset
+if [ -n "$packed" ] && command -v gzip >/dev/null 2>&1; then
+  download=$asset.gz
 fi
-[ "$got" = "$want" ] || err "checksum mismatch for $asset"
+printf 'Downloading %s\n' "$base/$download"
+fetch "$base/$download" "$tmp/$download" || err "download failed: $base/$download"
+if [ "$download" != "$asset" ]; then
+  verify "$download" "$packed"
+  gzip -dc "$tmp/$download" > "$tmp/$asset" || err "cannot decompress $download"
+fi
+verify "$asset" "$want"
 
 mkdir -p "$DIR"
 [ ! -d "$DIR/ada" ] || err "$DIR/ada is a directory"

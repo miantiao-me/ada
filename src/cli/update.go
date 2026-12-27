@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -312,30 +314,9 @@ func installRelease(ctx context.Context, version string) error {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	base := releaseBase() + "/download/v" + url.PathEscape(version)
-	checksums, err := fetch(ctx, base+"/checksums.txt", 1<<20)
-	if err != nil && err != wire.ErrHTTPDecode {
+	bin, err := downloadRelease(ctx, version, name)
+	if err != nil {
 		return err
-	}
-	var expected string
-	for line := range strings.SplitSeq(string(checksums), "\n") {
-		f := strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' || r == '\r' })
-		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == name {
-			if expected != "" {
-				return fmt.Errorf("%s: checksum mismatch, not installed", name)
-			}
-			expected = f[0]
-		}
-	}
-	if expected == "" {
-		return fmt.Errorf("release v%s has no %s", version, name)
-	}
-	bin, err := fetch(ctx, base+"/"+name, 100<<20)
-	if err != nil && err != wire.ErrHTTPDecode {
-		return err
-	}
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(bin)) != strings.ToLower(expected) {
-		return fmt.Errorf("%s: checksum mismatch, not installed", name)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -346,6 +327,63 @@ func installRelease(ctx context.Context, version string) error {
 		return err
 	}
 	return installUpdateBinary(ctx, exe, bin)
+}
+
+func downloadRelease(ctx context.Context, version, name string) ([]byte, error) {
+	const limit = 100 << 20
+	base := releaseBase() + "/download/v" + url.PathEscape(version)
+	checksums, err := fetch(ctx, base+"/checksums.txt", 1<<20)
+	if err != nil && err != wire.ErrHTTPDecode {
+		return nil, err
+	}
+	sums := make(map[string]string)
+	for line := range strings.SplitSeq(string(checksums), "\n") {
+		f := strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' || r == '\r' })
+		if len(f) != 2 {
+			continue
+		}
+		file := strings.TrimPrefix(f[1], "*")
+		if file != name && file != name+".gz" {
+			continue
+		}
+		if sums[file] != "" {
+			return nil, fmt.Errorf("%s: checksum mismatch, not installed", file)
+		}
+		sums[file] = strings.ToLower(f[0])
+	}
+	if sums[name] == "" {
+		return nil, fmt.Errorf("release v%s has no %s", version, name)
+	}
+	file := name
+	if sums[name+".gz"] != "" {
+		file += ".gz"
+	}
+	data, err := fetch(ctx, base+"/"+file, limit)
+	if err != nil && err != wire.ErrHTTPDecode {
+		return nil, err
+	}
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != sums[file] {
+		return nil, fmt.Errorf("%s: checksum mismatch, not installed", file)
+	}
+	if file == name {
+		return data, nil
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	bin, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(bin) > limit {
+		return nil, errors.New("download exceeds limit")
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(bin)) != sums[name] {
+		return nil, fmt.Errorf("%s: checksum mismatch, not installed", name)
+	}
+	return bin, nil
 }
 
 func installUpdateBinary(ctx context.Context, exe string, bin []byte) error {

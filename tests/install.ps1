@@ -4,6 +4,7 @@ $ErrorActionPreference = "Stop"
 $payload = (Resolve-Path -LiteralPath $AssetPath).Path
 $asset = Split-Path -Leaf $payload
 $checksum = (Get-FileHash -Algorithm SHA256 -LiteralPath $payload).Hash
+$manifest = "$checksum  $asset"
 $env:ADA_VERSION = "v0.1.22"
 $env:ADA_RELEASES_URL = "https://release.invalid/releases"
 $installRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("Ada [install] " + [guid]::NewGuid())
@@ -15,8 +16,12 @@ $originalProcessPath = $env:Path
 function Invoke-WebRequest {
   param([switch] $UseBasicParsing, [string] $Uri, [string] $OutFile)
   switch -CaseSensitive ($Uri) {
-    "$base/$asset" { Copy-Item -LiteralPath $payload -Destination $OutFile }
-    "$base/checksums.txt" { Set-Content -LiteralPath $OutFile -Encoding ascii "$checksum  $asset" }
+    "$base/$asset" {
+      if ($manifest.Contains(".gz")) { throw "expected a compressed download" }
+      Copy-Item -LiteralPath $payload -Destination $OutFile
+    }
+    "$base/$asset.gz" { Copy-Item -LiteralPath "$payload.gz" -Destination $OutFile }
+    "$base/checksums.txt" { Set-Content -LiteralPath $OutFile -Encoding ascii $manifest }
     default { throw "unexpected request: $Uri" }
   }
 }
@@ -42,6 +47,15 @@ try {
   }
   Write-Host "installer kept the existing executable and backup directory"
 
+  $packed = (Get-FileHash -Algorithm SHA256 -LiteralPath "$payload.gz").Hash
+  $manifest = "$checksum  $asset`n$('0' * 64)  $asset.gz"
+  $failure = $null
+  try { & "$PSScriptRoot/../website/public/install.ps1" } catch { $failure = $_ }
+  if ($failure.Exception.Message -cne "ada install: checksum mismatch for $asset.gz" -or
+      (Get-Content -LiteralPath $exe) -cne "previous executable") {
+    throw "expected a bad gzip checksum to preserve the installed binary, got: $failure"
+  }
+  $manifest = "$checksum  $asset`n$packed  $asset.gz"
   Push-Location -LiteralPath $installRoot
   try {
     $env:ADA_INSTALL_DIR = "relative [install]"

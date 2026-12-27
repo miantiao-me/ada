@@ -26,21 +26,39 @@ $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("ada-install-" + [guid]::New
 $stage = $null
 New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
-  Write-Host "Downloading $base/$asset"
-  Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile "$tmp\$asset"
   Invoke-WebRequest -UseBasicParsing "$base/checksums.txt" -OutFile "$tmp\checksums.txt"
 
-  $want = $null
+  $sums = @{}
   foreach ($line in Get-Content -LiteralPath "$tmp\checksums.txt") {
     $f = -split $line
-    if ($f.Count -eq 2 -and ($f[1] -ceq $asset -or $f[1] -ceq "*$asset")) {
-      if ($want) { throw "ada install: checksum mismatch for $asset" }
-      $want = $f[0].ToLower()
+    if ($f.Count -ne 2) { continue }
+    $name = $f[1] -replace '^\*', ''
+    if ($name -cne $asset -and $name -cne "$asset.gz") { continue }
+    if ($sums.ContainsKey($name)) { throw "ada install: checksum mismatch for $name" }
+    $sums[$name] = $f[0]
+  }
+  if (-not $sums[$asset]) { throw "ada install: checksums.txt has no entry for $asset" }
+  $download = if ($sums["$asset.gz"]) { "$asset.gz" } else { $asset }
+  Write-Host "Downloading $base/$download"
+  Invoke-WebRequest -UseBasicParsing "$base/$download" -OutFile "$tmp\$download"
+  if ($download -ne $asset) {
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath "$tmp\$download").Hash -ne $sums[$download]) {
+      throw "ada install: checksum mismatch for $download"
+    }
+    $stream = [IO.File]::OpenRead("$tmp\$download")
+    $gzip = $null
+    try {
+      $gzip = [IO.Compression.GZipStream]::new($stream, [IO.Compression.CompressionMode]::Decompress)
+      $output = [IO.File]::Create("$tmp\$asset")
+      try { $gzip.CopyTo($output) } finally { $output.Dispose() }
+    } finally {
+      if ($gzip) { $gzip.Dispose() }
+      $stream.Dispose()
     }
   }
-  if (-not $want) { throw "ada install: checksums.txt has no entry for $asset" }
-  $got = (Get-FileHash -Algorithm SHA256 -LiteralPath "$tmp\$asset").Hash.ToLower()
-  if ($got -ne $want) { throw "ada install: checksum mismatch for $asset" }
+  if ((Get-FileHash -Algorithm SHA256 -LiteralPath "$tmp\$asset").Hash -ne $sums[$asset]) {
+    throw "ada install: checksum mismatch for $asset"
+  }
 
   New-Item -ItemType Directory -Force $dir | Out-Null
   $dir = (Resolve-Path -LiteralPath $dir).ProviderPath
