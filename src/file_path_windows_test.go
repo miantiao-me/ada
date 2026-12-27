@@ -68,8 +68,16 @@ func TestWindowsEmbeddedWorkspaceFollowsHostDirectory(t *testing.T) {
 			}
 			session, config := k.sessionForTurn(Session{ID: "fixture", CWD: tc.path}, second)
 			scope := Scope{Session: session, Config: config}
-			if !strings.EqualFold(session.CWD, tc.resumed) || !strings.EqualFold(scope.processDirectory(), tc.resumed) {
-				t.Fatalf("resumed workspace = %q, process directory = %q, want %q", session.CWD, scope.processDirectory(), tc.resumed)
+			// A host path can contain an 8.3 alias. Only the session resolves it.
+			resolved, err := filepath.EvalSymlinks(tc.resumed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.EqualFold(session.CWD, resolved) {
+				t.Fatalf("resumed workspace = %q, want %q", session.CWD, resolved)
+			}
+			if got := scope.processDirectory(); !strings.EqualFold(got, tc.resumed) {
+				t.Fatalf("process directory = %q, want %q", got, tc.resumed)
 			}
 			if scope.workspacePath() != tc.path {
 				t.Errorf("workspace spelling = %q, want %q", scope.workspacePath(), tc.path)
@@ -116,7 +124,10 @@ func TestWindowsStoreReopensVolumeRelativePaths(t *testing.T) {
 }
 
 func TestWindowsExistingPathResolvesLinkOnItsVolume(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	target := filepath.Join(dir, "project")
 	if err := os.Mkdir(target, 0755); err != nil {
 		t.Fatal(err)
