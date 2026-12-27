@@ -12,7 +12,7 @@ export async function markdownAssets() {
     const source = (await readFile("../docs/" + slug + ".md", "utf8"))
       .replaceAll(sourceInstallBase + "/install.", base + "/install.")
       .replace(/\]\(([\w-]+)\.md(#.*?)?\)/g, (_, name, hash = "") => {
-        const url = pages.includes(name) ? base + "/docs/" + name : site.repo + "/blob/main/docs/" + name + ".md"
+        const url = pages.includes(name) ? base + "/docs/" + name : site.repo + "/blob/master/docs/" + name + ".md"
         return "](" + url + hash + ")"
       })
       .replace(/\]\(#/g, "](" + base + "/docs/" + slug + "#")

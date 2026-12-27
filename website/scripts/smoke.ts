@@ -25,6 +25,7 @@ try {
   const guideIndex = await readFile("dist/client/llms.txt", "utf8")
   const full = await readFile("dist/client/llms-full.txt", "utf8")
   assert.ok(!guideIndex.includes("development.md"))
+  assert.ok(full.includes("https://github.com/miantiao-me/ada/blob/master/docs/development.md#build"))
   for (const file of chapters) {
     assert.ok(guideIndex.includes("/docs/" + file))
     assert.ok(full.includes(await readFile("dist/client/docs/" + file, "utf8")))
