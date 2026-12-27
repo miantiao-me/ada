@@ -18,6 +18,18 @@ function digest(data: Uint8Array) {
   return "sha512-" + createHash("sha512").update(data).digest("base64")
 }
 
+// Version metadata and tarballs can become visible at different times.
+async function fetchPublished(url: string) {
+  let response = await fetch(url)
+  for (let attempt = 0; response.status === 404 && attempt < 12; attempt++) {
+    await response.body?.cancel()
+    await setTimeout(Math.min(2 ** attempt, 30) * 1000)
+    response = await fetch(url)
+  }
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)
+  return response
+}
+
 // Only promote the entry point once every exact dependency is downloadable.
 for (const { name, version: packed, dist } of packages) {
   assert.equal(packed, version)
@@ -27,20 +39,16 @@ for (const { name, version: packed, dist } of packages) {
   const url = `${registry}/${name.replace("/", "%2f")}/${version}`
   let response = await fetch(url)
   if (response.status === 404) {
+    await response.body?.cancel()
     execFileSync("npm", ["publish", file, "--registry", registry, "--access", "public", "--tag", tag, "--ignore-scripts"], {
       stdio: "inherit",
     })
-    for (const delay of [1000, 2000, 4000, 8000, 16000]) {
-      await setTimeout(delay)
-      response = await fetch(url)
-      if (response.ok) break
-    }
+    response = await fetchPublished(url)
   }
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)
   const published = await response.json()
   assert.equal(published.dist.integrity, integrity, `${name}@${version} differs from the release artifact`)
-  const tarball = await fetch(published.dist.tarball)
-  if (!tarball.ok) throw new Error(`${published.dist.tarball}: HTTP ${tarball.status}`)
+  const tarball = await fetchPublished(published.dist.tarball)
   assert.equal(digest(await tarball.bytes()), integrity)
   console.log(`Verified ${name}@${version}`)
 }

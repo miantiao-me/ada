@@ -11,6 +11,7 @@ N=$(native "$T")
 export ADA_KEYCHAIN_FILE="$N/keys.json" XDG_DATA_HOME="$N/data" XDG_CONFIG_HOME="$N/config" XDG_CACHE_HOME="$N/cache" ADA_DB="$N/ada.db" ADA_OFFLINE=1 ADA_NO_UPDATE=1
 unset ADA_PROVIDER
 "$ADA" --version
+test "$("$ADA" --licenses)" = $'MIT\nApache-2.0\nUnicode-3.0\nICU\nBSD-3-Clause'
 if [ -n "${2:-}" ]; then [ "$("$ADA" --version)" = "ada $2" ] || { echo "expected version $2"; exit 1; }; fi
 mkdir -p "$T/w"
 cat > "$T/s.jsonl" <<'S'

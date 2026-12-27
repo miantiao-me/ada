@@ -47,6 +47,7 @@ usage:
   ada update [--check]             update Ada or show the package manager command
 
 flags:
+      --licenses       list bundled license names
   -s, --session <id>   resume a session          -c, --continue   resume the latest session
       --no-save        ephemeral session: in-memory store, nothing saved to disk
       --prompt-file <p> read one-shot prompt from a file (or - for stdin)
@@ -229,6 +230,9 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	}
 	if len(args) == 1 && (args[0] == "-v" || args[0] == "--version") {
 		return printCommandOutput(out, stderr, "ada "+ada.Version+"\n")
+	}
+	if len(args) == 1 && args[0] == "--licenses" {
+		return printCommandOutput(out, stderr, "MIT\nApache-2.0\nUnicode-3.0\nICU\nBSD-3-Clause\n")
 	}
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
 		return printCommandOutput(out, stderr, usage)

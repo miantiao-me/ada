@@ -12,23 +12,18 @@ const output = resolve(import.meta.dirname, "../build/npm")
 const packages: object[] = []
 const optionalDependencies: Record<string, string> = {}
 
-// Recreate the generated tree so read-only license copies and stale archives cannot leak into a retry.
+// Keep stale archives out of retries.
 rmSync(output, { recursive: true, force: true })
 
 function pack(manifest: { name: string } & Record<string, unknown>, files: Record<string, string>) {
   const dir = resolve(output, manifest.name.replace("@agili/", ""))
   mkdirSync(resolve(dir, "bin"), { recursive: true })
-  const contents = {
-    ...files,
-    LICENSE: resolve(source, "LICENSE"),
-    "upstream-LICENSE": resolve(source, "upstream-LICENSE"),
-  }
-  for (const [path, from] of Object.entries(contents)) {
+  for (const [path, from] of Object.entries(files)) {
     const dest = resolve(dir, path)
     copyFileSync(from, dest)
     if (path.startsWith("bin/")) chmodSync(dest, 0o755)
   }
-  const pkg = { ...manifest, version, files: Object.keys(contents) }
+  const pkg = { ...manifest, version, files: Object.keys(files) }
   writeFileSync(resolve(dir, "package.json"), JSON.stringify(pkg, null, 2) + "\n")
   const result = execFileSync(process.execPath, [
     process.env.npm_execpath!, "pack", "--ignore-scripts", "--json", "--pack-destination", output,
@@ -50,9 +45,6 @@ for (const target of ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "
     os: [os], cpu: [cpu],
   }, {
     [`bin/ada${suffix}`]: resolve(source, asset),
-    "esbuild-LICENSE": resolve(source, "esbuild-LICENSE"),
-    "moejs-LICENSE": resolve(source, "moejs-LICENSE"),
-    "moejs-THIRD_PARTY_NOTICES": resolve(source, "moejs-THIRD_PARTY_NOTICES"),
   })
   optionalDependencies[name] = version
 }

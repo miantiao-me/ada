@@ -54,11 +54,6 @@ jobs:
           build darwin arm64 ada-darwin-arm64
           build windows amd64 ada-windows-x64.exe
           build windows arm64 ada-windows-arm64.exe
-          cp LICENSE dist/LICENSE
-          cp third_party/UPSTREAM_LICENSE dist/upstream-LICENSE
-          cp third_party/esbuild/LICENSE dist/esbuild-LICENSE
-          cp third_party/moejs/LICENSE dist/moejs-LICENSE
-          cp third_party/moejs/THIRD_PARTY_NOTICES dist/moejs-THIRD_PARTY_NOTICES
       - name: Build release model catalog
         run: node website/scripts/models.ts dist/models.json
       - name: Pack npm distributions

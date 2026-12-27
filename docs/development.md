@@ -60,11 +60,11 @@ Set `ADA_MOCK_SCRIPT` to use scripted replies from a JSON Lines file smaller tha
 
 ## Releases
 
-A version tag such as `v2.0.0-beta.1` or `v2.0.0` sets the binary and npm versions. The release workflow runs the Linux end-to-end suite and tests both the standalone and npm installations on each of the five target platforms. GitHub Releases includes binaries, checksums, the update manifest, a model catalog snapshot and license notices. Deploy the homepage and documentation together from `website/dist/client/`.
+A version tag such as `v2.0.0-beta.1` or `v2.0.0` sets the binary and npm versions. The release workflow runs the Linux end-to-end suite and tests both the standalone and npm installations on each of the five target platforms. GitHub Releases includes binaries, checksums, the update manifest and a model catalog snapshot. Run `ada --licenses` to list license names. Deploy the homepage and documentation together from `website/dist/client/`.
 
 ### npm packages
 
-To test a release locally, place the five binaries and license files from the workflow's `binaries` artifact in `dist/`. Use the version printed by `ada --version`, or `dev` for an untagged build.
+To test a release locally, place the five binaries from the workflow's `binaries` artifact in `dist/`. Use the version printed by `ada --version`, or `dev` for an untagged build.
 
 ```sh
 npm run pack:cli -- 2.0.0-beta.1
