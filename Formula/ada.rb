@@ -4,7 +4,7 @@ class Ada < Formula
   license "MIT"
 
   head do
-    url "https://github.com/miantiao-me/ada.git", branch: "main"
+    url "https://github.com/miantiao-me/ada.git", branch: "master"
     depends_on "go" => :build
   end
 
@@ -18,18 +18,15 @@ class Ada < Formula
     on_intel { target = "linux-x64" }
   end
 
-  # Until the first stable release, only --HEAD is available.
-  release = ""
+  release = "2.0.0"
   checksums = {
-    "darwin-arm64" => "",
-    "linux-arm64"  => "",
-    "linux-x64"    => "",
+    "darwin-arm64" => "bcdfaaf1323292edcddf33848656e29e3188531355b8b6dcf976a40d3dd05665",
+    "linux-arm64"  => "0187c5423b2b95903ad8aaebdc3093453cffdef2c35bc8b19ef79a9bab786e30",
+    "linux-x64"    => "42a23f838f1f3ddd1b996ddc7aacff3b918033dcd71cb9560f8dbb2497ce6d8a",
   }
-  unless release.empty?
-    version release
-    url "https://github.com/miantiao-me/ada/releases/download/v#{release}/ada-#{target}", using: :nounzip
-    sha256 checksums.fetch(target)
-  end
+  version release
+  url "https://github.com/miantiao-me/ada/releases/download/v#{release}/ada-#{target}", using: :nounzip
+  sha256 checksums.fetch(target)
 
   def install
     if build.head?
