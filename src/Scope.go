@@ -55,6 +55,7 @@ type scopeTurnRoot struct {
 }
 
 type scopeState struct {
+	instructions directoryInstructions
 	reviewBlocks reviewBlockCount
 	mu           sync.Mutex
 	tools        map[string]wire.Tool // Plugin and MCP activations keep names. Their definitions can change during a turn.

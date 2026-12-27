@@ -6,6 +6,7 @@
 /.env.local
 *.db
 *.db-wal
+*.db.runs/
 *.db-shm
 node_modules/
 /website/dist/

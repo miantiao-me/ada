@@ -28,7 +28,7 @@ export function Snippet({ code, label }: { code: string; label: string }) {
 
   return <div className="snippet">
     <code ref={element}>{code.split(/(--[a-z-]+|install\.(?:sh|ps1))/g).map((part, i) => i % 2 ? <span key={i}>{part}</span> : part)}</code>
-    <button hidden={!hydrated} type="button" className="copy" onClick={copy} aria-label={`Copy ${label}`}>
+    <button disabled={!hydrated} type="button" className="copy" onClick={copy} aria-label={`Copy ${label}`}>
       <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5">
         <rect x="7" y="7" width="10" height="10" rx="2" /><path d="M13 5V3H3V13H5" />
       </svg>

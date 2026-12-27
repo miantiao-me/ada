@@ -667,7 +667,7 @@ for anchor in ("assistant", "tool_result"):
     messages = next(m for m in rows if m[-1].get("content") == "resume from " + anchor)
     results = {m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"}
     assert list(results) == ["interrupted_first", "interrupted_second"], results
-    error = "[tool error]\nno result was recorded for this call (interrupted)"
+    error = "[tool error]\nno result was recorded for this call (interrupted). The outcome is unknown. Verify side effects before retrying."
     assert results["interrupted_second"] == error, results
     if anchor == "assistant":
         assert results["interrupted_first"] == error, results
@@ -2024,6 +2024,7 @@ check "ACP preserves workspace paths and expands commands with session workspace
 
 # ---------------------------------------------------------------------------
 section "Sub-agents"
+python3 -I "$ROOT/tests/interruption.py" "$ADA" && ok "a killed parent recovers each pending or interrupted background report once" || bad "background report recovery"
 W="$T/wsa"; mkdir -p "$W"
 mock sa1 <<'EOF'
 {"text":"Delegating.","tools":[{"name":"agent","input":{"description":"slow survey","task":"Survey A.","type":"explore"}},{"name":"agent","input":{"description":"quick fix","task":"Do B."}}]}

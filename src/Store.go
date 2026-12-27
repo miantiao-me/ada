@@ -24,6 +24,7 @@ import (
 )
 
 type Store struct {
+	activityDir     string
 	db              *sql.DB
 	uri             string
 	ephemeral       bool
@@ -116,7 +117,15 @@ const storeSchema = `
 		snapshot_references INTEGER NOT NULL DEFAULT 1
 	);
 	CREATE INDEX IF NOT EXISTS idx_session_parent ON events(session_id,parent_id);
-	CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id,id);
+	CREATE TABLE IF NOT EXISTS ada_activity (
+        owner TEXT NOT NULL, pid INTEGER NOT NULL, session TEXT NOT NULL, parent TEXT NOT NULL,
+        state TEXT NOT NULL, anchor TEXT NOT NULL, PRIMARY KEY(owner,session)
+    );
+    CREATE TABLE IF NOT EXISTS ada_reports (
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL, parent TEXT NOT NULL, anchor TEXT NOT NULL, payload TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS ada_reports_parent ON ada_reports(parent);
+    CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id,id);
 	CREATE TABLE IF NOT EXISTS blobs (
 		hash TEXT PRIMARY KEY, size INTEGER NOT NULL, data BLOB NOT NULL
 	);
@@ -192,13 +201,18 @@ func OpenStore(path string) (*Store, error) {
 		} else if err := f.Close(); err != nil {
 			return nil, err
 		}
+		// Every alias of the database must share the same process locks.
+		path, err = ResolveExistingPath(path)
+		if err != nil {
+			return nil, storeOpenError{requested, err}
+		}
 		clean := filepath.ToSlash(path)
 		if !strings.HasPrefix(clean, "/") {
 			clean = "/" + clean
 		}
 		dsn = (&url.URL{Scheme: "file", Path: clean}).String()
 	}
-	store := &Store{uri: dsn, ephemeral: path == "" || path == ":memory:"}
+	store := &Store{activityDir: path + ".runs", uri: dsn, ephemeral: path == "" || path == ":memory:"}
 	if openErr != nil {
 		return store.openReadOnlyStore(openErr)
 	}

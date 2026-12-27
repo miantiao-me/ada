@@ -25,6 +25,6 @@
 .contents-toggle, .fallback-nav { display: none }
 
 @media (width < 48rem) {
-  .contents-toggle:not([hidden]) { display: grid; place-items: center; width: 2.5rem; height: 2.5rem }
+  .contents-toggle { display: grid; place-items: center; width: 2.5rem; height: 2.5rem }
   .fallback-nav, .fallback-nav a { display: block; padding-block: .5rem }
 }

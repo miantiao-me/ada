@@ -27,6 +27,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, ephemeral bool, in 
 		printNotice(stderr, u)
 	})
 	defer unsubscribe()
+	k.AttachSession(id)
 	printBanner(k, id, ephemeral, stderr)
 	approve := cliApproval(in, stderr)
 	scan := bufio.NewScanner(in)
@@ -52,11 +53,17 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, ephemeral bool, in 
 			case "/exit", "/quit":
 				return 0
 			case "/new", "/clear":
+				k.DetachSession(id)
 				id = ""
 				fmt.Fprintln(stderr, "new session")
 				continue
 			}
+			previous := id
 			if lineCommand(ctx, k, &id, command, arg, ephemeral, stderr) {
+				if previous != id {
+					k.DetachSession(previous)
+					k.AttachSession(id)
+				}
 				continue
 			}
 			if !kernelCommand(command, k.AvailableCommands(ctx)) {

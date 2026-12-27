@@ -4,12 +4,12 @@
 @font-face {
   font-family: "Archivo Variable";
   font-weight: 100 900;
-  font-display: swap;
+  font-display: optional;
   src: url("@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2");
 }
 @font-face {
   font-family: "IBM Plex Mono";
-  font-display: swap;
+  font-display: optional;
   src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2");
 }
 
@@ -25,6 +25,8 @@
   color: var(--ink);
   background: var(--paper);
   font: 100%/1.5 "Archivo Variable", sans-serif;
+  font-size-adjust: from-font;
+  scrollbar-gutter: stable;
   scroll-padding-top: calc(var(--bar) + 1.5rem);
   -webkit-font-smoothing: antialiased;
 }
@@ -133,7 +135,7 @@ code, pre { font-family: var(--mono) }
   color: white;
   min-block-size: 2.75rem;
 }
-.copy:not([hidden]) {
+.copy {
   flex: none;
   display: grid;
   place-items: center;
@@ -141,6 +143,7 @@ code, pre { font-family: var(--mono) }
   block-size: 2.75rem;
   border-radius: .25rem;
 }
+.copy:disabled, .contents-toggle:disabled { visibility: hidden }
 .copy svg { inline-size: 1.2rem }
 .copy:hover { background: #8883 }
 .copy:focus-visible { outline-color: currentColor; outline-offset: -2px }

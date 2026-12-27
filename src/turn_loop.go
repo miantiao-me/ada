@@ -229,6 +229,11 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 	var path []Event
 	var err error
 	if !reportTurn || manualCompaction {
+		if !manualCompaction {
+			if err := k.recoverReports(ctx, s.Session.ID); err != nil {
+				return fail(err)
+			}
+		}
 		path, err = k.Store.Events(s.Session.ID, true)
 		if err != nil {
 			return fail(err)
@@ -304,7 +309,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 	}
 	wrapReason := ""
 	stopFeedback := 0
-	nudgedEmpty := false
+	emptyRetries := 0
 	output := outputRecovery{effort: cfg.Effort}
 	budget := cfg.BudgetUSD
 	warnedBudget := false
@@ -423,6 +428,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 			}
 			// Live requests and resumed sessions reconcile the same stored branch.
 			path = events
+			s.state.instructions.restore(path)
 			req.Messages = s.addToolMessages(history(path))
 			refreshPrompt()
 			req.InputEstimate = estimateContext(path, req)
@@ -544,7 +550,11 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 		if !k.canAdvancePrompt(ctx, s) {
 			return fail(context.Canceled)
 		}
-		for overflow(err) && compaction.overflows < 2 && ctx.Err() == nil {
+		for overflow(err) {
+			state := recoveryState{attempts: compaction.overflows, cancelled: ctx.Err() != nil}
+			if state.next(contextExceeded) != compactRequest {
+				break
+			}
 			yieldReport()
 			scope.releaseModelResponse()
 			compaction.overflows++
@@ -602,7 +612,8 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 			if err := k.recordSkippedCalls(ctx, s, calls, res.InvalidInputs, cutOff, wrapReason); err != nil {
 				return fail(err)
 			}
-			retry := wrapReason == "" && output.clipped < maxOutputCutoffs && (len(calls) > 0 || step+1 < maxSteps)
+			state := recoveryState{attempts: output.clipped, cancelled: ctx.Err() != nil}
+			retry := wrapReason == "" && (len(calls) > 0 || step+1 < maxSteps) && state.next(outputClipped) == continueOutput
 			if cutOff && (retry || len(calls) > 0) {
 				if err := addNote(continuationNote); err != nil {
 					return fail(err)
@@ -624,8 +635,9 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 			if r.Stop != "end_turn" || step+1 >= maxSteps {
 				return r
 			}
-			if !nudgedEmpty && !hasText {
-				nudgedEmpty = true
+			state := recoveryState{attempts: emptyRetries, cancelled: ctx.Err() != nil}
+			if !hasText && state.next(emptyReply) == nudgeEmpty {
+				emptyRetries++
 				s.Update(Update{Kind: "notice", Text: "the model returned an empty response; asking it to continue"})
 				if err := addNote("Your last response was empty. Continue with the task, or give your final answer."); err != nil {
 					return fail(err)

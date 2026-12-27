@@ -102,7 +102,7 @@ func (env environment) writeSkillPrompt(out *strings.Builder, cwd string, skills
 	out.WriteString("</skills>")
 }
 
-func SkillStatus(cwd string, c Config, out io.Writer) {
+func SkillStatus(cwd string, c Config, out io.Writer) int {
 	d := discoverSkills(cwd, c, nil)
 	workspace := c.startupWorkspace(cwd)
 	shared := "on"
@@ -127,6 +127,7 @@ func SkillStatus(cwd string, c Config, out io.Writer) {
 	for _, issue := range d.issues {
 		fmt.Fprintf(out, "            warn: %s: %s\n", shortSkillPath(issue.path, workspace, home), issue.message)
 	}
+	return len(d.issues)
 }
 
 func shortSkillPath(path, cwd, home string) string {

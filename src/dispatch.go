@@ -309,6 +309,9 @@ func (k *Kernel) executeCalls(ctx context.Context, s Scope, calls []wire.Block, 
 			return 0, startBackground, err
 		}
 	}
+	if err := k.flushInstructions(ctx, s); err != nil {
+		return 0, startBackground, err
+	}
 	return stuck, startBackground, ctx.Err()
 }
 

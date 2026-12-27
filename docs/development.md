@@ -31,9 +31,17 @@ go build -modfile=build/ada.mod -trimpath -o build/ada.exe ./cmd/ada
 
 Set `VERSION` on the Make command line to stamp a build. Run `make prepare` to generate `build/ada.mod` with the patched MoeJS dependency. For cross-compilation, set `GOOS` and `GOARCH`, then run `CGO_ENABLED=0 go build -modfile=build/ada.mod ./cmd/ada`. See [Platforms](platforms.md) for the release targets.
 
+## Performance and compatibility
+
+`make bench-startup` times local startup and ACP initialization. `make bench` also measures file tools, session lists, history loading and continuation with a scripted model. Results go to `build/bench.json` and `build/bench-go.txt`. The initial prompt estimate uses one token per four UTF-8 bytes of system and tool definitions. CI publishes results for review.
+
+Run `make bench-check BASELINE=path/to/previous.json` on the same host and build settings. The comparison allows 20% for median time, 15% for peak resident memory, 5% for binary size and 10% for estimated initial tokens.
+
+Run `python3 tests/compat.py build/ada /path/to/previous/ada` to check upgrade and rollback using isolated databases, branched conversations, sub-agents, summaries and portable checkpoints.
+
 ## Website and documentation
 
-The homepage and documentation share one TanStack Start app in `website/`. Fumadocs uses the first heading of each `docs/*.md` file as its page title. Keep relative Markdown links so they work on GitHub too. `development.md` stays in the repository.
+The homepage and documentation share one TanStack Start app in `website/`. Fumadocs uses the first heading of each `docs/*.md` file as its page title. Keep relative Markdown links so they work on GitHub too. `development.md` stays in the repository. The website build exposes the public chapters as `/docs/<slug>.md`, with an index at `/llms.txt` and the complete text at `/llms-full.txt`.
 
 Use Node.js 24 and npm from the repository root.
 

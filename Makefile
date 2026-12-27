@@ -8,7 +8,7 @@ endif
 LDFLAGS := -X github.com/miantiao-me/ada/src.Version=$(VERSION)
 MODFILE := -modfile=build/ada.mod
 
-.PHONY: prepare build test staticcheck smoke e2e
+.PHONY: prepare build test staticcheck smoke e2e bench bench-startup bench-check
 prepare:
 	GOOS="$$(go env GOHOSTOS)" GOARCH="$$(go env GOHOSTARCH)" go run ./third_party/moejs
 
@@ -31,3 +31,15 @@ smoke: build
 
 e2e: build
 	bash tests/e2e.sh ./build/$(BIN)
+
+bench: build
+	python3 benchmarks/run.py --binary build/$(BIN)
+	go test $(MODFILE) -bench . -benchmem ./benchmarks > build/bench-go.txt
+	cat build/bench-go.txt
+
+bench-startup: build
+	python3 benchmarks/run.py --binary build/$(BIN) --startup --output build/bench-startup.json
+
+bench-check: build
+	@test -n "$(BASELINE)" || (echo "Set BASELINE to a prior bench.json"; exit 2)
+	python3 benchmarks/run.py --binary build/$(BIN) --baseline "$(BASELINE)" --output build/bench-check.json

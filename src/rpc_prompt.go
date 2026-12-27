@@ -62,6 +62,7 @@ func (r *rpc) activate(ctx context.Context, session Session, commandCWD string, 
 	}
 	fast := cfg.FastMode()
 	ctx, cancel := context.WithCancel(ctx)
+	r.k.AttachSession(session.ID)
 	r.sessions[session.ID] = &rpcSession{
 		ctx: ctx, cancel: cancel, commandCWD: commandCWD, base: cfg,
 		config: Prompt{Model: model, Effort: cfg.Effort, Fast: &fast},
@@ -97,6 +98,7 @@ func (r *rpc) deactivate(sid string, session *rpcSession) {
 		}
 	}
 	delete(r.sessions, sid)
+	r.k.DetachSession(sid)
 	r.k.cancelSessionAndChildren(sid)
 	session.cancel()
 	r.mu.Lock()

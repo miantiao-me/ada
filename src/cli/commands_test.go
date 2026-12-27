@@ -882,17 +882,105 @@ func TestMCPCommandAdvertisesClientVersionAndProtocolCapabilities(t *testing.T) 
 	}
 }
 
+func TestDoctorIsolatesBrokenDatabase(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	if err := os.WriteFile("broken.db", []byte("invalid sqlite"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, sessions := range []bool{false, true} {
+		args := []string{"--db", "broken.db", "doctor", "runtime", "--json"}
+		want := 0
+		if sessions {
+			args = append(args, "sessions")
+			want = 1
+		}
+		var out, stderr strings.Builder
+		code := Run(t.Context(), args, nil, &out, &stderr)
+		var d ada.Diagnostics
+		if err := json.Unmarshal([]byte(out.String()), &d); err != nil || code != want || len(d.Checks) != 1+want || d.Checks[0].Status != "ok" || sessions && (d.Checks[1].Status != "error" || d.Checks[1].Suggestion == "") {
+			t.Fatalf("exit=%d out=%q stderr=%q", code, &out, &stderr)
+		}
+	}
+}
+
+func TestDoctorChecksPluginsIndependentlyOfMCP(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	if err := os.MkdirAll(".ada/plugins", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(".ada/mcp.json", []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(".ada/plugins/broken.js", []byte("function broken("), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr strings.Builder
+	code := Run(t.Context(), []string{"--no-save", "doctor", "plugins", "--deep", "--json"}, nil, &out, &stderr)
+	if code != 1 || !strings.Contains(out.String(), "1 failed to load") || strings.Contains(out.String(), "mcp.json") {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+}
+
+func TestMCPDiagnosticsHideURLSecrets(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, r.URL.Path, http.StatusBadRequest) }))
+	defer server.Close()
+	if err := os.Mkdir(".ada", 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf(`{"servers":{"fixture":{"url":"%s/mcp/path-secret?key=query-secret#fragment-secret"}}}`, server.URL)
+	if err := os.WriteFile(filepath.Join(".ada", "mcp.json"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"mcp", "list", "--json"}, {"doctor", "mcp", "--json"}, {"doctor", "mcp", "--deep", "--json"}} {
+		var out, stderr strings.Builder
+		code := Run(t.Context(), append([]string{"--no-save"}, args...), nil, &out, &stderr)
+		if !json.Valid([]byte(out.String())) || !strings.Contains(out.String(), server.URL) || strings.Contains(out.String()+stderr.String(), "-secret") {
+			t.Errorf("%v: exit=%d out=%q stderr=%q", args, code, &out, &stderr)
+		}
+	}
+}
+
+func TestManagementJSON(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	for _, args := range [][]string{{"doctor", "runtime", "sessions", "--json"}, {"sessions", "--json"}, {"mcp", "list", "--json"}, {"models", "--output-format", "json"}} {
+		var out, stderr strings.Builder
+		code := Run(t.Context(), append([]string{"--no-save"}, args...), nil, &out, &stderr)
+		if code != 0 || !json.Valid([]byte(out.String())) {
+			t.Fatalf("%v: exit=%d stdout=%.500q stderr=%q", args, code, out.String(), stderr.String())
+		}
+		if args[0] == "doctor" {
+			var report ada.Diagnostics
+			if err := json.Unmarshal([]byte(out.String()), &report); err != nil || len(report.Checks) != 2 || report.Status != "ok" {
+				t.Fatal(out.String(), err)
+			}
+		}
+	}
+}
+
 func TestDoctorLoadsStartupModelFromTheRegistry(t *testing.T) {
 	isolateModelCommandTest(t)
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
 		_, _ = io.WriteString(w, modelRegistry)
 	}))
 	defer server.Close()
 	t.Setenv("ADA_MODELS_URL", server.URL)
 
 	var out, stderr strings.Builder
-	code := Run(t.Context(), []string{"--no-save", "-m", "available", "doctor"}, nil, &out, &stderr)
-	if code != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "model       fixture/available · openai-completions · effort n/a\n") {
+	code := Run(t.Context(), []string{"--no-save", "-m", "available", "doctor", "models", "--json"}, nil, &out, &stderr)
+	if code != 1 || requests.Load() != 0 || !strings.Contains(out.String(), "unknown model") {
+		t.Fatalf("offline: %d %s %s", code, &out, &stderr)
+	}
+	out.Reset()
+	stderr.Reset()
+	code = Run(t.Context(), []string{"--no-save", "-m", "available", "doctor", "--deep"}, nil, &out, &stderr)
+	if code != 1 || !strings.Contains(out.String(), "credential  missing:") || stderr.Len() != 0 || !strings.Contains(out.String(), "model       fixture/available · openai-completions · effort n/a\n") {
 		t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, out.String(), stderr.String())
 	}
 }

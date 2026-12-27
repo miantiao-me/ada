@@ -596,6 +596,15 @@ func (c *Config) SetModel(ctx context.Context, requested string) (ModelSpec, err
 	return c.setModel(ctx, requested, false)
 }
 
+func (c *Config) CheckLocalModel() error {
+	if c.usesMockFallback(c.Model) {
+		return nil
+	}
+	ref, ok := ResolveModel(*c, c.Model)
+	_, err := c.selectModel(c.Model, ref, ok)
+	return err
+}
+
 func (c *Config) setModel(ctx context.Context, requested string, lazyCatalog bool) (ModelSpec, error) {
 	if !lazyCatalog || !c.hasExactModel(requested) {
 		_ = c.applyCatalog()
@@ -606,6 +615,10 @@ func (c *Config) setModel(ctx context.Context, requested string, lazyCatalog boo
 			ref, ok = resolveModel(*c, requested)
 		}
 	}
+	return c.selectModel(requested, ref, ok)
+}
+
+func (c *Config) selectModel(requested, ref string, ok bool) (ModelSpec, error) {
 	if !ok {
 		return ModelSpec{}, fmt.Errorf("unknown model %q (try `ada models`, or use provider/model)", requested)
 	}

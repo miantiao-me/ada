@@ -404,6 +404,7 @@ func (k *Kernel) startSessionLocked(ctx context.Context, activity *sessionActivi
 			<-begin
 		}
 		r := k.runTurn(ctx, &s, p, reportTurn, reports, nil)
+		k.finishActivity(id)
 		cancel(errTurnFinished)
 		s.completeTurn(&r, func() {
 			k.mu.Lock()
@@ -479,6 +480,7 @@ func (k *Kernel) emitTurnStart(s Scope, eventID, text string) {
 		k.runPendingPluginTimers(k.ctx)
 		k.flushTitles(s.activity)
 	}
+	k.track(s.Session.ID, "", "running", eventID)
 	s.Update(Update{Kind: "turn_start", Text: eventID, Raw: text})
 }
 

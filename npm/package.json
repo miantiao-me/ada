@@ -9,6 +9,10 @@
     "url": "git+https://github.com/miantiao-me/ada.git"
   },
   "type": "module",
+  "exports": {
+    "./sdk": { "types": "./sdk.d.ts", "import": "./sdk.js" },
+    "./package.json": "./package.json"
+  },
   "bin": {
     "ada": "bin/ada.js"
   },

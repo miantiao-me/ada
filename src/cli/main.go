@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +27,7 @@ usage:
   ada [flags] -p "prompt"          one-shot: run a turn, print the answer, exit
   ada [flags] --prompt-file <path> one-shot: read the prompt from a file (or - for stdin)
         [--output-format text|json|stream-json] [--file file ...] [--image file ...]
-  ada sessions                     list recent sessions
+  ada sessions [--live]            list recent or live sessions
   ada log [session]                show a session's event tree (● on head path, ◉ head)
   ada rewind <event> [-s session] [--no-files] [--force]
                                   move the head to an earlier event and restore the files
@@ -43,7 +44,9 @@ usage:
   ada logout <codex|grok>          sign out of a subscription
   ada usage [codex] [--json]       a subscription's usage limits
   ada models [query] [--refresh]   list models (built-in + ada's catalog); --refresh re-downloads
-  ada doctor                       report sandbox, runtime and config status
+  ada doctor [area ...] [--deep]   check models, mcp, plugins, skills, sandbox, sessions, runtime
+                                  --deep also connects to servers and runs plugins
+  add --json to doctor, sessions, log, models or mcp list for structured output
   ada update [--check]             update Ada or show the package manager command
 
 flags:
@@ -254,6 +257,19 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		return usageError(err)
 	}
 	switch opt.command {
+	case "doctor", "models", "sessions", "log", "mcp":
+		if opt.command == "mcp" && len(opt.args) > 0 && opt.args[0] != "list" && opt.args[0] != "--json" {
+			break
+		}
+		if slices.Contains(opt.args, "--json") {
+			opt.output = "json"
+			opt.args = slices.DeleteFunc(opt.args, func(arg string) bool { return arg == "--json" })
+		}
+		if opt.output == "stream-json" {
+			return usageError(errors.New("use --json for management commands"))
+		}
+	}
+	switch opt.command {
 	case "help":
 		return printCommandOutput(out, stderr, usage)
 	case "version":
@@ -338,11 +354,16 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}
 	case "mcp":
 		kernelOptions.SkipMCPConfig = len(opt.args) > 0 && isMCPHelp(opt.args[0])
-	case "models", "doctor", "replay":
+	case "models", "replay":
 		kernelOptions.LazyModelCatalog = opt.command == "models"
 		kernelOptions.ModelContext = ctx
 	}
-	k, err := ada.OpenWithOptions(cwd, opt.db, cfg, kernelOptions)
+	db := opt.db
+	if opt.command == "doctor" {
+		// The sessions check opens the configured database and reports any failure in-band.
+		db = ":memory:"
+	}
+	k, err := ada.OpenWithOptions(cwd, db, cfg, kernelOptions)
 	if err != nil {
 		if opt.command == "models" && ctx.Err() == context.Canceled {
 			return 130
@@ -389,12 +410,21 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}
 		return 0
 	case "doctor":
-		return finish(k.Doctor(ctx, opt.db, out))
+		return runDoctor(ctx, k, opt, out, stderr)
 	case "acp":
 		unsubscribe := startPlugins()
 		defer unsubscribe()
 		return finish(k.RPC(ctx, in, out))
 	case "sessions":
+		if len(opt.args) == 1 && opt.args[0] == "--live" {
+			return finish(liveSessions(k, out, opt.output == "json"))
+		}
+		if len(opt.args) > 0 {
+			return usageError(errors.New("usage: ada sessions [--live] [--json]"))
+		}
+		if opt.output == "json" {
+			return finish(sessionJSON(k, out))
+		}
 		return finish(listSessions(k.Store, out, stderr))
 	case "rewind":
 		target, files, force := rewindOptions(opt.args)
@@ -428,9 +458,15 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}
 		return 0
 	case "log":
+		if len(opt.args) > 1 {
+			return usageError(errors.New("usage: ada log [session] [--json]"))
+		}
 		id := opt.session
 		if len(opt.args) > 0 {
 			id = opt.args[0]
+		}
+		if opt.output == "json" {
+			return finish(logJSON(k, id, out))
 		}
 		return finish(printTree(k.Store, id, out))
 	case "checkpoint":
@@ -444,8 +480,14 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}
 		return finish(checkpoint(ctx, k, opt.args, opt.db, out, stderr))
 	case "models":
-		return listModels(ctx, k.Config, opt.args, out, stderr)
+		return listModels(ctx, k.Config, opt.args, out, stderr, opt.output == "json")
 	case "mcp":
+		if opt.output == "json" {
+			if len(opt.args) > 1 || (len(opt.args) == 1 && opt.args[0] != "list") {
+				return usageError(errors.New("usage: ada mcp list [--json]"))
+			}
+			return finish(json.NewEncoder(out).Encode(k.MCPServers()))
+		}
 		return runMCPCommand(ctx, k, opt.args, out, stderr, finish)
 	case "replay":
 		if len(opt.args) == 0 {
@@ -510,6 +552,9 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			return finish(err)
 		}
 		id = s.ID
+		if k.Interrupted(id) {
+			fmt.Fprintln(stderr, "ada: the previous turn was interrupted. Check tool effects before continuing. No actions were retried.")
+		}
 		if !opt.modelSet {
 			if unavailable := k.ResumeModel(ctx, id, &k.Config); unavailable != "" {
 				fmt.Fprintf(stderr, "\x1b[2m[session was on %s, which is no longer available; using %s]\x1b[0m\n",

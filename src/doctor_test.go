@@ -92,7 +92,11 @@ func TestDoctorReportsConfiguredPathsAndLoadedPlugins(t *testing.T) {
 	writeConfigFixture(t, filepath.Join(plugins, "broken.js"), "function fixture(")
 	db := filepath.Join("state", "events.db")
 	var out bytes.Buffer
-	if err := k.Doctor(t.Context(), db, &out); err != nil {
+	report, err := k.Diagnose(t.Context(), db, nil, true)
+	if err != nil || report.Status != "error" {
+		t.Fatalf("broken plugin: %+v, %v", report, err)
+	}
+	if err := report.WriteText(&out); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
@@ -108,7 +112,7 @@ func TestDoctorReportsConfiguredPathsAndLoadedPlugins(t *testing.T) {
 	if runtime.GOOS == "windows" && !strings.Contains(out.String(), "sandbox     none (unsupported OS) (mode ") {
 		t.Errorf("doctor output missing Windows sandbox status:\n%s", &out)
 	}
-	if strings.Contains(out.String(), "broken.js") || strings.Contains(out.String(), "failed to load") {
+	if strings.Contains(out.String(), "broken.js") {
 		t.Errorf("doctor reported a failed plugin in the startup summary:\n%s", &out)
 	}
 }
@@ -134,7 +138,7 @@ func TestDoctorTracksSelectedCredentials(t *testing.T) {
 			env: []string{"LLM_STRING=" + customKey},
 			want: []string{
 				"credential  LLM_STRING\n",
-				"endpoint    https://fixture.invalid/[REDACTED:LLM_STRING]/v1\n",
+				"endpoint    https://fixture.invalid\n",
 				"secrets     2 value(s) tracked for redaction\n",
 			},
 			hidden: []string{customKey},

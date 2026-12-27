@@ -433,7 +433,7 @@ func TestPausedTurnSendsTheSameToolHistoryWhenRetriedAndResumed(t *testing.T) {
 	}
 	result := wire.Obj(results[0])
 	if result["tool_use_id"] != "toolu_fixture" || result["is_error"] != true ||
-		result["content"] != "no result was recorded for this call (interrupted)" {
+		result["content"] != "no result was recorded for this call (interrupted). The outcome is unknown. Verify side effects before retrying." {
 		t.Fatalf("unexpected interrupted tool result: %s", wire.JSON(result))
 	}
 	resume := wire.Arr(wire.Parse(requests[2])["messages"])

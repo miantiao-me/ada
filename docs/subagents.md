@@ -21,7 +21,7 @@ Ask for one in plain words ("use an explore agent to find where retries happen")
 
 A running sub-agent receives a follow-up at the start of its next model step. For a finished sub-agent, `to` and `task` start a turn in the existing session with the current agent profile.
 
-If you interrupt Ada while completed reports are waiting for the parent turn to finish, they stay queued until the next prompt or until another background report arrives.
+A completed background report can wait for the next parent prompt, even across a restart. The report stays on the branch that requested it. If Ada stops while a background job is queued or running, the next prompt reports that interruption. Check its work and use `to` with a new task to resume it explicitly.
 
 A fork receives its first task as the result of the parent's `agent` call. That result is part of the saved history and travels with the child in a checkpoint.
 

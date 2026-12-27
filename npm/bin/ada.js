@@ -1,27 +1,20 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process"
-import { createRequire } from "node:module"
+import { nativeBinary } from "../native.js"
 import { constants } from "node:os"
 
-const require = createRequire(import.meta.url)
-const { platform, arch, argv } = process
-const name = `@agili/ada-${platform}-${arch}`
-const { optionalDependencies, version } = require("../package.json")
+const { platform, argv } = process
 
 function fail(message) {
   console.error("ada: " + message)
   process.exit(1)
 }
 
-if (!optionalDependencies[name]) fail(`unsupported platform: ${platform}-${arch}`)
-
 let binary
 try {
-  const installed = require(`${name}/package.json`)
-  if (installed.version !== version) fail(`expected ${name}@${version}, found ${installed.version}`)
-  binary = require.resolve(`${name}/bin/${platform === "win32" ? "ada.exe" : "ada"}`)
-} catch {
-  fail(`missing ${name}@${version}. Reinstall ada with optional dependencies enabled (--include=optional).`)
+  binary = nativeBinary()
+} catch (error) {
+  fail(error.message)
 }
 
 function manager() {

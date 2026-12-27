@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
@@ -13,31 +14,55 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func (k *Kernel) MCPList(out io.Writer) {
+type MCPServerInfo struct {
+	Name      string `json:"name"`
+	Transport string `json:"transport"`
+	Target    string `json:"target"`
+	Tools     int    `json:"cached_tools"`
+	Auth      string `json:"auth"`
+}
+
+func diagnosticURL(value string) string {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return "[invalid URL]"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func (k *Kernel) MCPServers() []MCPServerInfo {
 	servers, _ := k.mcpConfig.forProject(k.CWD)
+	rows := make([]MCPServerInfo, 0, len(servers))
+	for _, s := range servers {
+		transport, target := "stdio", s.Config.Command
+		if s.Config.URL != "" {
+			transport, target = "http", diagnosticURL(s.Config.URL)
+		}
+		rows = append(rows, MCPServerInfo{s.name, transport, k.Config.Redact(target), k.Store.MCPToolCount(s.catalogPrefix(k.CWD)), mcpAuthStatus(s.name, s.Config)})
+	}
+	return rows
+}
+
+func (k *Kernel) MCPList(out io.Writer) {
+	servers := k.MCPServers()
 	if len(servers) == 0 {
 		fmt.Fprintln(out, "no MCP servers configured (.ada/mcp.json or ~/.config/ada/mcp.json)")
 		return
 	}
 	width := 4
 	for _, server := range servers {
-		width = max(width, len(server.name))
+		width = max(width, len(server.Name))
 	}
 	for _, server := range servers {
-		name, conf := server.name, server.Config
-		transport, target := "stdio", conf.Command
-		if conf.URL != "" {
-			transport, target = "http", conf.URL
-		}
 		cache := "not cached"
-		switch n := k.Store.MCPToolCount(server.catalogPrefix(k.CWD)); n {
+		switch n := server.Tools; n {
 		case 0:
 		case 1:
 			cache = "1 tool cached"
 		default:
 			cache = fmt.Sprintf("%d tools cached", n)
 		}
-		fmt.Fprintf(out, "%-*s  %-5s  %-16s  auth: %s\n%*s%s\n", width, name, transport, cache, mcpAuthStatus(name, conf), width+2, "", Redact(target))
+		fmt.Fprintf(out, "%-*s  %-5s  %-16s  auth: %s\n%*s%s\n", width, server.Name, server.Transport, cache, server.Auth, width+2, "", server.Target)
 	}
 }
 

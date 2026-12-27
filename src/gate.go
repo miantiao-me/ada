@@ -576,7 +576,7 @@ func (k *Kernel) authorizeTool(ctx context.Context, s Scope, name, arg, path, di
 		rules = nil
 	}
 	question.ToolID, question.Rules = s.toolCall.ID, rules
-	a := s.askPermission(ctx, question)
+	a := k.askPermission(ctx, s, question)
 	if afterReview && a != Deny {
 		s.countReviewBlock(false)
 	}
@@ -592,7 +592,9 @@ func (k *Kernel) authorizeTool(ctx context.Context, s Scope, name, arg, path, di
 	return nil
 }
 
-func (s Scope) askPermission(ctx context.Context, question Ask) Answer {
+func (k *Kernel) askPermission(ctx context.Context, s Scope, question Ask) Answer {
+	k.waitingForPermission(s.Session.ID, 1)
+	defer k.waitingForPermission(s.Session.ID, -1)
 	question.ID, question.Session = NewID("p"), s.Session.ID
 	question.Root, question.Parent, question.Agent, question.Depth = s.eventAddress()
 	question.cwd, question.nested = s.Session.CWD, s.nested

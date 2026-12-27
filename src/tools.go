@@ -41,7 +41,6 @@ type ToolResult struct {
 	note            string
 	source          string
 	usage           wire.Object
-	agentStop       string
 	startBackground backgroundStart
 	replayed        bool
 	rejected        bool
@@ -243,7 +242,12 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 		if err = k.authorize(ctx, s, b.Name, p, path.resolved, "", false); err != nil {
 			return failure(err)
 		}
-		return s.Config.env.readPath(s.Session.CWD, path.resolved, p, wire.Int(a["offset"]), wire.Int(a["limit"]))
+		_, warning := s.discoverInstructions(path.resolved)
+		result := s.Config.env.readPath(s.Session.CWD, path.resolved, p, wire.Int(a["offset"]), wire.Int(a["limit"]))
+		if warning != "" {
+			result.note = strings.TrimSpace(result.note + "\n" + warning)
+		}
+		return result
 	case "glob", "grep":
 		path, err := s.Config.env.resolvePath(s.Session.CWD, p)
 		if err != nil {
@@ -252,10 +256,16 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 		if err = k.authorize(ctx, s, b.Name, p, path, "", false); err != nil {
 			return failure(err)
 		}
+		_, warning := s.discoverInstructions(path)
+		search := globTool
 		if b.Name == "grep" {
-			return grepTool(ctx, s, path, a)
+			search = grepTool
 		}
-		return globTool(ctx, s, path, a)
+		result := search(ctx, s, path, a)
+		if warning != "" {
+			result.note = strings.TrimSpace(result.note + "\n" + warning)
+		}
+		return result
 	case "bash":
 		cmd := wire.Str(a["command"])
 		extra, err := s.extraWriteRoots(wire.Arr(a["write_paths"]))
@@ -497,6 +507,13 @@ func (k *Kernel) changeFile(ctx context.Context, s Scope, b wire.Block, file fil
 	}
 	if prepareErr != nil {
 		return failure(prepareErr)
+	}
+	found, warning := s.discoverInstructions(path)
+	if warning != "" {
+		return toolRejected("No changes made. " + warning)
+	}
+	if found {
+		return toolRejected("No changes made. Review the new directory AGENTS.md instructions, then issue the change again if appropriate.")
 	}
 	k.files.Lock()
 	defer k.files.Unlock()

@@ -2,6 +2,8 @@ import { createRootRoute, HeadContent, Outlet, Scripts, useRouterState } from "@
 import { NotFound } from "../components/not-found"
 import { site } from "../site"
 import appCss from "../styles/app.css?url"
+import archivo from "@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2?url"
+import plex from "@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2?url"
 
 export const Route = createRootRoute({
   head: () => ({
@@ -29,6 +31,7 @@ export const Route = createRootRoute({
     ],
     links: [
       { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
+      ...[archivo, plex].map(href => ({ rel: "preload", href, as: "font", type: "font/woff2", crossOrigin: "anonymous" as const })),
       { rel: "stylesheet", href: appCss },
     ],
   }),

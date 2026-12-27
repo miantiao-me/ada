@@ -35,7 +35,7 @@ type rpc struct {
 	nextApproval uint64
 	agentCalls   map[rpcToolRef]string
 	commandJobs  map[string]*rpcCommandJob
-	commandWG    sync.WaitGroup
+	asyncWG      sync.WaitGroup
 	inputClosed  bool
 	drained      chan struct{}
 }
@@ -60,7 +60,7 @@ func (k *Kernel) RPC(ctx context.Context, in io.Reader, out io.Writer) error {
 	}
 	defer func() {
 		cancel()
-		r.commandWG.Wait()
+		r.asyncWG.Wait()
 	}()
 	k.RefreshCatalogInBackground(nil)
 	reader := bufio.NewReader(in)
@@ -256,7 +256,7 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 	switch m {
 	case "authenticate", "session/load", "session/set_mode", "session/new", "session/list",
 		"session/resume", "session/close", "session/prompt", "session/cancel", "session/set_config_option",
-		"$/cancel_request", "_ada/models", "_ada/tree", "_ada/rewind", "_ada/checkpoint/export", "_ada/checkpoint/import":
+		"$/cancel_request", "_ada/cancel_tree", "_ada/models", "_ada/tree", "_ada/rewind", "_ada/checkpoint/export", "_ada/checkpoint/import":
 	default:
 		r.fail(id, -32601, "method not found: "+m, nil)
 		return
@@ -365,6 +365,29 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 	case "session/close":
 		r.closeSession(ctx, sid)
 		r.result(id, wire.Object{})
+	case "_ada/cancel_tree":
+		session := r.sessions[sid]
+		if session == nil {
+			notFound()
+			return
+		}
+		r.dropHeld(session, "cancelled")
+		unlock := r.lockHistory(ctx, sid)
+		idle := r.k.cancelSessionTree(sid)
+		unlock()
+		// The SDK can start a new prompt as soon as it receives the reply.
+		// Keep reading permission responses for other sessions while this one drains.
+		if idle == nil {
+			r.result(id, wire.Object{})
+			return
+		}
+		r.asyncWG.Go(func() {
+			select {
+			case <-idle:
+				r.result(id, wire.Object{})
+			case <-ctx.Done():
+			}
+		})
 	case "session/cancel":
 		session := r.sessions[sid]
 		if session == nil && !isChild() {
@@ -551,7 +574,7 @@ func (r *rpc) available(ctx context.Context, sid string, base []wire.Object) {
 	r.mu.Lock()
 	r.commandJobs[sid] = job
 	r.mu.Unlock()
-	r.commandWG.Go(func() {
+	r.asyncWG.Go(func() {
 		defer cancel()
 		prompts := r.k.mcpPromptCommands(ctx, scope)
 		var commands []wire.Object

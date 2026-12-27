@@ -1,3 +1,4 @@
+import { markdownAssets } from "./scripts/markdown.ts"
 import { readFile } from "node:fs/promises"
 import tailwindcss from "@tailwindcss/vite"
 import { tanstackStart } from "@tanstack/react-start/plugin/vite"
@@ -56,10 +57,14 @@ export default defineConfig({
     }),
     react(),
     {
-      name: "ada-installers",
+      name: "ada-static-assets",
       apply: "build",
-      applyToEnvironment: ({ name }) => name === "client" && !!site.url,
+      applyToEnvironment: ({ name }) => name === "client",
       async generateBundle() {
+        for (const [fileName, source] of await markdownAssets()) {
+          this.emitFile({ type: "asset", fileName, source })
+        }
+        if (!site.url) return
         for (const fileName of ["install.sh", "install.ps1"]) {
           const script = await readFile("public/" + fileName, "utf8")
           this.emitFile({ type: "asset", fileName, source: script.replaceAll(sourceInstallBase, () => site.installBase) })

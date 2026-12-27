@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile, execFileSync } from "node:child_process"
 import { once } from "node:events"
-import { createReadStream, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { copyFileSync, createReadStream, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -37,7 +37,7 @@ assert.ok(address && typeof address === "object")
 const url = `http://127.0.0.1:${address.port}`
 const temp = mkdtempSync(join(tmpdir(), "ada-npm-"))
 const env = {
-  ...process.env,
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^ADA_/i.test(key))),
   HOME: temp, USERPROFILE: temp,
   XDG_CONFIG_HOME: join(temp, "config"), XDG_DATA_HOME: join(temp, "data"),
   ADA_RELEASES_URL: "invalid", ADA_OFFLINE: "1",
@@ -51,6 +51,9 @@ try {
   assert.deepEqual(installed, new Set(["ada", `@agili/ada-${process.platform}-${process.arch}`]))
   const ada = process.platform === "win32" ? join(temp, "ada") : join(temp, "bin/ada")
   execFileSync("bash", ["tests/smoke.sh", ada.replaceAll("\\", "/"), expected], { stdio: "inherit", env })
+  await npm("install", "--prefix", temp, `ada@${version}`)
+  copyFileSync("npm/sdk.test.js", join(temp, "sdk.test.mjs"))
+  await promisify(execFile)(process.execPath, ["--test", "sdk.test.mjs"], { cwd: temp, env })
   const { stdout } = await npm("exec", "--yes", "--", `ada@${version}`, "update", "--check")
   assert.ok(stdout.includes(expected.includes("-") ? "npx ada@next" : "npx ada@latest"), stdout)
 } finally {

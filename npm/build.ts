@@ -51,6 +51,9 @@ for (const target of ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "
 
 pack({ ...cli, private: false, optionalDependencies }, {
   "bin/ada.js": "npm/bin/ada.js",
+  "native.js": "npm/native.js",
+  "sdk.js": "npm/sdk.js",
+  "sdk.d.ts": "npm/sdk.d.ts",
   "README.md": "README.md",
 })
 writeFileSync(resolve(output, "packages.json"), JSON.stringify(packages, null, 2) + "\n")

@@ -414,7 +414,7 @@ func (k *Kernel) approveProjectHook(ctx context.Context, s Scope, event, command
 		question.Rules = []string{"hook(" + cmd + ")"}
 	}
 	if s.Approve != nil {
-		switch s.askPermission(ctx, question) {
+		switch k.askPermission(ctx, s, question) {
 		case Always:
 			if len(question.Rules) > 0 {
 				k.rules.Lock()

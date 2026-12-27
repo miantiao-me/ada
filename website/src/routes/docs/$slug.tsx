@@ -36,7 +36,7 @@ export const Route = createFileRoute("/docs/$slug")({
 function DocsHeader() {
   const hydrated = useHydrated()
   return <Header menu={
-    <SidebarTrigger hidden={!hydrated} className="contents-toggle" aria-label="Contents">
+    <SidebarTrigger disabled={!hydrated} className="contents-toggle" aria-label="Contents">
       <svg width="22" height="22" viewBox="0 0 22 22" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
         <path d="M2 5H20M2 11H20M2 17H20" />
       </svg>

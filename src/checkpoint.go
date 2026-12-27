@@ -1046,20 +1046,35 @@ func EventSummaryWithLimit(e Event, limit int) string {
 	}
 }
 
-func (s *Store) Tree(session Session) (string, error) {
+type SessionTree struct {
+	Events   []Event
+	OnHead   map[string]bool
+	Children []Session
+}
+
+func (s *Store) TreeData(session Session) (SessionTree, error) {
 	events, err := s.Events(session.ID, false)
 	if err != nil {
-		return "", err
+		return SessionTree{}, err
 	}
 	// An imported branch can traverse events owned by another session.
 	onHead, err := s.eventPathIDs(session.Head)
 	if err != nil {
-		return "", err
+		return SessionTree{}, err
 	}
 	children, err := s.Children(session.ID)
 	if err != nil {
+		return SessionTree{}, err
+	}
+	return SessionTree{events, onHead, children}, nil
+}
+
+func (s *Store) Tree(session Session) (string, error) {
+	tree, err := s.TreeData(session)
+	if err != nil {
 		return "", err
 	}
+	events, onHead, children := tree.Events, tree.OnHead, tree.Children
 	var b strings.Builder
 	b.WriteString(renderEventTree(session, events, onHead))
 	if len(children) > 0 {

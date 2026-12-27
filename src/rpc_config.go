@@ -102,6 +102,9 @@ func rpcModels(cfg Config) []wire.Object {
 func (r *rpc) sessionInfo(id string) wire.Object {
 	session := r.sessions[id]
 	out := wire.Object{"sessionId": id, "configOptions": r.options(session)}
+	if r.k.Interrupted(id) {
+		out["_meta"] = wire.Object{"interrupted": true}
+	}
 	if r.protocol == 1 {
 		mode := cmp.Or(r.activePermissionMode(), session.base.PermissionMode)
 		out["modes"] = wire.Object{"currentModeId": mode, "availableModes": permissionOptions("id")}

@@ -54,7 +54,7 @@ func (b *historyBuilder) flushPending() {
 	blocks := make([]wire.Block, 0, len(b.pending))
 	for _, id := range b.pending {
 		blocks = append(blocks, wire.Block{Type: "tool_result", ToolID: id, IsError: true,
-			Content: "no result was recorded for this call (interrupted)"})
+			Content: "no result was recorded for this call (interrupted). The outcome is unknown. Verify side effects before retrying."})
 	}
 	b.pending = nil
 	b.messages = appendUser(b.messages, blocks...)

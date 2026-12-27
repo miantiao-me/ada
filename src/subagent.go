@@ -19,6 +19,7 @@ import (
 )
 
 type queuedAgentReport struct {
+	ticket     string
 	spawnEvent string
 	payload    wire.Object
 	settled    chan struct{}
@@ -490,6 +491,16 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 		cancel()
 		return failure(ErrBusy)
 	}
+	var ticket string
+	if background && !s.replay {
+		var err error
+		ticket, err = k.queueReport(s.Session.ID, child.ID, profile, description)
+		if err != nil {
+			k.mu.Unlock()
+			cancel()
+			return failure(err)
+		}
+	}
 	job := &agentJob{
 		ctx: subCtx, cancel: cancel, ready: make(chan struct{}), startAnnounced: make(chan struct{}),
 		state: agentQueued, background: background, session: child.ID, parentSession: s.Session.ID, parentTurn: s.state, resultPublished: s.toolResultPublished,
@@ -534,6 +545,7 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 	}
 	start := func() time.Time {
 		started := time.Now()
+		k.track(child.ID, s.Session.ID, "running", "")
 		childScope.Update(Update{Kind: "agent_start", Text: description, ToolName: profile, Raw: promptText})
 		return started
 	}
@@ -541,6 +553,7 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 	if !queued {
 		started = start()
 	} else if !resuming {
+		k.track(child.ID, s.Session.ID, "queued", "")
 		childScope.Update(Update{Kind: "agent_status", Text: "queued (subagent_max_parallel reached)", ToolName: profile})
 	}
 	deferStart := s.turnEvents != nil
@@ -556,7 +569,7 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 	} else if !deferStart {
 		s.releaseToolPreflight()
 	}
-	run := func(yield func(), publish func(ToolResult, chan struct{}) *reportAdmission) (result ToolResult) {
+	run := func(yield func(), publish func(queuedAgentReport) *reportAdmission) (result ToolResult) {
 		var admission *reportAdmission
 		if queued {
 			select {
@@ -673,10 +686,6 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 			stepLabel = "step"
 		}
 		childScope.completeTurn(&r, func() {
-			k.mu.Lock()
-			job.tasks = nil
-			job.state = agentDone
-			k.mu.Unlock()
 			usage, cost := r.Usage, r.Cost
 			elapsed := 0
 			if !started.IsZero() && !s.replay {
@@ -684,20 +693,36 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 			}
 			footer := fmt.Sprintf("[agent %s · %s · %d %s · %s · %s in (%s cached) / %s out · $%s · id %s]", label, r.Stop, r.Steps, stepLabel, shortDuration(elapsed), HumanTokens(usage.Input), HumanTokens(usage.CacheRead), HumanTokens(usage.Output), FormatDecimal(cost, 2), child.ID)
 			reportUsage := wire.Object{"steps": r.Steps, "tokens_in": usage.Input, "tokens_out": usage.Output, "cache_read": usage.CacheRead, "cost_usd": cost}
-			childScope.Update(Update{Kind: "agent_end", Text: r.Stop, ToolName: profile, IsError: !ok, TokensIn: usage.Input, TokensOut: usage.Output, Cost: cost})
+			result = ToolResult{Content: Redact(report), IsError: !ok, Child: child.ID, note: footer, source: "agent:" + profile, usage: reportUsage}
+			status := r.Stop
+			var queued queuedAgentReport
+			if publish != nil {
+				payload := wire.Object{"agent_id": child.ID, "agent": profile, "description": description, "status": status, "report": result.Content, "footer": footer, "usage": reportUsage}
+				queued = queuedAgentReport{ticket: ticket, spawnEvent: child.SpawnEvent, payload: payload, settled: childScope.reportSettled}
+				// A client may exit immediately after observing agent_end.
+				if ticket != "" {
+					if err := k.Store.finishReport(ticket, payload); err != nil {
+						status, ok = "error", false
+						s.Update(Update{Kind: "notice", Text: "Could not save pending agent report: " + s.redact(err.Error()), IsError: true})
+					}
+				}
+			}
+			k.mu.Lock()
+			job.tasks = nil
+			job.state = agentDone
+			k.mu.Unlock()
+			k.DetachSession(child.ID)
+			childScope.Update(Update{Kind: "agent_end", Text: status, ToolName: profile, IsError: !ok, TokensIn: usage.Input, TokensOut: usage.Output, Cost: cost})
 			childScope.releaseReplyCommit()
 			s.addUsage(usage, cost)
-			result = ToolResult{Content: Redact(report), IsError: !ok, Child: child.ID, note: footer, source: "agent:" + profile, usage: reportUsage, agentStop: r.Stop}
 			if publish != nil {
-				admission = publish(result, childScope.reportSettled)
+				admission = publish(queued)
 			}
 		})
 		return result
 	}
 	if background {
-		publishReport := func(r ToolResult, settled chan struct{}) *reportAdmission {
-			payload := wire.Object{"agent_id": child.ID, "agent": profile, "description": description, "status": r.agentStop, "report": r.Content, "footer": r.note, "usage": r.usage}
-			report := queuedAgentReport{spawnEvent: child.SpawnEvent, payload: payload, settled: settled}
+		publishReport := func(report queuedAgentReport) *reportAdmission {
 			k.mu.Lock()
 			defer k.mu.Unlock()
 			s.activity.pending--
@@ -849,6 +874,12 @@ func (k *Kernel) appendAgentReports(ctx context.Context, session string, reports
 		}
 	}()
 	for _, report := range reports {
+		if report.ticket != "" {
+			if err := k.Store.deliverReport(context.WithoutCancel(ctx), session, report.ticket, report.payload); err != nil {
+				return err
+			}
+			continue
+		}
 		if _, err := k.Store.Append(context.WithoutCancel(ctx), session, "agent_report", report.payload, 0, 0, true); err != nil {
 			return err
 		}

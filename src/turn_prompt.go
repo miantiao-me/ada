@@ -58,6 +58,11 @@ func (k *Kernel) appendPrompt(ctx context.Context, s Scope, p Prompt, typed stri
 	}
 	k.announcePlugins(storeContext, s)
 	generateTitle := k.nameSession(s, typed, p.command)
+	if s.Depth == 0 {
+		for _, owner := range k.interruptedOwners(s.Session.ID) {
+			k.Store.db.Exec("DELETE FROM ada_activity WHERE owner=? AND session=?", owner, s.Session.ID)
+		}
+	}
 	k.emitTurnStart(s, event.ID, p.Text)
 	if generateTitle != nil {
 		generateTitle()

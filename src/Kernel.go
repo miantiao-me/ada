@@ -21,6 +21,7 @@ const Upstream = "egoist/oi v0.1.22 (d5cdaf30068e34dd96c7ed71170bd7463a0bc8ae)"
 var ErrBusy = errors.New("session is running")
 
 type Kernel struct {
+	live               activityTracker
 	nextJob            uint64
 	rpcMCP             map[string]map[string]rpcServer
 	rpcMCPConnections  map[string]string
@@ -244,6 +245,7 @@ func (k *Kernel) Close() error {
 	k.mcp.Close()
 	k.pluginHTTP.transport.CloseIdleConnections()
 	k.llm.transport.CloseIdleConnections()
+	k.closeActivity()
 	return k.Store.Close()
 }
 
@@ -364,7 +366,7 @@ func (k *Kernel) cancelSessionAndChildren(id string) {
 	}
 }
 
-func (k *Kernel) cancelSessionTree(id string) {
+func (k *Kernel) cancelSessionTree(id string) <-chan struct{} {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for sid, activity := range k.sessionActivity {
@@ -382,6 +384,10 @@ func (k *Kernel) cancelSessionTree(id string) {
 			job.cancel()
 		}
 	}
+	if activity := k.sessionActivity[id]; activity != nil {
+		return activity.idle
+	}
+	return nil
 }
 
 // RequestCancel stops work across the kernel and returns a channel that closes when it settles.

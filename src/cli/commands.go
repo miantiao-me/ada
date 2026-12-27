@@ -212,7 +212,7 @@ func readCheckpointFile(path string) ([]byte, error) {
 	return data, err
 }
 
-func listModels(ctx context.Context, cfg ada.Config, args []string, out, stderr io.Writer) int {
+func listModels(ctx context.Context, cfg ada.Config, args []string, out, stderr io.Writer, structured bool) int {
 	query := ""
 	var all, refresh bool
 	for _, arg := range args {
@@ -263,6 +263,16 @@ func listModels(ctx context.Context, cfg ada.Config, args []string, out, stderr 
 		return 130
 	}
 	rows := ada.ModelChoices(cfg, query, all)
+	if structured {
+		items := make([]map[string]any, 0, len(rows))
+		for _, row := range rows {
+			items = append(items, map[string]any{"id": row.ID, "api": row.Spec.API, "context": row.Spec.Context, "max_output": row.Spec.MaxOutput, "reasoning": row.Spec.Reasoning, "images": row.Spec.Images, "cost": row.Spec.Cost, "current": row.ID == cfg.Model})
+		}
+		if err := json.NewEncoder(out).Encode(items); err != nil || len(items) == 0 {
+			return 1
+		}
+		return 0
+	}
 	if len(rows) == 0 {
 		fmt.Fprintln(stderr, "no models match (providers with a key in the environment are shown by default; --all for everything)")
 		return 1

@@ -96,7 +96,22 @@ During a conversation, use `/help` to list commands, `/model provider/model` to 
 
 When a tool needs permission, review the request and any proposed changes. Enter `y` to allow once, `a` to save the displayed rules when offered, or press Enter to deny. A pipe supplies prompts only. Structured output and runs without a terminal deny requests that require an interactive decision.
 
-`AGENTS.md` in the workspace (and in `~/.config/ada/`) is added to the system prompt.
+Ada includes the workspace and user (`~/.config/ada/`) `AGENTS.md` files in the system prompt. File tools pick up additional instructions from directories along the path to a file or a search root. If a change would be the first time the model sees those instructions, Ada pauses the change so the model can review them and submit it again. Directory instructions can use up to 32 KiB per file and 128 KiB in the current context. If a limit prevents Ada from loading the full rules, file edits pause until the rules fit. A shell command uses the workspace instructions. Ada does not parse paths out of shell scripts.
+
+## Diagnostics and sessions
+
+```sh
+ada doctor models sandbox --json
+ada doctor mcp plugins sessions --deep
+ada sessions --live --json
+ada log <session-id> --json
+```
+
+Choose any combination of `runtime`, `sessions`, `sandbox`, `models`, `skills`, `plugins` and `mcp`. The default checks use local configuration. In a trusted workspace, `--deep` can load plugins, contact configured MCP servers, resolve model names online and run SQLite's integrity check. JSON diagnostics include a status and message for each check. Warnings allow exit code 0. Failed checks return 1, invalid options return 2 and cancellation returns 130.
+
+`sessions --live` lists local processes using the same database, including sub-agents and sessions waiting for permission. Ephemeral sessions stay private. After a process interruption, check the effects of the last tool call before continuing with `ada -c` or `ada -s <id>`. Ada waits for your next prompt.
+
+Use `--json` or `--output-format json` with `doctor`, `sessions`, `log`, `models` and `mcp list`.
 
 ## Scripting
 
