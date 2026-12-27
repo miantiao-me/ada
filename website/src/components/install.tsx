@@ -1,5 +1,5 @@
 import { useHydrated } from "@tanstack/react-router"
-import { useEffect, useRef, useState } from "react"
+import { Fragment, useEffect, useRef, useState } from "react"
 import { site } from "../site"
 
 export function useInstallBase() {
@@ -39,13 +39,22 @@ export function Snippet({ code, label }: { code: string; label: string }) {
 
 export function Install() {
   const base = useInstallBase()
+  const prerelease = site.version.includes("-")
+  const brewFlags = site.version === "dev" || prerelease ? "--HEAD " : ""
+  const methods = [
+    ["npm", `npm install -g ada${prerelease ? "@next" : ""}`],
+    ["Homebrew", `brew tap miantiao-me/ada ${site.repo} &&\nbrew install ${brewFlags}miantiao-me/ada/ada`],
+    ["mise", prerelease
+      ? `mise use -g 'github:miantiao-me/ada[prerelease=true]@${site.version.slice(1)}'`
+      : "mise use -g github:miantiao-me/ada@latest"],
+    ["Shell", `curl -fsSL ${base}/install.sh | sh`],
+    ["PowerShell", `irm ${base}/install.ps1 | iex`],
+  ]
   return <fieldset className="install">
     <legend>Install Ada</legend>
-    <label><input type="radio" name="platform" value="npm" defaultChecked />npm</label>
-    <label><input type="radio" name="platform" value="unix" />macOS / Linux</label>
-    <label><input type="radio" name="platform" value="windows" />Windows</label>
-    <Snippet code={`npm install -g ada${site.version.includes("-") ? "@next" : ""}`} label="npm install command" />
-    <Snippet code={`curl -fsSL ${base}/install.sh | sh`} label="install command" />
-    <Snippet code={`irm ${base}/install.ps1 | iex`} label="PowerShell install command" />
+    {methods.map(([name, code]) => <Fragment key={name}>
+      <label><input type="radio" name="method" value={name} defaultChecked={name === "npm"} />{name}</label>
+      <Snippet code={code} label={name + " install command"} />
+    </Fragment>)}
   </fieldset>
 }

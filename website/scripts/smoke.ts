@@ -25,6 +25,14 @@ try {
   assert.match(await install(), /^npm install -g ada(@next)?$/)
   await page.focus('.install input:checked')
   await page.keyboard.press("ArrowRight")
+  const brew = await install()
+  assert.match(brew, /^brew tap miantiao-me\/ada https:\/\/github\.com\/miantiao-me\/ada &&\nbrew install (--HEAD )?miantiao-me\/ada\/ada$/)
+  await page.setViewport({ width: 320, height: 760 })
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await page.setViewport({ width: 390, height: 844 })
+  await page.keyboard.press("ArrowRight")
+  assert.match(await install(), /^mise use -g (github:miantiao-me\/ada@latest|'github:miantiao-me\/ada\[prerelease=true\]@[\w.-]+')$/)
+  await page.keyboard.press("ArrowRight")
   assert.match(await install(), /^curl -fsSL https?:\/\/.+\/install\.sh \| sh$/)
   await page.keyboard.press("ArrowRight")
   assert.match(await install(), /^irm https?:\/\/.+\/install\.ps1 \| iex$/)
@@ -65,6 +73,9 @@ try {
 
   // Every public article must also work on a direct visit without JavaScript.
   await page.setJavaScriptEnabled(false)
+  await page.goto(origin)
+  await page.click('.install label:has([value="Homebrew"])')
+  assert.equal(await install(), brew)
   for (const file of await readdir("../docs")) {
     if (!file.endsWith(".md") || file === "development.md") continue
     const title = (await readFile("../docs/" + file, "utf8")).split("\n")[0].slice(2).trim()
