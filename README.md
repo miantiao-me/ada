@@ -10,6 +10,19 @@ Install [Ada](https://ada.agi.li) with Node.js 22 or later, or run it directly w
 npm install -g ada
 ```
 
+With Homebrew on Apple silicon or Linux, add this repository as a tap and install the stable release. Before the first stable release, use `brew install --HEAD miantiao-me/ada/ada` for the second command.
+
+```sh
+brew tap miantiao-me/ada https://github.com/miantiao-me/ada &&
+brew install miantiao-me/ada/ada
+```
+
+With mise, install the latest stable binary on macOS, Linux or Windows.
+
+```sh
+mise use -g github:miantiao-me/ada@latest
+```
+
 To install a standalone binary on macOS or Linux, run
 
 ```sh
@@ -22,7 +35,7 @@ On Windows, use PowerShell.
 irm https://ada.agi.li/install.ps1 | iex
 ```
 
-Update an npm installation with `npm install -g ada@latest`. Standalone installers verify release checksums. Standalone builds check for updates daily or when you run `ada update`.
+Run `ada update` to see the upgrade command for your package manager. Standalone installers verify release checksums. Standalone builds check for updates daily or when you run `ada update`.
 
 ## Quick start
 

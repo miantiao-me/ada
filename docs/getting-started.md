@@ -10,6 +10,36 @@ npm install -g ada
 
 Keep optional dependencies enabled so npm can install the native binary for your platform. Update with `npm install -g ada@latest`. To pin a version in CI, use an exact version such as `npx --yes ada@2.0.0 --version`.
 
+### Homebrew
+
+On Apple silicon or Linux (x64 or arm64), use the Ada repository as a Homebrew tap.
+
+```sh
+brew tap miantiao-me/ada https://github.com/miantiao-me/ada &&
+brew install miantiao-me/ada/ada
+```
+
+The default installation uses a checksum-verified stable release. To build the current `main` branch, including before the first stable release, use `brew install --HEAD miantiao-me/ada/ada` after adding the tap. Homebrew installs Go for this build.
+
+Run `brew upgrade ada` to update or `brew uninstall ada` to remove the binary.
+
+### mise
+
+Install the latest stable release globally on [supported platforms](platforms.md).
+
+```sh
+mise use -g github:miantiao-me/ada@latest
+```
+
+Run `mise upgrade github:miantiao-me/ada` to update. To pin Ada for a project, add an exact release to the project's `mise.toml` and run `mise install`.
+
+```toml
+[tools]
+"github:miantiao-me/ada" = "2.0.0"
+```
+
+For a prerelease, use a version such as `{ version = "2.0.0-beta.1", prerelease = true }` in place of `"2.0.0"`. Homebrew and mise manage their own upgrades. Running `ada update` prints the corresponding command and leaves the installed binary intact.
+
 ### Standalone binary
 
 On macOS or Linux, run
