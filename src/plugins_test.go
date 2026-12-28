@@ -342,7 +342,7 @@ ada.registerTool({name: "wait_for_result"}, async (_, {session_id}) => {
 	})
 }
 
-func TestPluginLoadReportsSyntaxErrorFirst(t *testing.T) {
+func TestPluginLoadReportsSyntaxErrorLocation(t *testing.T) {
 	k, dir := mockKernel(t, "")
 	plugin := filepath.Join(dir, "invalid.js")
 	if err := os.WriteFile(plugin, []byte("// First line.\n\u0085"), 0600); err != nil {
@@ -350,9 +350,9 @@ func TestPluginLoadReportsSyntaxErrorFirst(t *testing.T) {
 	}
 	k.PluginPaths = []string{plugin}
 	notices := k.StartPlugins(t.Context())
-	want := "plugin invalid failed to load: SyntaxError: unexpected character"
+	want := "plugin invalid failed to load: invalid:2:1: SyntaxError:"
 	if !slices.ContainsFunc(notices, func(u Update) bool {
-		return u.Kind == "error" && u.IsError && u.Text == want
+		return u.Kind == "error" && u.IsError && strings.HasPrefix(u.Text, want)
 	}) {
 		t.Fatalf("plugin notices = %+v, want %q", notices, want)
 	}
@@ -454,9 +454,7 @@ ada.registerTool({name: "validation"}, async () => {
     try {
       await run();
     } catch (error) {
-      if (error instanceof Error && error.message.startsWith(text) &&
-          JSON.stringify(error) === JSON.stringify({message:error.message}) &&
-          error.stack.startsWith("    at __host_call (native)\n")) continue;
+      if (error instanceof Error && error.message.startsWith(text)) continue;
       throw new Error("unexpected rejection " + JSON.stringify(error) + "\n" + error.stack);
     }
     throw new Error("request unexpectedly started");

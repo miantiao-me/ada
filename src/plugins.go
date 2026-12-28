@@ -673,9 +673,7 @@ func (k *Kernel) codeMode(ctx context.Context, s Scope, code string) ToolResult 
 	}
 	defer iso.Close()
 	timeout := time.Duration(max(s.Config.CodemodeTimeout, 1)) * time.Millisecond
-	out, err := iso.CodeWithNotice(ctx, code, timeout, k.pluginHost(s, nil, PluginConfig{}), func(text string) {
-		s.Update(Update{Kind: "notice", Text: Redact(text), IsError: true})
-	})
+	out, err := iso.Code(ctx, code, timeout, k.pluginHost(s, nil, PluginConfig{}))
 	return ToolResult{Content: out.Format(err), IsError: err != nil}
 }
 

@@ -1,10 +1,10 @@
 # Plugins
 
-Use the plugins included with Ada or load a trusted JavaScript file. In a conversation, enter `/tools` to see available tools and `/plugins` to inspect loaded scripts and any disabled plugins.
+Use `/tools` to list tools and `/plugins` to inspect scripts, paths and disabled plugins.
 
 ## Official plugins
 
-The [profile](tasks.md#profiles-and-workspaces) you choose sets the initial tool list. To add local search to `tiny` and turn off shell commands across profiles, add these settings to `~/.config/ada/config.json`.
+Your [profile](tasks.md#profiles-and-workspaces) sets the initial tool list. To add search to `tiny` and disable shell tools across profiles, edit `~/.config/ada/config.json`.
 
 ```json
 {
@@ -28,25 +28,33 @@ The [profile](tasks.md#profiles-and-workspaces) you choose sets the initial tool
 | `builtin.history` | `history_search` |
 | `builtin.mcp` | `list_mcp_resources`, `read_mcp_resource` |
 
-Explicitly enabling a group can add tools to `tiny` or `research`. Custom tool lists, [permissions](permissions.md) and parent restrictions still apply. Keep `builtin.discovery` enabled to find tools on demand.
+Enabling a group can extend `tiny` or `research`. Custom tool lists, [permissions](permissions.md) and parent limits still apply. Keep `builtin.discovery` enabled for on-demand tools.
 
-You can also disable [model providers](providers.md#protocol-plugins). For example, setting `"provider.grok": { "enabled": false }` in `plugins` disables Grok sign-in, model listing, requests and usage checks. You can still sign out. Disabling `provider.responses` affects both ChatGPT and Grok subscriptions.
+Disable [protocols](providers.md#protocol-plugins) or accounts by key. Disabling `provider.grok` leaves sign-out available. Disabling `provider.responses` affects both ChatGPT and Grok.
 
 ## User plugins
 
-Only load scripts you trust. Plugins can run hooks, contact approved hosts, use models and start sub-agents. A profile limits available tools, but a script can still register hooks and timers.
+Load only trusted scripts. Plugins can register hooks and timers even with a limited tool list. They can also call models, contact approved hosts and start sub-agents.
 
-| Scope | Where to put a script |
+| Scope | Location |
 | --- | --- |
-| All projects | `~/.config/ada/plugins/` |
-| Current project | `.ada/plugins/` in the folder where you start Ada, after [project trust](security.md#trust-a-project) |
+| Personal | `~/.config/ada/plugins/` |
+| Project | `.ada/plugins/` in the launch directory after [project trust](security.md#trust-a-project) |
 | One run | `ada --plugin ./notes.js` |
 
-Use `ada --no-plugins` to skip external scripts and keep the official plugins. To apply changes to a script, type `/reload`. Ada stops the old script's timers and model calls. Sub-agents it already started can finish.
+To try a command, save this as `notes.js`. Run `ada --plugin ./notes.js` and enter `/brief README.md`.
+
+```js
+ada.registerCommand({ name: "brief", prompt: "Summarize $1 in three bullets." })
+```
+
+Use `--no-plugins` to skip external scripts. `/reload` stops old timers and model calls, then reloads scripts. Existing sub-agents can finish.
+
+Plugins and [Codemode](codemode.md) run on MoeJS. Use `try`/`finally` for cleanup and pass large IDs as strings. Numbers beyond `Number.MAX_SAFE_INTEGER` can lose digits and `JSON.rawJSON` is unavailable. Error messages and stack locations follow MoeJS.
 
 ## Settings
 
-Use the filename without `.js` as the key under `plugins`. For a plugin named `github.js` that needs a repository name and API access, your user configuration might include the following settings.
+For `github.js`, use `github` as the key. Save the token through stdin with `ada secret set github`.
 
 ```json
 {
@@ -61,19 +69,13 @@ Use the filename without `.js` as the key under `plugins`. For a plugin named `g
 }
 ```
 
-| Setting | What it controls |
-| --- | --- |
-| `enabled` | `false` skips a script in a plugins directory. An explicit `--plugin` flag still loads it. |
-| `options` | Plugin-specific settings. Later configuration files take precedence for each key. |
-| `net` | Hosts the plugin may contact. `example.com` includes subdomains. `*.example.com` covers subdomains only. |
-| `secrets` | A keychain entry or environment variable for each credential, with an optional prefix. Use `ada secret set github` with the token on stdin for the example above. |
+- `enabled: false` skips directory scripts. An explicit `--plugin` still loads the file.
+- `options` merge by key, with later settings winning.
+- `net` lists allowed hosts. `example.com` includes subdomains. `*.example.com` covers only subdomains. `--no-net` blocks plugin requests.
+- `secrets` accepts keychain or environment references with an optional prefix. Plaintext credentials are rejected.
 
-The example grants access to your user plugin. To grant network or secret access to a trusted project script named `github.js`, use `project:github` for those grants in your own settings. The same filename in a project does not inherit a user script's grants. Use the project's entry in `projects.json` to limit grants to that project.
-
-Grant network and credential access only in your own `config.json` or `projects.json`. Repository settings cannot grant either. Ada rejects plaintext credentials. Use `--no-net` to block outbound plugin requests.
+Grant hosts and secrets only in personal `config.json` or `projects.json`. A project script needs its own `project:github` grants even if filenames match. Use `projects.json` to restrict them to one project.
 
 ## Troubleshooting
 
-If a tool is missing, check `/plugins` for its script path and `/tools` for the current profile. Run `ada doctor plugins` to check configuration. In a trusted folder, `ada doctor plugins --deep` also loads scripts.
-
-To compare two plugin versions against a saved session, run `ada replay SESSION_ID --plugin a.js --vs b.js`. Ada compares the recorded conversation, tool results and policy decisions. Add `--deep` to include sub-agents.
+Run `ada doctor plugins` to check settings. Add `--deep` in a trusted folder to load scripts. Compare recorded behavior with `ada replay SESSION_ID --plugin a.js --vs b.js`. Add `--deep` to include sub-agents.

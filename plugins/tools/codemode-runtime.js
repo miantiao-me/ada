@@ -20,19 +20,8 @@
   globalThis.tools = new Proxy(Object.create(null), {
     get: (_, name) => name === "call" ? invoke : (typeof name === "string" && name !== "then" ? (input) => invoke(name, input) : undefined),
   });
-})(__host_sync, __host_call);
-delete globalThis.__host_sync; delete globalThis.__host_call;
-delete globalThis.setTimeout; delete globalThis.clearTimeout;
-delete globalThis.setInterval; delete globalThis.clearInterval;
-(() => {
-  const then = Function.prototype.call.bind(Promise.prototype.then);
-  const stringify = JSON.stringify;
-  return (promise, resolve, reject) => then(promise, (value) => {
-    let text;
-    try { text = stringify(value); } catch (error) {
-      resolve(undefined, error);
-      return;
-    }
-    resolve(text);
-  }, reject);
-})()
+  delete globalThis.setTimeout; delete globalThis.clearTimeout;
+  delete globalThis.setInterval; delete globalThis.clearInterval;
+  delete globalThis.setImmediate; delete globalThis.clearImmediate;
+  return Promise.prototype.then;
+})

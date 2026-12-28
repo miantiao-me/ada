@@ -2,24 +2,25 @@
 
 ## Project instructions
 
-Put project conventions in `AGENTS.md` in the workspace. Put personal instructions in `~/.config/ada/AGENTS.md`. Ada includes both when starting a conversation.
+Put shared instructions in the workspace's `AGENTS.md` and personal instructions in `~/.config/ada/AGENTS.md`. Ada reads both at startup.
 
-File tools also load instructions from directories along the path to a file or search root. If an edit reveals new instructions, Ada pauses so the model can read them before trying again. Keep each file within 32 KiB and the combined instructions within 128 KiB. Edits pause if the rules exceed these limits.
-
-Shell commands use the workspace instructions. Ada does not inspect paths inside shell scripts.
+File tools also load instructions along the path to a file or search root. Edits pause for new rules or if instructions exceed 32 KiB per file or 128 KiB total. Shell commands use workspace instructions only.
 
 ## Mentions
 
-- `@path` attaches a file. `@path:10-20` attaches a range, `@dir/` a listing, `@image.png` the image.
-- Use `@"my notes.md"` for paths with spaces. Put the line range inside the quotes, as in `@"my notes.md:10-20"`.
-- Use `ada --file <path> -p <prompt>` if the path contains both whitespace and a double quote, or the file name ends in a line range such as `#L2`.
-- Up to 20 files and 1 MB are attached. Files a `read(...)` deny rule covers are skipped.
-- In a resumed session, relative paths you type resolve from the session's saved directory. Use an absolute path to attach a file from another directory.
+| Attach | Example |
+| --- | --- |
+| File or image | `@notes.md`, `@image.png` |
+| Lines | `@notes.md:10-20`, `@"my notes.md:10-20"` |
+| Directory listing | `@notes/` |
+| Ambiguous filename such as `notes#L2` | `ada --file notes#L2 -p "Summarize"` |
+
+Attachments are limited to 20 files and 1 MB. Denied reads are skipped. Relative paths use the saved session directory.
 
 ## Built-in commands
 
-- `/compact [focus]` summarizes older context while keeping the recent conversation verbatim. The command records a compaction event in the session. Compaction also happens automatically as the context fills up (see [Context](tools.md#context)).
-- Run `ada sessions` to list session IDs. Use `/resume <session>` or `ada -s <session>` from any directory. A resumed session uses its last model when available. Choose another with `-m` at launch or `/model provider/model` during a conversation.
+- `/compact [focus]` summarizes older [context](tools.md#context).
+- `ada sessions` lists IDs. Use `/resume SESSION_ID` or `ada -s SESSION_ID` to continue with the last available model. Override with `/model provider/model` or `-m`.
 - `/mcp__server__prompt args` runs an MCP prompt.
 
 ## Custom commands
@@ -35,15 +36,15 @@ model: openai/gpt-6.2-sol
 Review the changes in $1 for correctness bugs. Context: $ARGUMENTS
 ```
 
-`$ARGUMENTS` is everything after the command, and `$1`..`$9` are its words. Quotes group words, and a missing word expands to an empty string. Without placeholders, the arguments are appended. When names match, the project command replaces the user command, and a plugin command takes precedence over both.
+`$ARGUMENTS` includes all arguments. `$1` through `$9` select words, respecting quotes. Missing words expand to empty strings. Without placeholders, Ada appends arguments. Plugin commands override project commands, which override personal commands.
 
-A command's optional `model` applies to that turn. The session history records the model the command ran on. CLI summaries and one-shot results report the session's selected model.
+A command's `model` applies to one turn. History records that model. CLI summaries report the session selection.
 
 ## Skills
 
-A skill is a folder with a `SKILL.md` (frontmatter `name` and `description`, then instructions) and any files it uses. By default Ada looks in `~/.agents/skills/`, `~/.config/ada/skills/`, `.agents/skills/` and `.ada/skills/` (a later skill replaces an earlier one of the same name).
+Give each skill a folder containing `SKILL.md` with `name` and `description` in the frontmatter and instructions below. Ada searches `~/.agents/skills/`, `~/.config/ada/skills/`, `.agents/skills/` and `.ada/skills/` in order. Later matches win.
 
-You can configure skill discovery in `~/.config/ada/config.json`, `.ada/config.json`, or `~/.config/ada/projects.json`:
+Customize discovery in [configuration](configuration.md).
 
 ```json
 {
@@ -55,12 +56,8 @@ You can configure skill discovery in `~/.config/ada/config.json`, `.ada/config.j
 }
 ```
 
-- `shared_roots`: set to `false` to skip `~/.agents/skills/` and `.agents/skills/`. A repository's `.ada/config.json` may disable shared roots, but cannot re-enable them after your user config disabled them.
-- `exclude`: skill names to suppress across all roots. Exclusions accumulate across config files so a repository cannot clear your exclusions.
-- `roots`: additional skill directories, scanned after the built-in roots. Paths from `.ada/config.json` are restricted to subdirectories inside the project.
+- `shared_roots: false` skips both `.agents/skills/` directories.
+- `exclude` collects names across settings. `roots` adds directories after standard locations.
+- A repository cannot restore excluded names, re-enable shared roots or add paths outside the project.
 
-Run `ada doctor` to inspect loaded skills, active roots, and any broken symlinks, unreadable targets, missing `SKILL.md` files, or invalid frontmatter.
-
-The system prompt lists each skill's name, description and path, and the model reads its `SKILL.md` when a task matches. You can also run one directly with `/name task`. `/skills` lists them.
-
-Commands, skill names and descriptions, and agent profiles load at startup. Run `/reload` after changing them. Calling a skill reads its current `SKILL.md` instructions.
+Use `/skills` to list skills, `/name task` to invoke one and `ada doctor skills` to diagnose missing files or invalid metadata. The model sees names, descriptions and paths, then reads instructions on demand. Run `/reload` after changing commands, profiles or skill metadata.

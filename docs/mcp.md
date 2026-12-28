@@ -1,41 +1,45 @@
 # MCP
 
-Connect Ada to services such as an issue tracker or a documentation search engine. Add a server to `.ada/mcp.json` for one project or `~/.config/ada/mcp.json` for all projects. Use `command` for a local program or `url` for a remote service. Replace the sample names and addresses with your server's settings.
+Add local programs (`command`) or remote services (`url`) to `~/.config/ada/mcp.json`. For a project, use `.ada/mcp.json` and run `ada trust` after [reviewing the project](security.md#trust-a-project).
 
 ```json
-{ "servers": {
-    "github": { "command": "github-mcp", "args": ["stdio"],
-      "env": { "GITHUB_TOKEN": { "keychain": "github" }, "GH_HOST": "github.com" } },
-    "docs": { "url": "https://mcp.example.com/mcp",
-      "headers": { "X-Api-Key": { "env": "DOCS_KEY" }, "X-Tenant": "acme" } },
-    "tracker": { "url": "https://tracker.example.com/mcp",
-      "oauth": { "scopes": ["issues:read"] } } } }
+{
+  "servers": {
+    "github": {
+      "command": "github-mcp",
+      "args": ["stdio"],
+      "env": { "GITHUB_TOKEN": { "keychain": "github" } }
+    },
+    "docs": {
+      "url": "https://mcp.example.com/mcp",
+      "headers": { "X-Api-Key": { "env": "DOCS_KEY" } }
+    },
+    "tracker": {
+      "url": "https://tracker.example.com/mcp",
+      "oauth": { "scopes": ["issues:read"] }
+    }
+  }
+}
 ```
 
-- **Secrets** in `env` and `headers` must be `{"keychain": "name"}` (stored with `ada secret set name`) or `{"env": "VAR"}`, optionally with a `"prefix"` like `"Bearer "`. Plaintext is rejected, and secret values are redacted from output.
-- Run `ada trust` after [reviewing a project](security.md#trust-a-project) to enable its servers.
-- Servers start when you first use a tool, resource or prompt. Ada releases a local stdio server after ten idle minutes and reconnects on demand. A call in progress keeps its connection.
-- A server may ask for form data or a browser action. Verify the server and URL before responding. In the terminal, enter JSON matching the displayed form or type `yes` after completing the browser step. Ada declines a request if no interactive client is available.
-- **A project's servers serve sessions in that project.** A session whose directory is another project uses that project's `.ada/mcp.json` instead, and its stdio servers run there. The servers in `~/.config/ada/mcp.json` serve every session.
-- **Stdio servers run in the sandbox** when it's on, like `bash`. Remote servers must use `https` (plain `http` only for localhost) and are off with `--no-net`.
-- **Tool results and resource reads** pass text and supported images to the model. Audio and other binary data appear as short descriptions. If a tool returns only structured data, the model receives its JSON.
-- **Server-specific content blocks** appear as JSON text alongside regular content in tool results and prompts.
-
-If a startup MCP configuration is invalid, `ada doctor` identifies the file and the problem. You can still list, rewind and export your saved sessions.
-
-Ada reads the user and launch project's MCP configuration at startup, and reads other project configurations when a session first uses them. Restart Ada after editing a file already loaded by the running process. If user and project servers share a name, both appear in listings. Calls to tools, prompt expansion and resource reads addressed by that name use the user's server.
+- Replace the examples with your server settings. Supply secrets through `keychain` (`ada secret set github`) or `env`, optionally with `"prefix": "Bearer "`. Ada rejects plaintext secrets and redacts secret values in output.
+- Restart after edits. `ada doctor` locates configuration errors. Project servers follow the session directory. Personal servers take precedence on name collisions.
+- Local servers use the enabled sandbox and reconnect on demand after ten idle minutes. Remote servers require HTTPS except on localhost. `--no-net` disables remote servers.
+- An [ACP editor](integrations.md#acp) can supply servers for a session and its children. Local servers start in the session directory.
 
 ## Calling tools
 
-Run `ada mcp list` to check the server, then describe the task in a conversation. For a server named `tracker`, try “Use tracker to list the first five open issues, with a link to each one.” Ada finds tools on demand. If a server changes its tool list, ask Ada to search again.
+Run `ada mcp list`, then ask “Use tracker to list five open issues with links.” Ada connects on demand. Ask it to search again after tool changes.
 
-[Codemode](codemode.md) can filter a large result before the model sees it. For example, ask for the number of issues per owner. When the server supplies both text and structured results, Codemode uses the structured data. Direct calls use the text and supported images.
+Direct calls return text and supported images, or JSON for structured-only results. Audio and other binaries appear as descriptions. [Codemode](codemode.md) receives structured data when available and can return just the counts or fields you need.
+
+Check the server and URL before answering a form or opening a browser. Enter JSON matching the form or type `yes` after the browser step. Ada declines requests without an interactive client.
 
 ## OAuth
 
-For a server with browser sign-in, run `ada mcp login tracker` using the server name from your configuration. Ada opens a browser, saves the credentials and refreshes them as needed. Set `ADA_NO_BROWSER=1` to print only the sign-in URL.
+Run `ada mcp login tracker` for browser sign-in and automatic token refresh. Set `ADA_NO_BROWSER=1` to print the URL. Request additional scopes with `ada mcp login tracker --scope "issues:read"`.
 
-If your service requires a registered client, set `oauth.client_id` or supply the HTTPS `oauth.client_metadata_url` supported by the service. Use `oauth.issuer` to pin the expected authorization server. If an operation needs more permissions, request only the additional scopes with `ada mcp login tracker --scope "issues:read"`.
+For registered clients, set `oauth.client_id` or an HTTPS `oauth.client_metadata_url`. Pin the authorization server with `oauth.issuer`.
 
 ## Commands
 
@@ -49,8 +53,4 @@ ada mcp prompts                       list prompts
 ada mcp prompt <server> <name> [arg=value ...]
 ```
 
-`ada mcp resources` and `ada mcp prompts` return a JSON object with a server name on each list entry. The `errors` field reports servers that failed. Specify a server with `ada mcp resources <server>` to fail the command if that server cannot list resources. `ada mcp prompt` returns the expanded messages with their roles and any images.
-
-Run `ada mcp prompts` to list prompts from configured servers. During a conversation, enter `/mcp__server__prompt` followed by its arguments. ACP clients receive these commands and their argument hints after discovery.
-
-An [ACP editor](integrations.md#acp) can also supply servers for a single session and its sub-agents. Local servers start in the session directory.
+Resource and prompt listings include server names and an `errors` field. Specify `ada mcp resources <server>` to fail on that server's error. `ada mcp prompt` expands messages with roles and images. In a conversation, use `/mcp__server__prompt` followed by arguments. ACP clients receive commands and argument hints after discovery.

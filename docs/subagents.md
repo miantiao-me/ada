@@ -1,24 +1,20 @@
 # Sub-agents
 
-A sub-agent is a separate agent that the main agent starts with the `agent` tool. It works in its own context, often on a cheaper model, and sends its parent a final report. It can also send progress or ask a question while it works. That keeps the main conversation small, and lets independent work run in parallel.
-
-Ask for one in plain words ("use an explore agent to find where retries happen"), or let the model decide. Set `"subagents": "explicit"` to delegate only when you ask, or `false` to disable starting new sub-agents.
+Delegate independent questions in parallel. Each child has its own context and returns a report. Set `"subagents": "explicit"` to delegate only on request or `false` to prevent new children.
 
 ## Delegate a task
 
 ```sh
-ada --profile coding -p "Ask a research agent to compare the two proposals in notes/. Use its report to draft a recommendation in decision.md."
+ada --profile coding -p "Ask a research agent to compare proposals in notes/. Draft a recommendation in decision.md."
 ```
 
-Give each agent a specific question, the files it should use and what to include in its report. A fresh agent gets its task and profile instructions. A fork also receives the parent conversation. Ask for independent checks in parallel or [run a longer task in the background](#background-and-worktrees).
+Specify the question, files and expected evidence. A fresh agent gets the task and profile instructions. A fork also receives the parent conversation. For longer jobs, use [background execution](#background-and-worktrees).
 
-Ask the parent to relay a decision to a child by its agent ID. A running child receives the message at a model boundary. A finished child can continue in the same conversation. The child can use `agent_message` to send an update or ask the parent for a decision. A child question does not grant permission to perform an action.
-
-Use `/agents` to check progress. Ask Ada to send a follow-up to the same agent if you need more detail. The report includes the agent ID, elapsed time, steps and usage. Use `ada log SESSION_ID` to inspect a saved session.
+Check `/agents` and ask Ada to follow up by ID. A running child receives guidance at the next model step. A finished child can resume its conversation. Children use `agent_message` to ask the parent questions or report progress. Replies never grant tool access.
 
 ## Agent profiles
 
-A profile is a Markdown file in `~/.config/ada/agents/` or `.ada/agents/`. Its name defaults to the file name. Project profiles override user profiles and built-ins of the same name. The latest plugin registration for a profile takes precedence. If the owning plugin unloads, Ada reloads built-in and file profiles and keeps the active profiles from other plugins.
+Save a profile as `~/.config/ada/agents/reviewer.md` or `.ada/agents/reviewer.md`. Priority runs from the latest plugin registration through project and personal files to [built-ins](tasks.md#profiles-and-workspaces).
 
 ```markdown
 ---
@@ -32,43 +28,35 @@ max_steps: 30
 Review without editing. Quote the lines you rely on.
 ```
 
-| Field | Default | Meaning |
-|---|---|---|
-| `name` | the file name | profile identifier, up to 64 characters from `a-z`, `0-9`, `_` and `-` |
-| `description` | required | when to use this agent |
-| `tools` | the parent's tools | allowed tools; `*` globs work, and `[]` disables all tools |
-| `mode` | `inherit` | a ceiling: `read-only`, `ask`, `auto` or `yolo` |
-| `model`, `effort` | `inherit` | the model to run on |
-| `max_steps` | `50` | step budget |
-| `spawn` | `false` | may it start its own sub-agents |
-| `context`, `isolation`, `background` | `fresh`, `none`, `false` | defaults for the `agent` tool inputs |
-| `network` | `true` | `false` turns network off |
+The body gives the agent instructions.
 
-The text below the settings gives the agent its instructions. Any [built-in profile](tasks.md#profiles-and-workspaces) can also run a child task. For example, a `coding` agent can use `research` to gather evidence without giving it permission to edit files.
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `name` | File name | Up to 64 characters from `a-z`, `0-9`, `_` and `-` |
+| `description` | Required | When to use the agent |
+| `tools` | Parent tools | Accepts `*` globs. `[]` disables tools |
+| `mode` | `inherit` | Permission ceiling |
+| `model`, `effort` | `inherit` | Model and reasoning level |
+| `max_steps` | `50` | Step budget |
+| `spawn` | `false` | Allow further delegation |
+| `context`, `isolation`, `background` | `fresh`, `none`, `false` | Defaults for `agent` |
+| `network` | `true` | Set to `false` to disable networking |
 
 ## Background and worktrees
 
-- **Background** sub-agents keep running while the main agent works. Their reports arrive as messages when they finish. Use `/agents` to list them, `/agents stop <id>` with a full ID or prefix to stop matching sub-agents, or `/agents stop all` to stop every running and queued sub-agent of the current session.
-- **Worktree** sub-agents work in a new git worktree on branch `ada/<id>`. The report lists its commits and diff stat. Ada keeps worktrees with changes, including ignored files, and removes untouched worktrees. Use worktrees, or separate files, for sub-agents that write in parallel.
+Background reports arrive as messages. Use `/agents stop <id>` with a full ID or prefix, or `/agents stop all` for all running and queued children of this session. If a report triggers another turn during `ada -p`, the result contains the latest answer and original turn's usage and steps.
 
-If a background agent's report starts another turn during `ada -p`, the final result contains the latest assistant answer and the original turn's usage and step count.
+For parallel edits, assign separate files or Git worktrees. Worktree agents use branches named `ada/<id>` and report commits and diff stats. Ada retains worktrees with changes, including ignored files, and removes untouched ones.
 
 ## Permissions
 
-A sub-agent can never have more access than its parent. Its mode is the stricter of the parent's mode and the profile's `mode`, and its tools, write roots and network can only narrow.
-
-Approvals from sub-agents show up in the same place as yours, labelled with the agent:
-
-```
-[explore · find retry logic] bash: rg -n backoff src/
-```
+Children inherit the stricter mode and can only narrow tools, write roots and network access. Approval prompts identify the requesting agent.
 
 ## Limits
 
-- `subagent_max_parallel` (default 6) caps how many run at once across sessions in one Ada process. Extra sub-agents wait in the order they were queued. Background calls return their agent ID even while queued.
-- `subagent_max_depth` (default 1) stops sub-agents from starting their own, unless a profile sets `spawn: true`.
-- `budget_usd` stops the next step once the cost reaches the limit. Sub-agents count the cost of active parent turns and completed children. After spending 80% of the budget, the model gets one wrap-up prompt if the turn continues.
-- Cancelling a turn cancels the sub-agents it is waiting on.
-- A sub-agent's cost is added to its parent's turn.
+- `subagent_max_parallel` defaults to 6 per process. Additional tasks queue in order. Background calls return IDs immediately.
+- `subagent_max_depth` defaults to 1. Further delegation requires `spawn: true`.
+- Child costs count toward the parent turn. At 80% of `budget_usd` the model can receive a wrap-up prompt. The limit blocks the next step.
+- Cancelling a turn cancels children it is waiting for.
 
-Sub-agents are saved as sessions linked to their parent. `ada log <child>` shows one's history, rewinding the parent also restores tracked files its sub-agents changed, and checkpoints include them.
+Inspect a saved child with `ada log SESSION_ID`. Parent rewinds and checkpoints include tracked child changes.

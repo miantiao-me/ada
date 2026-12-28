@@ -1,27 +1,25 @@
 # Codemode
 
-Use Codemode when a task needs several tool calls but you only want a short answer. Ada can find tools, inspect their inputs, combine calls and filter results in one model step. You can ask for that in plain language.
+Ask Ada to combine tool calls and return just the results you need.
 
 ```sh
-ada --profile research -p "Use Codemode to find Markdown files in this folder. Return the count and the first five names."
+ada --profile research -p "Use Codemode to count Markdown files and list the first five paths."
 ```
 
-The same approach works with [MCP servers](mcp.md#calling-tools) and [plugin tools](plugins.md). For example, ask Ada to group open issues by owner and return counts. The script can work with the full structured result without sending every issue back to the model.
+A script can discover [plugin tools](plugins.md) or [MCP tools](mcp.md#calling-tools), inspect their inputs and call them in one model step. For example, it can group issues by owner and send only the counts to the model. A direct `tool_search` makes matching tools available on the next request.
 
 ## Expose only Codemode
 
-By default, the model can mix direct calls with scripts. Direct `tool_search` loads matching deferred tools for the next model request. To keep a single tool in the request, add this to your [configuration](configuration.md).
+To route all calls through scripts, add this to [configuration](configuration.md).
 
 ```json
 { "plugins": { "builtin.codemode": { "options": { "only": true } } } }
 ```
 
-Use `coding` or `research` to try it. The setting hides other tools from the model and rejects direct calls to them. It grants no additional access. A profile without `codemode` has no tools in this mode.
+Use `coding` or `research`. Other direct calls are rejected. Profiles without `codemode` have no tools in this mode.
 
 ## Limits and visibility
 
-Each script runs in isolation. File and network access goes through the available tools. The script, each discovery request and each nested call count toward `max_tools`. Normal permissions, hooks and logging still apply.
-
-The model sees the script's return value, console output and any error. Intermediate tool calls can still appear in your session history or editor. Review the result before sharing it.
-
-Scripts have a default limit of 64 MB and 60 seconds, including time spent waiting for tools. Adjust `codemode_mem_mb` and `codemode_timeout_ms` in [configuration](configuration.md) if a large result exceeds these limits.
+- Each script runs in a fresh [MoeJS environment](plugins.md#user-plugins). Use tools for file and network access. Permissions, hooks and logging apply to nested calls.
+- The script, discovery requests and nested calls each count toward `max_tools`. Defaults are 64 MB and 60 seconds including tool waits. Adjust `codemode_mem_mb` and `codemode_timeout_ms` if needed.
+- The model receives the return value, console output and errors. Your editor and session history can still show intermediate calls.

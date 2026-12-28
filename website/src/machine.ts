@@ -29,7 +29,7 @@ function layer(y: number, height: number, top: string, left: string, right: stri
 }
 
 export const machine = `<svg class="machine" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 472"
-  font-family="IBM Plex Mono,monospace" style="font-size-adjust:none" role="img" aria-label="ADE, Shell and CI connect to the same Ada agent">
+  font-family="IBM Plex Mono,monospace" style="font-size-adjust:none" role="img" aria-label="Your editor, shell and CI connect to the same Ada agent">
   <defs>
     ${texture("lid", "·", "#c9bfd8", "#fcfbff")}
     ${texture("case", ":", "#b1a3c7", "#e8e2ef")}
@@ -81,6 +81,6 @@ export const machine = `<svg class="machine" xmlns="http://www.w3.org/2000/svg" 
     <path d="M52 412H64V424H52Z M294 412H306V424H294Z M536 412H548V424H536Z"/>
   </g>
   <g fill="currentColor" text-anchor="middle" font-size="18">
-    <text x="58" y="453">[ ADE ]</text><text x="300" y="453">[ Shell ]</text><text x="542" y="453">[ CI ]</text>
+    <text x="58" y="453">[ Editor ]</text><text x="300" y="453">[ Shell ]</text><text x="542" y="453">[ CI ]</text>
   </g>
 </svg>`

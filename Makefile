@@ -19,29 +19,19 @@ else ifeq ($(OS),linux)
   TAGS := $(TAGS),netgo,osusergo
   LDFLAGS += -linkmode=external '-extldflags=-static -s'
 endif
-MODFILE := -modfile=build/ada.mod
-GOARGS := $(MODFILE) -tags=$(TAGS)
 # Limit inlining outside the JS execution engine and the turn loop.
 SIZEFLAGS := -gcflags=github.com/MoeForge/moejs/...=-l -gcflags=github.com/MoeForge/moejs/engine= \
 	-gcflags=github.com/klauspost/compress/...=-l -gcflags=mvdan.cc/sh/v3/...=-l \
 	-gcflags=github.com/santhosh-tekuri/jsonschema/v6/...=-l -gcflags=github.com/modelcontextprotocol/go-sdk/...=-l
 
-.PHONY: prepare build test staticcheck e2e bench bench-startup bench-check
-prepare:
-	CGO_ENABLED=0 GOOS="$$(go env GOHOSTOS)" GOARCH="$$(go env GOHOSTARCH)" go run ./third_party/moejs
+.PHONY: build test staticcheck e2e bench bench-startup bench-check
+build:
+	go build -tags=$(TAGS) $(SIZEFLAGS) -trimpath -ldflags "$(LDFLAGS)" -o "$(OUTPUT)" ./cmd/ada
 
-build: prepare
-	go build $(GOARGS) $(SIZEFLAGS) -trimpath -ldflags "$(LDFLAGS)" -o "$(OUTPUT)" ./cmd/ada
+test:
+	go test -tags=$(TAGS) $(TESTFLAGS) ./...
 
-test: prepare
-	go test $(GOARGS) $(TESTFLAGS) ./...
-
-# Staticcheck loads packages through go list and cannot pass -modfile directly.
-staticcheck: prepare
-	@set -e; work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; \
-	moejs=$$(go list $(MODFILE) -m -f '{{.Dir}}' github.com/MoeForge/moejs); \
-	export GOWORK="$$work/go.work"; \
-	go work init "$$PWD" "$$moejs"; \
+staticcheck:
 	staticcheck -tags=$(TAGS) ./...
 
 e2e: build
@@ -49,7 +39,7 @@ e2e: build
 
 bench: build
 	python3 benchmarks/run.py --binary build/$(BIN) --runs 31
-	go test $(GOARGS) $(SIZEFLAGS) -run '^$$' -bench . -benchmem ./benchmarks ./src > build/bench-go.txt
+	go test -tags=$(TAGS) $(SIZEFLAGS) -run '^$$' -bench . -benchmem ./benchmarks ./src > build/bench-go.txt
 	cat build/bench-go.txt
 
 bench-startup: build

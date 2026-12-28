@@ -15,7 +15,7 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
-func TestPluginJSONKeepsExactIntegersInModelRequests(t *testing.T) {
+func TestPluginKeepsLargeStringIDsInModelRequests(t *testing.T) {
 	const model = "anthropic/claude-opus-5-5"
 	k, dir := mockKernel(t, `{"tool":"inspect_archive","input":{}}
 {"agent":"plugin","text":"Archive entry inspected."}
@@ -26,13 +26,13 @@ func TestPluginJSONKeepsExactIntegersInModelRequests(t *testing.T) {
 	k.llm.record = filepath.Join(dir, "requests.jsonl")
 	plugin := filepath.Join(dir, "archive.js")
 	if err := os.WriteFile(plugin, []byte(`
-const id = JSON.rawJSON("9007199254740993");
+const id = "9007199254740993";
 const prior = [
   {role:"assistant", content:[{type:"tool_use", id:"toolu_archive", name:"read_archive", input:{item_id:id}}]},
   {role:"user", content:[{type:"tool_result", tool_use_id:"toolu_archive", content:"Found the entry."}]},
 ];
 ada.registerTool({name:"read_archive", input_schema:{
-  type:"object", properties:{item_id:{type:"integer", minimum:id}},
+  type:"object", properties:{item_id:{type:"string", const:id}},
 }}, () => "Found the entry.");
 ada.on("before_model", ({messages}) => {
   for (const message of messages) {
@@ -78,16 +78,16 @@ ada.registerTool({name:"inspect_archive"}, async (_, {session_id}) => {
 		t.Fatal("model call result did not reach the next request")
 	}
 	main := wire.ParseExact([]byte(lines[0]))
-	const expected = json.Number("9007199254740993")
-	var minimum any
+	const expected = "9007199254740993"
+	var schemaID any
 	for _, raw := range wire.Arr(main["tools"]) {
 		if tool := wire.Obj(raw); tool["name"] == "read_archive" {
 			properties := wire.Obj(wire.Obj(tool["input_schema"])["properties"])
-			minimum = wire.Obj(properties["item_id"])["minimum"]
+			schemaID = wire.Obj(properties["item_id"])["const"]
 		}
 	}
-	if minimum != expected {
-		t.Errorf("registered schema minimum = %v, want %v", minimum, expected)
+	if schemaID != expected {
+		t.Errorf("registered schema ID = %v, want %v", schemaID, expected)
 	}
 	side := wire.ParseExact([]byte(lines[1]))
 	if wire.Int(side["max_tokens"]) != 77 {

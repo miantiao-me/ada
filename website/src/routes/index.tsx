@@ -14,40 +14,19 @@ export const Route = createFileRoute("/")({
 })
 
 const profiles = [
-  { name: "tiny", description: "Answer from the text you supply. Start with a short prompt and no tools.", task: "Explain recursion in one sentence" },
-  { name: "coding", description: "Edit files, run tests and delegate a question to a research agent.", task: "Fix the failing test and rerun it" },
-  { name: "research", description: "Read files and search the web for evidence. Keep the workspace read-only.", task: "Compare the proposals in notes/" },
-]
-
-const examples = [
-  {
-    label: "Editor", hash: "acp",
-    icon: "┌─┬────┐\n│ │ <> │\n└─┴────┘",
-    description: "Connect over ACP to review edits and approve commands in your editor.",
-    code: '{"command": "ada", "args": ["acp"]}',
-  },
-  {
-    label: "Shell", hash: "cli",
-    icon: "┌──────┐\n│ >_   │\n└──────┘",
-    description: "Run one task. Read the answer on stdout and follow tool activity on stderr.",
-    code: 'ada -p "Summarize the meeting notes"',
-  },
-  {
-    label: "CI", hash: "ci",
-    icon: "┌─┐  ┌─┐\n│+├──┤✓│\n└─┘  └─┘",
-    description: "Pipe in a review request and collect JSON without saving a session.",
-    code: "ada --read-only --no-save --prompt-file - --output-format json < review.txt",
-  },
+  { name: "tiny", title: "Ask a question", task: "Explain recursion in one sentence" },
+  { name: "research", title: "Find setup steps", task: "Summarize the setup steps in README.md" },
+  { name: "coding", title: "Fix a test", task: "Fix the failing test and rerun it" },
 ]
 
 function Home() {
   return <>
     <Header />
-    <main className="wrap home">
+    <main className="wrap home" id="top">
       <section className="hero">
         <div className="intro">
           <h1><span>Headless</span><br />Agent<span className="cursor" aria-hidden="true" /></h1>
-          <p>Compare documents, fix code or automate a review from your terminal or editor. Choose which tools Ada can use for each task.</p>
+          <p>Ask Ada to explore a project, edit code or run tests from your terminal, editor or CI. You choose the model and permissions.</p>
           <Install />
           <Link className="start" to="/docs/$slug" params={{ slug: "getting-started" }} hash="first-run">
             Connect a model <span aria-hidden="true">→</span>
@@ -55,37 +34,25 @@ function Home() {
         </div>
         <div className="illustration" dangerouslySetInnerHTML={{ __html: machine }} />
       </section>
-      <section className="examples" aria-labelledby="profiles">
+      <section aria-labelledby="profiles">
         <div className="section-head">
-          <h2 id="profiles">Agent profiles</h2>
-          <Link to="/docs/$slug" params={{ slug: "tasks" }} hash="profiles-and-workspaces">Profile guide <span aria-hidden="true">→</span></Link>
+          <h2 id="profiles">Try a task</h2>
+          <Link to="/docs/$slug" params={{ slug: "tasks" }} hash="profiles-and-workspaces">Compare profiles <span aria-hidden="true">→</span></Link>
         </div>
         <div className="examples-grid">
-          {profiles.map(({ name, description, task }) => <div className="example" key={name}>
-            <h3>{name}</h3>
-            <p>{description}</p>
+          {profiles.map(({ name, title, task }) => <div className="example" key={name}>
+            <h3>{title}</h3>
             <Snippet code={`ada --profile ${name} -p "${task}"`} label={name + " example"} />
           </div>)}
         </div>
       </section>
-      <section className="examples" aria-labelledby="integrations">
-        <div className="section-head">
-          <h2 id="integrations">Integrations</h2>
-          <Link to="/docs/$slug" params={{ slug: "integrations" }}>Integration guide <span aria-hidden="true">→</span></Link>
-        </div>
-        <div className="examples-grid">
-          {examples.map(({ label, hash, icon, description, code }) => <div className="example" key={hash}>
-            <h3>
-              <Link to="/docs/$slug" params={{ slug: "integrations" }} hash={hash}>
-                <span className="ascii-icon" aria-hidden="true">{icon}</span>
-                {label}
-              </Link>
-            </h3>
-            <p>{description}</p>
-            <Snippet code={code} label={label + " example"} />
-          </div>)}
-        </div>
-      </section>
+      <nav className="integrations" id="integrations" aria-label="Integrations">
+        <Link to="/docs/$slug" params={{ slug: "integrations" }}>Integrations</Link>
+        <Link to="/docs/$slug" params={{ slug: "integrations" }} hash="cli">CLI</Link>
+        <Link to="/docs/$slug" params={{ slug: "integrations" }} hash="acp">Editors (ACP)</Link>
+        <Link to="/docs/$slug" params={{ slug: "integrations" }} hash="ci">CI</Link>
+        <Link to="/docs/$slug" params={{ slug: "integrations" }} hash="sdks">SDKs</Link>
+      </nav>
     </main>
     <footer className="wrap">
       <div className="footer-links">

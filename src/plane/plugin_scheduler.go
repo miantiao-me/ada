@@ -2,7 +2,6 @@ package plane
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"time"
 
@@ -139,13 +138,7 @@ func (s *PluginScheduler) drain(batch []pluginHostResult) time.Time {
 		p.runPluginTask(ctx, func(rt *moejs.Runtime) {
 			p.plugin.deliveringHostResult = delivering[p]
 			defer func() { p.plugin.deliveringHostResult = false }()
-			if err := p.releaseJobs(rt.Realm(), nil); err != nil {
-				if thrown, ok := errors.AsType[*internalThrow](err); ok {
-					p.reportInternalJob(rt.Realm(), thrown)
-				} else if _, interrupted := errors.AsType[*moejs.InterruptedError](err); !interrupted {
-					p.loopError(err)
-				}
-			}
+			p.releasePluginJobs(rt.Realm())
 		})
 	}
 	for _, p := range held {

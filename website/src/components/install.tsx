@@ -28,7 +28,7 @@ export function Snippet({ code, label }: { code: string; label: string }) {
   }
 
   return <div className="snippet">
-    <code ref={element}>{code.split(/(--[a-z-]+|install\.(?:sh|ps1))/g).map((part, i) => i % 2 ? <span key={i}>{part}</span> : part)}</code>
+    <code ref={element}>{code.split(/(--[a-z-]+|-p\b|install\.(?:sh|ps1))/g).map((part, i) => i % 2 ? <span key={i}>{part}</span> : part)}</code>
     <BracketButton disabled={!hydrated} className="copy" onClick={copy} aria-label={`Copy ${label}`}>
       Copy
     </BracketButton>

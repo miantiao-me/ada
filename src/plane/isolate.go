@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -103,30 +102,19 @@ type PluginConfig struct {
 }
 
 type Isolate struct {
-	Name              string
-	Path              string
-	SourceHash        string
-	LoadHandle        int
-	metadata          sync.RWMutex
-	rt                *moejs.Runtime
-	loop              *eventloop.Loop
-	stacks            *errorStacks
-	reachability      *reachability
-	finalizers        finalizationState
-	promiseThen       moejs.Value
-	promisePrototype  *engine.Object
-	promiseSpecies    moejs.Value
-	settlementSwitch  moejs.Value
-	jsonStringify     moejs.Value
-	internalPending   moejs.Value
-	drainingJobs      bool
-	internalCallbacks int
-	mu                sync.Mutex
-	tools             map[string]Registered
-	plugin            *pluginLoop
-	context           context.Context
-	handle            Handler
-	code              *codeRun
+	Name       string
+	Path       string
+	SourceHash string
+	LoadHandle int
+	metadata   sync.RWMutex
+	rt         *moejs.Runtime
+	loop       *eventloop.Loop
+	mu         sync.Mutex
+	tools      map[string]Registered
+	plugin     *pluginLoop
+	context    context.Context
+	handle     Handler
+	code       *codeRun
 }
 
 func NewIsolate(memory int64) (*Isolate, error) {
@@ -139,11 +127,30 @@ func NewIsolate(memory int64) (*Isolate, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := v.installRuntimeGlobals(); err != nil {
+	// Plugin deadlines use a monotonic clock, independent of wall clock changes.
+	start := time.Now()
+	now := v.rt.Function("now", 0, func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+		return moejs.Number(float64(time.Since(start)) / float64(time.Millisecond)), nil
+	})
+	if err := v.rt.SetGlobal("performance", map[string]any{"now": now, "timeOrigin": start.UnixMilli()}); err != nil {
 		v.loop.Terminate()
 		return nil, err
 	}
 	return v, nil
+}
+
+// Wait for an in-flight interrupt before the runtime is used again.
+func (v *Isolate) interruptOnCancel(ctx context.Context) func() {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		v.loop.Interrupt(ctx.Err())
+		close(done)
+	})
+	return func() {
+		if !stop() {
+			<-done
+		}
+	}
 }
 
 func (v *Isolate) Close() {
@@ -169,63 +176,33 @@ func (v *Isolate) Tool(name string) (Registered, bool) {
 	return t, ok
 }
 
-func (v *Isolate) value(x moejs.Value) (any, error) {
-	if x.IsUndefined() {
-		return nil, nil
-	}
-	b, err := v.stringifyValue(x)
-	if err != nil {
-		return nil, err
-	}
-	var out any
-	if len(b) == 0 {
-		return nil, nil
-	}
-	err = wire.UnmarshalExact(b, &out)
-	return out, err
-}
-
 func (v *Isolate) stringifyValue(value moejs.Value) (json.RawMessage, error) {
-	result, err := v.rt.CallFunction(v.jsonStringify, moejs.Undefined(), value)
-	if exception, ok := errors.AsType[*engine.Exception](err); ok {
-		// Match Ada's result envelope when JSON.stringify itself throws.
-		message := v.javascriptErrorText(v.rt.Realm(), exception.Value)
-		return json.RawMessage(wire.EscapedJSON(wire.Object{"error": message})), nil
+	if value.IsUndefined() {
+		return nil, nil
 	}
-	if err != nil || result.IsUndefined() {
-		return nil, err
+	result, err := v.rt.AppendJSON(nil, value)
+	if exception, ok := errors.AsType[*moejs.Exception](err); ok {
+		return json.Marshal(wire.Object{"error": scriptError(v.rt.Realm(), exception.Value).Error()})
 	}
-	return json.RawMessage(jsOutputText(result)), nil
+	return result, err
 }
 
-func (v *Isolate) bindHostFunction(name string, length int, fn moejs.NativeFunc) error {
-	host := v.rt.Function(name, length, func(r *moejs.Realm, receiver moejs.Value, args []moejs.Value) (moejs.Value, error) {
-		value, err := fn(r, receiver, args)
-		return value, hostException(r, err)
-	})
-	return v.rt.SetGlobal(name, host)
+type scriptFailure struct {
+	message string
+	cause   error
 }
 
-func hostException(r *moejs.Realm, err error) error {
-	if err == nil {
-		return nil
+func (e *scriptFailure) Error() string { return e.message }
+func (e *scriptFailure) Unwrap() error { return e.cause }
+
+// Snapshot the error on the loop. The script can still mutate it in later jobs.
+func scriptError(r *moejs.Realm, value moejs.Value) error {
+	exc := &moejs.Exception{Value: value}
+	message := exc.Error()
+	if stack := r.StackTrace(value); stack != "" && stack != message {
+		message += "\n" + strings.TrimPrefix(stack, message+"\n")
 	}
-	if _, guest := errors.AsType[*engine.Exception](err); guest {
-		return err
-	}
-	value, ok := r.ThrownValue(err)
-	if !ok {
-		return err
-	}
-	// QuickJS assigns the message on an empty Error, making it enumerable.
-	object := value.AsObject()
-	key := r.KeyFromGoString("message")
-	desc, _ := object.GetOwnProperty(key)
-	desc.SetEnumerable(true)
-	if defineErr := object.DefinePropertyOrThrow(r, key, desc); defineErr != nil {
-		return defineErr
-	}
-	return r.Throw(value)
+	return &scriptFailure{message, exc.Unwrap()}
 }
 
 func hostText(r *moejs.Realm, value moejs.Value) (string, error) {
@@ -233,11 +210,11 @@ func hostText(r *moejs.Realm, value moejs.Value) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return jsOutputText(engine.StringValue(text)), nil
+	return text.GoString(), nil
 }
 
 func (v *Isolate) hostCall(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-	op := jsOutputText(moejs.Arg(args, 0))
+	op := moejs.Arg(args, 0).String()
 	var name string
 	switch {
 	case op == "tool.call":
@@ -328,7 +305,7 @@ func (v *Isolate) hostCall(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
 					plugin.hostJobs.Add(-1)
 				}
 				if err != nil {
-					return moejs.Undefined(), hostException(r.Realm(), err)
+					return moejs.Undefined(), err
 				}
 				return r.FromGo(out)
 			})
@@ -373,9 +350,6 @@ func decodePluginRegistration(payload string) (wire.Object, bool) {
 var compilePluginPrelude = sync.OnceValues(func() (*moejs.Script, error) {
 	return moejs.CompileScript("<prelude>", pluginPrelude)
 })
-var compilePluginTimers = sync.OnceValues(func() (*moejs.Script, error) {
-	return moejs.CompileScript("ada:plugin timers", pluginTimers)
-})
 
 func (v *Isolate) InitPlugin(name, source string, config PluginConfig, secretNames map[string]bool, ctx context.Context, handler Handler, report func(error)) error {
 	v.Name = PluginName(name)
@@ -396,7 +370,7 @@ func (v *Isolate) InitPlugin(name, source string, config PluginConfig, secretNam
 		return err
 	}
 	syncHost := func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-		op := jsOutputText(moejs.Arg(args, 0))
+		op := moejs.Arg(args, 0).String()
 		payload, err := hostText(r, moejs.Arg(args, 1))
 		if err != nil {
 			return undefined, err
@@ -454,21 +428,13 @@ func (v *Isolate) InitPlugin(name, source string, config PluginConfig, secretNam
 			if config.RegisterCommand != nil {
 				config.RegisterCommand(spec)
 			}
-		case "timer.clear":
-			digits := strings.TrimPrefix(payload, "+")
-			if digits == "" || strings.HasPrefix(digits, "_") || strings.HasSuffix(digits, "_") {
-				return undefined, nil
-			}
-			if id, err := strconv.ParseUint(strings.ReplaceAll(digits, "_", ""), 10, 32); err == nil {
-				return r.Call(v.plugin.clearTimer, undefined, []moejs.Value{engine.NumberValue(float64(id))})
-			}
 		default:
 			return undefined, fmt.Errorf("unknown host op %q", op)
 		}
 		return undefined, nil
 	}
 	register := func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-		kind := jsOutputText(moejs.Arg(args, 0))
+		kind := moejs.Arg(args, 0).String()
 		payload, err := hostText(r, moejs.Arg(args, 1))
 		if err != nil {
 			return undefined, err
@@ -482,11 +448,6 @@ func (v *Isolate) InitPlugin(name, source string, config PluginConfig, secretNam
 			return undefined, errors.New("register: spec must be JSON")
 		}
 		switch kind {
-		case "timer":
-			ms, _ := wire.Float(spec["ms"])
-			return r.Call(v.plugin.scheduleTimer, undefined, []moejs.Value{
-				engine.NumberValue(ms), moejs.Bool(spec["repeat"] == true), callback,
-			})
 		case "tool":
 			name := wire.Str(spec["name"])
 			if name == "" {
@@ -507,7 +468,6 @@ func (v *Isolate) InitPlugin(name, source string, config PluginConfig, secretNam
 				return undefined, fmt.Errorf("tool %q is already registered", name)
 			}
 			v.tools[name] = Registered{wire.Tool{Name: name, Description: wire.Str(spec["description"]), Schema: schema}, spec["deferred"] == true, callback}
-			return undefined, nil
 		case "hook":
 			name := wire.Str(spec["hook"])
 			switch name {
@@ -515,66 +475,50 @@ func (v *Isolate) InitPlugin(name, source string, config PluginConfig, secretNam
 			default:
 				return undefined, fmt.Errorf("unknown hook %q", name)
 			}
-			if config.RegisterHook != nil {
-				config.RegisterHook(name, func(ctx context.Context, h Handler, payload wire.Object, callbacks HookCallbacks) (wire.Object, <-chan struct{}, error) {
-					result := v.call(ctx, h, wire.Str(payload["session_id"]), callback, callbacks, v.value, payload)
-					return wire.Obj(result.value), result.ready, result.err
-				})
+			if config.RegisterHook == nil {
+				return undefined, nil
 			}
-			return undefined, nil
+			config.RegisterHook(name, func(ctx context.Context, h Handler, payload wire.Object, callbacks HookCallbacks) (wire.Object, <-chan struct{}, error) {
+				result := v.call(ctx, h, wire.Str(payload["session_id"]), callback, callbacks, payload)
+				var patch any
+				if result.err == nil && len(result.value) > 0 {
+					result.err = wire.UnmarshalExact(result.value, &patch)
+				}
+				return wire.Obj(patch), result.ready, result.err
+			})
 		default:
 			return undefined, fmt.Errorf("unknown registration kind %q", kind)
 		}
-	}
-	if err := v.bindHostFunction("__host_sync", 2, syncHost); err != nil {
-		return err
-	}
-	if err := v.bindHostFunction("__host_call", 2, v.hostCall); err != nil {
-		return err
-	}
-	if err := v.bindHostFunction("__host_register", 3, register); err != nil {
-		return err
+		// Registered closures can be the only reference to a pending promise.
+		r.AddLiveRoots(func(add func(moejs.Value)) { add(callback) })
+		return undefined, nil
 	}
 	prelude, err := compilePluginPrelude()
 	if err != nil {
 		return err
 	}
-	timers, err := compilePluginTimers()
+	script, err := moejs.CompileScript(v.Name, source)
 	if err != nil {
 		return err
 	}
-	script, err := (guestCompiler{observePromises: true}).compileGuestScript(v.Name, source)
-	if err != nil {
-		return err
-	}
-	if err := v.installPromiseSettlement(v.rt); err != nil {
-		return err
-	}
-	if err := v.startPluginLoop(handler, report, config); err != nil {
-		return err
-	}
+	v.startPluginLoop(handler, report, config)
 	if config.OnStart != nil {
 		config.OnStart()
 	}
-	result := v.submit(ctx, handler, "", HookCallbacks{}, v.value, func(rt *moejs.Runtime) (moejs.Value, error) {
-		init, err := rt.RunScript(timers)
+	result := v.submit(ctx, handler, "", HookCallbacks{}, func(rt *moejs.Runtime) (moejs.Value, error) {
+		init, err := rt.RunScript(prelude)
 		if err != nil {
 			return undefined, err
 		}
 		canRunTimer := undefined
 		if config.CanRunTimer != nil {
-			canRunTimer, err = rt.FromGo(moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
+			canRunTimer = rt.Function("canRunTimer", 0, func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
 				return moejs.Bool(config.CanRunTimer()), nil
-			}))
-			if err != nil {
-				return undefined, err
-			}
+			})
 		}
-		wrapCallback := rt.Function(internalCallbackFrame, 1, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-			return v.wrapInternalCallback(r, moejs.Arg(args, 0), pluginTimer), nil
-		})
-		reportTimerError := rt.Function("reportTimerError", 1, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-			line := v.javascriptErrorLine(r, moejs.Arg(args, 0))
+		reportTimerError := rt.Function("reportTimerError", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			line, _, _ := strings.Cut((&moejs.Exception{Value: moejs.Arg(args, 0)}).Error(), "\n")
+			line = strings.ToValidUTF8(line[:min(300, len(line))], "")
 			if config.Log != nil {
 				config.Log("timer callback threw: " + line)
 			}
@@ -582,13 +526,10 @@ func (v *Isolate) InitPlugin(name, source string, config PluginConfig, secretNam
 		})
 		timerPollInterval := undefined
 		if config.TimerPollInterval != nil {
-			timerPollInterval, err = rt.FromGo(moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			timerPollInterval = rt.Function("timerPollInterval", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 				hasTimeout := moejs.Arg(args, 0).AsBool()
-				return engine.NumberValue(float64(config.TimerPollInterval(hasTimeout).Milliseconds())), nil
-			}))
-			if err != nil {
-				return undefined, err
-			}
+				return moejs.Number(float64(config.TimerPollInterval(hasTimeout).Milliseconds())), nil
+			})
 		}
 		timeoutArmed := undefined
 		if v.plugin.trackPendingWork {
@@ -608,31 +549,28 @@ func (v *Isolate) InitPlugin(name, source string, config PluginConfig, secretNam
 				return undefined, nil
 			})
 		}
-		control, err := rt.CallFunction(init, undefined, canRunTimer, wrapCallback, reportTimerError, timerPollInterval, timeoutArmed, holdTimerWakes, requestTimerTick)
+		control, err := rt.CallFunction(init, undefined,
+			rt.Function("sync", 2, syncHost), rt.Function("call", 2, v.hostCall), rt.Function("register", 3, register),
+			canRunTimer, reportTimerError, timerPollInterval, timeoutArmed, holdTimerWakes, requestTimerTick)
 		if err != nil {
 			return undefined, err
 		}
-		r := rt.Realm()
 		for _, field := range []struct {
 			name string
 			dest *moejs.Value
 		}{
-			{"schedule", &v.plugin.scheduleTimer},
-			{"clear", &v.plugin.clearTimer},
+			{"promiseThen", &v.plugin.promiseThen},
 			{"runPendingTimers", &v.plugin.runPendingTimers},
 			{"resumeTimerWakes", &v.plugin.resumeTimerWakes},
 		} {
-			*field.dest, err = control.AsObject().GetProp(r, r.KeyFromGoString(field.name))
+			*field.dest, err = rt.Get(control, field.name)
 			if err != nil {
 				return undefined, err
 			}
 		}
-		if _, err := rt.RunScript(prelude); err != nil {
-			return undefined, err
-		}
 		// A script's completion value is ignored even if it is a promise.
-		_, err = script(rt)
-		return undefined, v.adaptThrown(rt.Realm(), err)
+		_, err = rt.RunScript(script)
+		return undefined, err
 	})
 	return result.err
 }
@@ -677,29 +615,25 @@ func (v *Isolate) drainPluginTimersAt(rt *moejs.Runtime, elapsed, nextPoll time.
 		return
 	}
 	if _, err := rt.CallFunction(p.runPendingTimers, moejs.Undefined(),
-		engine.NumberValue(float64(elapsed)/float64(time.Millisecond)), engine.NumberValue(float64(nextPoll)/float64(time.Millisecond))); err != nil {
+		moejs.Number(float64(elapsed)/float64(time.Millisecond)), moejs.Number(float64(nextPoll)/float64(time.Millisecond))); err != nil {
 		v.loopError(err)
 	}
 }
 
-func (v *Isolate) call(ctx context.Context, h Handler, session string, fn moejs.Value, callbacks HookCallbacks, output func(moejs.Value) (any, error), args ...any) pluginResult {
-	return v.submit(ctx, h, session, callbacks, output, func(rt *moejs.Runtime) (moejs.Value, error) {
+func (v *Isolate) call(ctx context.Context, h Handler, session string, fn moejs.Value, callbacks HookCallbacks, payload wire.Object) pluginResult {
+	return v.submit(ctx, h, session, callbacks, func(rt *moejs.Runtime) (moejs.Value, error) {
 		if callbacks.Invoked != nil {
 			defer callbacks.Invoked()
 		}
-		vals := make([]moejs.Value, len(args))
-		for i, arg := range args {
-			b, err := json.Marshal(arg)
-			if err != nil {
-				return moejs.Undefined(), err
-			}
-			vals[i], err = rt.ParseJSON(b)
-			if err != nil {
-				return moejs.Undefined(), err
-			}
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return moejs.Undefined(), err
 		}
-		value, err := rt.CallFunction(fn, moejs.Undefined(), vals...)
-		return value, v.adaptThrown(rt.Realm(), err)
+		arg, err := rt.ParseJSON(b)
+		if err != nil {
+			return moejs.Undefined(), err
+		}
+		return rt.CallFunction(fn, moejs.Undefined(), arg)
 	})
 }
 
@@ -719,17 +653,10 @@ func (v *Isolate) InvokeJSON(ctx context.Context, h Handler, name string, input,
 }
 
 func (v *Isolate) InvokeTool(ctx context.Context, h Handler, name string, input, scope wire.Object, callbacks HookCallbacks) (json.RawMessage, error) {
-	v.metadata.RLock()
-	fn, ok := v.tools[name]
-	v.metadata.RUnlock()
+	fn, ok := v.Tool(name)
 	if !ok {
 		return nil, fmt.Errorf("unknown plugin tool %s", name)
 	}
-	result := v.call(ctx, h, wire.Str(scope["session_id"]), fn.fn, callbacks, func(value moejs.Value) (any, error) {
-		return v.stringifyValue(value)
-	}, wire.Object{"input": input, "ctx": scope})
-	if result.err != nil {
-		return nil, result.err
-	}
-	return result.value.(json.RawMessage), nil
+	result := v.call(ctx, h, wire.Str(scope["session_id"]), fn.fn, callbacks, wire.Object{"input": input, "ctx": scope})
+	return result.value, result.err
 }

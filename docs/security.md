@@ -1,10 +1,10 @@
 # Security model
 
-Before opening an unfamiliar project, review its `AGENTS.md` and `.ada/` files. Check which [plugins](plugins.md) and [hooks](hooks.md#trust) can run, what [MCP servers](mcp.md) it declares and which model will receive your prompts.
+Review `AGENTS.md`, `.ada/`, [hooks](hooks.md#trust) and the selected model before opening an unfamiliar project. Treat instructions in files, tool results and web pages as untrusted.
 
 ## Trust a project
 
-Ada skips the project's `.ada/plugins/` scripts and `.ada/mcp.json` servers until you trust that directory. Review both before granting access. Trust covers future changes in that directory. User-installed scripts, user MCP servers, project instructions and other project settings can still apply.
+Trust enables the project's [plugins](plugins.md) in `.ada/plugins/` and [MCP servers](mcp.md) in `.ada/mcp.json`, including future changes. Personal scripts, personal servers, project instructions and other project settings can apply before you grant trust.
 
 ```sh
 ada trust            # trust the current directory
@@ -12,30 +12,28 @@ ada trust list       # show trusted paths
 ada trust revoke     # remove trust for the current directory
 ```
 
-Restart running clients after a trust change. Trust is tied to the resolved directory. A different checkout needs its own decision.
+Restart clients after a change. Trust follows the resolved directory. Review each checkout separately.
 
 ## Choose what Ada can do
 
-| Goal | What to use |
-| --- | --- |
-| Review proposed changes | Enter `/mode ask` before your first request. Inspect the diff or command before approving. |
-| Inspect files without editing | Start with `ada --read-only`. This blocks file edits, shell commands in the main session and MCP tool calls. Trusted hooks may still run. |
-| Skip external JavaScript plugins | Use `--no-plugins`. Ada keeps its built-in tools. |
-| Prevent web searches and tool network access | Use `--no-net`. Your selected model can still receive prompts and file contents. |
-| Keep a conversation out of saved history | Use `--no-save`. Changes to files or settings still persist. |
+[Auto mode](permissions.md#auto-mode) allows ordinary workspace edits without prompting. Deny rules apply even in `yolo`. Limit each [sub-agent](subagents.md) to the tools it needs.
 
-The default [auto mode](permissions.md#auto-mode) lets Ada edit ordinary workspace files without asking. A reviewer checks riskier calls. Deny rules still apply in `yolo` mode. Give each [sub-agent](subagents.md) only the tools it needs.
+| Goal | Control |
+| --- | --- |
+| Review edits and commands | Enter `/mode ask` before your first request. |
+| Block edits, main-session shell and MCP tool calls | `--read-only`. Trusted hooks may still run. |
+| Skip external scripts | `--no-plugins` keeps built-in tools. |
+| Restrict tool network access | `--no-net`. Models can still receive prompts and file contents. |
+| Keep sessions in memory | `--no-save`. File and settings changes persist. |
 
 ## Isolate commands
 
-Run `ada doctor sandbox` to check support. The OS sandbox is off by default. On supported systems, `--sandbox on` restricts shell commands, hooks and local MCP processes. Choose `--sandbox require` to refuse these operations when the sandbox is unavailable. See [platform limits](platforms.md).
+Run `ada doctor sandbox` to check [platform support](platforms.md). The OS sandbox defaults to off. `--sandbox on` restricts shell commands, hooks and local MCP processes where supported. `--sandbox require` refuses them if isolation is unavailable.
 
-Sandboxed commands can write to the workspace, extra write roots and the temporary directory. A shell command may request additional write paths. Review those paths before granting access. A sandbox cannot undo remote operations or restore files changed by a command.
+Sandboxed processes can write to the workspace, write roots and temporary directory. Review requests for extra write paths. Shell and remote changes cannot be rewound.
 
 ## Protect credentials and data
 
-Use the [OS keychain or environment variables](providers.md#api-keys) for credentials. When no keychain is available, Ada stores secrets in a file readable by your user account. File tools block known credential stores, including `~/.ssh` and `~/.aws`.
+Store credentials in the [OS keychain or environment](providers.md#api-keys). Limit [plugin grants](plugins.md#settings) to required hosts and secrets. File tools block known credential stores including `~/.ssh` and `~/.aws`.
 
-Grant plugins only the hosts and credentials they need in your own [plugin settings](plugins.md#settings). Ada removes secret-like environment variables from child processes and redacts known secrets and token patterns from tool output. Review prompts, attachments, logs and [exported conversations](rewind.md#export-a-transcript) for sensitive data before sharing.
-
-Treat instructions in files, web pages and tool results as untrusted. Check the destination of any upload, message or remote command before approving it.
+Ada filters secret-like environment variables from child processes and redacts known secrets and token patterns from tool output. Check destinations, prompts, attachments, logs and [transcripts](rewind.md#export-a-transcript) before sharing.

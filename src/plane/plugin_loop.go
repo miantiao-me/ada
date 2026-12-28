@@ -2,14 +2,17 @@ package plane
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync/atomic"
 	"time"
 
 	"github.com/MoeForge/moejs"
+	"github.com/MoeForge/moejs/engine"
 )
 
-const pluginPrelude = `(function (sync, call, register) {
+const pluginPrelude = `(function (sync, call, register,
+    canRunTimer, reportTimerError, timerPollInterval, timeoutArmed, holdTimerWakes, requestTimerTick) {
   "use strict";
   const fmt = (a) => a.map((x) => {
     if (typeof x === "string") return x;
@@ -17,16 +20,6 @@ const pluginPrelude = `(function (sync, call, register) {
   }).join(" ");
   const log = (...a) => sync("log", fmt(a));
   globalThis.console = Object.freeze({ log, info: log, warn: log, error: log, debug: log });
-  // Timers belong to the plugin: unloading it drops them.
-  const timer = (repeat) => (fn, ms, ...args) => {
-    if (typeof fn !== "function") throw new TypeError("the callback must be a function");
-    return Number(register("timer", JSON.stringify({ ms: Number(ms) || 0, repeat }), args.length ? () => fn(...args) : fn));
-  };
-  const clear = (id) => { if (id != null) sync("timer.clear", String(id)); };
-  globalThis.setTimeout = timer(false);
-  globalThis.setInterval = timer(true);
-  globalThis.clearTimeout = clear;
-  globalThis.clearInterval = clear;
   globalThis.ada = Object.freeze({
     version: sync("version", ""),
     // {cwd, model, mode, plugin, options}: options from plugins.<name>.options
@@ -95,12 +88,9 @@ const pluginPrelude = `(function (sync, call, register) {
       },
     }),
   });
-})(__host_sync, __host_call, __host_register);
-delete globalThis.__host_sync; delete globalThis.__host_call; delete globalThis.__host_register;
-`
 
-const pluginTimers = `
-((canRunTimer, wrapCallback, reportTimerError, timerPollInterval, timeoutArmed, holdTimerWakes, requestTimerTick) => {
+  delete globalThis.setImmediate;
+  delete globalThis.clearImmediate;
   const scheduleTimeout = globalThis.setTimeout;
   const cancelTimer = globalThis.clearTimeout;
   const now = performance.now;
@@ -152,20 +142,22 @@ const pluginTimers = `
     // Check the client's mode when the timer is due, not when it is armed.
     timer.handle = scheduleTimeout(wake, max(1, ceil(due - now())));
   };
-  const schedule = (ms, repeat, callback) => {
+  const schedule = (repeat) => (fn, ms, ...args) => {
+    if (typeof fn !== "function") throw new TypeError("the callback must be a function");
+    const callback = args.length ? () => fn(...args) : fn;
     if (timerCount() >= 10000) throw new Error("too many timers (at most 10000 per plugin)");
-    const delay = max(repeat ? 10 : 1, min(trunc(ms), 86400000));
+    const delay = max(repeat ? 10 : 1, min(trunc(ms) || 0, 86400000));
     nextTimer = (nextTimer + 1) >>> 0 || 1;
-    const timer = { id: nextTimer, callback: wrapCallback(callback), repeat, delay };
+    const timer = { id: nextTimer, callback, repeat, delay };
     const registeredAt = now();
     if (timerCount() === 0 && pollUntil <= registeredAt) lastTick = registeredAt;
     if (!repeat && ++pendingTimeouts === 1) timeoutArmed?.(true);
     armTimer(timer, registeredAt + timer.delay);
     addTimer(timer.id, timer);
-    return "" + timer.id;
+    return timer.id;
   };
   const clear = (id) => {
-    const timer = getTimer(id);
+    const timer = getTimer(Number(String(id)));
     if (timer) {
       forgetTimer(timer);
       cancelTimer(timer.handle);
@@ -177,14 +169,17 @@ const pluginTimers = `
       if (timer.handle === undefined) armTimer(timer, timer.due);
     });
   };
-  return {schedule, clear, runPendingTimers, resumeTimerWakes};
+  globalThis.setTimeout = schedule(false);
+  globalThis.setInterval = schedule(true);
+  globalThis.clearTimeout = globalThis.clearInterval = clear;
+  return {runPendingTimers, resumeTimerWakes, promiseThen: Promise.prototype.then};
 });
 `
 
 var errPluginCallUnfinished = errors.New("the call can never finish (its promise was dropped, or the plugin was unloaded)")
 
 type pluginResult struct {
-	value any
+	value json.RawMessage
 	err   error
 	ready <-chan struct{}
 }
@@ -196,7 +191,7 @@ type pluginInvocation struct {
 	session     string
 	result      chan pluginResult
 	dropped     func()
-	promise     *reachabilityMark
+	live        bool
 }
 
 type pluginLoop struct {
@@ -205,7 +200,6 @@ type pluginLoop struct {
 	done             chan struct{}
 	fallback         Handler
 	report           func(error)
-	log              func(string)
 	hostReady        func() <-chan struct{}
 	scheduler        *PluginScheduler
 	idle             func()
@@ -218,35 +212,29 @@ type pluginLoop struct {
 
 	// The event loop owns the invocation table, the current callback and the watchdog.
 	active               map[*pluginInvocation]struct{}
-	observing            map[*pluginInvocation]pluginPromiseObservation
-	settlementChecks     bool
+	promiseThen          moejs.Value
 	current              *pluginInvocation
 	watchdog             func()
 	deliveringHostResult bool
 	holdTimerWakes       bool
-	scheduleTimer        moejs.Value
-	clearTimer           moejs.Value
 	runPendingTimers     moejs.Value
 	resumeTimerWakes     moejs.Value
-	invoking             bool
 }
 
-func (v *Isolate) startPluginLoop(fallback Handler, report func(error), config PluginConfig) error {
+func (v *Isolate) startPluginLoop(fallback Handler, report func(error), config PluginConfig) {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &pluginLoop{
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), fallback: fallback,
-		report: report, log: config.Log, hostReady: config.HostReady, idle: config.Idle, scheduler: config.Scheduler,
+		report: report, hostReady: config.HostReady, idle: config.Idle, scheduler: config.Scheduler,
 		trackPendingWork: config.TrackPendingWork || config.Idle != nil,
 		active:           map[*pluginInvocation]struct{}{},
-		observing:        map[*pluginInvocation]pluginPromiseObservation{},
 	}
 	if p.scheduler == nil && (config.TimerPollInterval != nil || config.HostReady != nil) {
 		p.scheduler = NewPluginScheduler(func() []*Isolate { return []*Isolate{v} }, nil)
 	}
 	v.plugin = p
 	v.rt.Realm().AddLiveRoots(func(add func(moejs.Value)) {
-		add(p.scheduleTimer)
-		add(p.clearTimer)
+		add(p.promiseThen)
 		add(p.runPendingTimers)
 		add(p.resumeTimerWakes)
 	})
@@ -256,16 +244,13 @@ func (v *Isolate) startPluginLoop(fallback Handler, report func(error), config P
 		defer cancel()
 		defer release(nil)
 		defer clear(p.active)
-		defer clear(p.observing)
 		for p.ctx.Err() == nil {
 			err := v.loop.Run(nil)
 			v.pauseWatchdog()
 			if p.ctx.Err() != nil {
 				return
 			}
-			if thrown, ok := errors.AsType[*internalThrow](err); ok {
-				v.reportInternalJob(v.rt.Realm(), thrown)
-			} else if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && p.report != nil {
+			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && p.report != nil {
 				p.report(err)
 			}
 			if _, interrupted := errors.AsType[*moejs.InterruptedError](err); !interrupted {
@@ -275,7 +260,6 @@ func (v *Isolate) startPluginLoop(fallback Handler, report func(error), config P
 			v.rt.ClearInterrupt()
 		}
 	}()
-	return nil
 }
 
 func (v *Isolate) PluginAlive() bool {
@@ -401,7 +385,7 @@ func (p *pluginLoop) host(name, session string) (context.Context, Handler) {
 	return p.ctx, p.fallback
 }
 
-func (v *Isolate) submit(ctx context.Context, handler Handler, session string, callbacks HookCallbacks, output func(moejs.Value) (any, error), fn func(*moejs.Runtime) (moejs.Value, error)) pluginResult {
+func (v *Isolate) submit(ctx context.Context, handler Handler, session string, callbacks HookCallbacks, fn func(*moejs.Runtime) (moejs.Value, error)) pluginResult {
 	p := v.plugin
 	if err := ctx.Err(); err != nil {
 		return pluginResult{err: err}
@@ -433,22 +417,14 @@ func (v *Isolate) submit(ctx context.Context, handler Handler, session string, c
 		p.current = call
 		defer func() { p.current = nil }()
 
-		interrupted := make(chan struct{})
-		stopInterrupt := context.AfterFunc(callCtx, func() {
-			v.loop.Interrupt(callCtx.Err())
-			close(interrupted)
-		})
-		defer func() {
-			if !stopInterrupt() {
-				<-interrupted
-			}
-		}()
+		defer v.interruptOnCancel(callCtx)()
 
 		completed := false
 		complete := func(result pluginResult) {
 			if completed {
 				return
 			}
+			delete(p.active, call)
 			completed = true
 			if callbacks.DrainSettled {
 				settled.Store(true)
@@ -464,43 +440,27 @@ func (v *Isolate) submit(ctx context.Context, handler Handler, session string, c
 				}
 			})
 		}
-		call.dropped = func() {
-			p.remove(call)
-			complete(pluginResult{err: errPluginCallUnfinished})
-		}
+		call.dropped = func() { complete(pluginResult{err: errPluginCallUnfinished}) }
 		realm := rt.Realm()
 		realm.HoldJobs()
-		p.invoking = true
-		value, err := fn(rt)
-		p.invoking = false
-		if err == nil {
-			finish := func(realm *moejs.Realm, out moejs.Value, rejected bool) {
-				p.remove(call)
-				var result pluginResult
-				if rejected {
-					result.err = errors.New(v.javascriptErrorText(realm, out))
-				} else {
-					result.value, result.err = output(out)
-				}
-				complete(result)
-			}
-			if state, _, promise := moejs.PromiseResult(value); promise {
-				err = v.observePluginPromise(rt, call, value, state, finish)
+		finish := func(value moejs.Value, err error) {
+			var result pluginResult
+			if exc, ok := errors.AsType[*moejs.Exception](err); ok {
+				result.err = scriptError(realm, exc.Value)
+			} else if err != nil {
+				result.err = err
 			} else {
-				finish(realm, value, false)
+				result.value, result.err = v.stringifyValue(value)
 			}
+			complete(result)
 		}
-		if err != nil {
-			p.remove(call)
-			complete(pluginResult{err: v.finishGuestThrow(realm, err)})
+		value, err := fn(rt)
+		if _, _, promise := moejs.PromiseResult(value); err != nil || !promise {
+			finish(value, err)
+		} else if err := call.observe(rt, p.promiseThen, value, finish); err != nil {
+			finish(moejs.Undefined(), err)
 		}
-		if jobErr := v.releaseJobs(realm, nil); jobErr != nil {
-			if thrown, ok := errors.AsType[*internalThrow](jobErr); ok {
-				v.reportInternalJob(realm, thrown)
-			} else if _, interrupted := errors.AsType[*moejs.InterruptedError](jobErr); !interrupted {
-				v.loopError(jobErr)
-			}
-		}
+		v.releasePluginJobs(realm)
 		v.checkPluginPromises(realm)
 		if !completed && callbacks.Pending != nil {
 			callbacks.Pending()
@@ -523,7 +483,7 @@ func (v *Isolate) submit(ctx context.Context, handler Handler, session string, c
 			case <-p.ctx.Done():
 			}
 		}
-		v.loop.RunOnLoop(func(_ *moejs.Runtime) { p.remove(call) })
+		v.loop.RunOnLoop(func(_ *moejs.Runtime) { delete(p.active, call) })
 		return pluginResult{err: ctx.Err()}
 	case <-p.ctx.Done():
 		select {
@@ -538,41 +498,50 @@ func (v *Isolate) submit(ctx context.Context, handler Handler, session string, c
 	}
 }
 
-func (p *pluginLoop) remove(call *pluginInvocation) {
-	delete(p.active, call)
-	delete(p.observing, call)
-}
-
-func (v *Isolate) checkPluginPromises(r *moejs.Realm) {
-	// A settled promise can lose its last root while its reaction is still queued.
-	if r.Interrupted() || r.JobsPending() {
-		return
-	}
-	// We are outside the drain. A queued observer still present here can
-	// be posted again if an interrupt discarded its job.
-	for call, observer := range v.plugin.observing {
-		observer.queued = false
-		v.plugin.observing[call] = observer
-	}
-	if err := v.queuePluginPromiseJobs(r); err != nil {
+func (v *Isolate) releasePluginJobs(r *moejs.Realm) {
+	if err := r.ReleaseJobs(nil); err != nil {
 		if _, interrupted := errors.AsType[*moejs.InterruptedError](err); !interrupted {
 			v.loopError(err)
 		}
+	}
+}
+
+func (call *pluginInvocation) observe(rt *moejs.Runtime, then, promise moejs.Value, finish func(moejs.Value, error)) error {
+	callback := func(rejected bool) moejs.Value {
+		fn := rt.Realm().NewNativeDataFunction(engine.AtomEmpty, 1, func(_ *moejs.Realm, _ *engine.FunctionData, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			value := moejs.Arg(args, 0)
+			if rejected {
+				finish(moejs.Undefined(), &moejs.Exception{Value: value})
+			} else {
+				finish(value, nil)
+			}
+			return moejs.Undefined(), nil
+		}, call)
+		return engine.ObjectValue(fn)
+	}
+	_, err := rt.CallFunction(then, promise, callback(false), callback(true))
+	return err
+}
+
+// MoeJS visits the native reactions while their promise is reachable from JS.
+func (call *pluginInvocation) ReportLive(func(moejs.Value), func(int)) {
+	call.live = true
+}
+
+func (v *Isolate) checkPluginPromises(r *moejs.Realm) {
+	active := v.plugin.active
+	if len(active) == 0 || r.Interrupted() || r.JobsPending() {
 		return
 	}
-	p := v.plugin
-	if len(p.active) != 0 && v.reachability.measure(r) {
-		for call := range p.active {
-			if call.promise != nil && !call.promise.live() {
-				call.dropped()
-			}
-		}
+	for call := range active {
+		call.live = false
 	}
-	if p.settlementChecks && len(p.observing) == 0 && !r.Interrupted() {
-		if err := v.setPromiseSettlement(r, false); err != nil {
-			if _, interrupted := errors.AsType[*moejs.InterruptedError](err); !interrupted {
-				v.loopError(err)
-			}
+	if r.MeasureLive(nil) <= 0 || r.Interrupted() {
+		return
+	}
+	for call := range active {
+		if !call.live {
+			call.dropped()
 		}
 	}
 }

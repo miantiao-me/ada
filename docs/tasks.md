@@ -1,50 +1,31 @@
 # Tasks
 
-Run a task in a folder containing your notes, data, documents or code. A Git repository is optional.
+Run Ada in any folder. A Git repository is optional.
 
 ```sh
 ada --profile research -p "Find the source of each estimate in the project notes"
 ada --workspace ../reports -p "Compare sales.csv with ../reports/forecast.csv"
-ada --schema '{"type":"object","required":["summary"],"properties":{"summary":{"type":"string"}}}' -p "Summarize notes.md"
 ```
 
 ## Profiles and workspaces
 
-| Profile | Tools and limits |
+| Profile | Default access |
 | --- | --- |
-| `tiny` | Start with no tools and a short instruction. Useful for questions about text you provide. |
-| `coding` | Read, search and edit files, run commands, use Codemode and delegate work under the current permissions. |
-| `research` | Search and read local files, look up web sources and history, and combine results with Codemode. Read-only, with no shell by default. |
-| `general` | Inherit available tools and permissions. The default for a new sub-agent. |
-| `explore` | Inspect a codebase with read-only search and a sandboxed shell where supported. |
+| `tiny` | Answer from supplied text without tools. |
+| `research` | Read files, search the web and history, and use Codemode. Read-only with no shell. |
+| `coding` | Edit files, run commands, use Codemode and delegate work. |
+| `general` | Inherit tools and permissions. Default for new sub-agents. |
+| `explore` | Search code read-only with a sandboxed shell where supported. |
 
-```sh
-ada --profile tiny --no-plugins -p "Give me three names for a photo album"
-ada --profile coding -p "Ask a research sub-agent to find the API contract, then update the tests"
-ada --profile research -p "Compare the release notes and cite each source"
-```
+Without `--profile` the main agent can use all enabled tools. [Plugin settings](plugins.md#official-plugins) can extend `tiny` or `research`. Parent limits and permissions still apply.
 
-Without a profile, the main agent has access to all enabled tools. [Plugin settings](plugins.md#official-plugins) can add tools to `tiny` or `research`. Permissions and parent restrictions still apply. A model is required for every profile.
+Use `--profile NAME` with any [agent profile](subagents.md#agent-profiles). It can set the model, effort and step limit and restrict tools, permissions and network access. Review project profiles first because they override personal profiles.
 
-Use `--profile NAME` to apply an [agent profile](subagents.md#agent-profiles) to the main task. For example, save the following in `~/.config/ada/agents/proposals.md` and run `ada --profile proposals -p "Compare the proposals"`.
-
-```markdown
----
-description: Compare documents and identify missing evidence
-mode: read-only
-tools: [read, grep, glob, tool_search, history_search]
-max_steps: 20
----
-Cite the file and section for each conclusion. Flag conflicting figures.
-```
-
-A profile can narrow the tools, permissions, network access and step limit. Its model and effort apply to this task. Project profiles take precedence over user profiles with the same name. Review project instructions before using them.
-
-Repeat `--workspace DIR` to add writable roots. The original working directory remains the base for relative paths. The model sees the additional roots, and file tools and sandboxed commands can use them under the usual permission rules. This grants write access to those directories. Use `--read-only` for research.
+Each `--workspace DIR` adds a **writable** root visible to the model, file tools and sandboxed commands. Relative paths still use the original directory. Add `--read-only` to block edits.
 
 ## Model routing
 
-Set the roles you need in `~/.config/ada/config.json`. Use model IDs available from `ada models`.
+Run `ada models` to find IDs, then set routes in `~/.config/ada/config.json`. Any provider you select may receive your conversation.
 
 ```json
 {
@@ -53,27 +34,23 @@ Set the roles you need in `~/.config/ada/config.json`. Use model IDs available f
     "auxiliary": "openai/gpt-6.2-sol",
     "vision": "anthropic/claude-opus-5-5",
     "decision": "typesafeai/jev",
-    "fallback": ["openai/gpt-6.2-sol", "anthropic/claude-opus-5-5"]
+    "fallback": ["openai/gpt-6.2-sol"]
   },
-  "cache_reads": true,
-  "workspaces": ["/path/to/reports"],
-  "task": { "max_steps": 40, "max_tools": 25, "max_tokens": 100000, "timeout_ms": 180000 }
+  "task": { "max_steps": 40, "max_tools": 25, "timeout_ms": 180000 }
 }
 ```
 
-| Role | When Ada uses it |
+| Role | When used |
 | --- | --- |
-| `main` | Default model for tasks. You can still select a model with `-m`. |
-| `auxiliary` | Session titles and context summaries. |
-| `vision` | Model requests with images in the visible conversation, including images returned by tools. |
-| `decision` | [Automatic permission reviews](permissions.md#auto-mode) and [plugin decisions](providers.md#protocol-plugins). Takes precedence over `auto_mode.model`. |
-| `fallback` | An ordered list of alternatives for transient network errors, timeouts, rate limits and server failures. |
+| `main` | Default for tasks. Override with `-m`. |
+| `auxiliary` | Titles and context summaries. |
+| `vision` | Requests with visible images, including tool results. |
+| `decision` | [Permission reviews](permissions.md#auto-mode) and [plugin decisions](providers.md#protocol-plugins). Overrides `auto_mode.model`. |
+| `fallback` | Ordered alternatives for temporary network, timeout, rate limit or server errors. |
 
-Ada tries the fallback list in order and skips models already tried. A successful fallback handles the rest of the task. Resuming the session keeps the original model selection. Omit `fallback` or set it to `[]` to disable switching.
+Ada retries each model up to `max_retries` times (default and maximum 7), then tries unused fallbacks in order. For one attempt, set `max_retries` to 0 and `fallback` to `[]`.
 
-Ada stops switching once the model emits text or reasoning. Authentication errors and context overflows do not trigger a switch. Each provider you list can receive the task context. Choose providers that can handle that data. Switching models never replays a tool call. Permission reviews use their own model and stay outside this list.
-
-Ada retries temporary failures on the same model before trying a fallback. Set `"max_retries": 2` in your user settings for up to three requests per model, including the initial attempt. Set it to `0` to disable retries. The default and maximum are seven retries. The limit applies separately to each model. Remove the fallback list as well if you need a single attempt at one endpoint.
+Switching stops after text or reasoning appears. Authentication failures, context overflows and permission reviews skip fallback. Ada never replays a tool call when switching. A successful fallback lasts for this task. Resuming keeps the original selection.
 
 ## Limits and structured results
 
@@ -86,19 +63,23 @@ Ada retries temporary failures on the same model before trying a fallback. Set `
 | `--budget-usd` | `budget_usd` | Estimated spend for priced models |
 | `--schema` | `schema` | JSON Schema for the final answer |
 
-A task shares its limits and deadline with sub-agents and their automatic follow-up turns. Token and cost limits use reported usage at step boundaries. A single model request can exceed the remaining allowance. The deadline cancels local work and cannot undo a remote operation. A separate prompt, including recovery, starts a fresh budget. The tighter configured step and cost limits apply.
+A prompt shares limits with children and automatic follow-ups. The tighter step and cost limits apply. Usage is counted at step boundaries, so one request can exceed a budget. A deadline cancels local work and cannot undo remote actions.
 
-For structured answers, Ada waits for delegated work in the foreground, joins any output fragments and publishes one validated JSON document. Schema references must resolve within the document. A schema mismatch fails the request. In `--output-format json` the validated JSON document is a string in `result`. In text mode stdout contains the document itself.
+```sh
+ada --schema '{"type":"object","required":["summary"],"properties":{"summary":{"type":"string"}}}' -p "Summarize notes.md"
+```
+
+Ada waits for delegated work and validates one complete document. Keep schema references local. Mismatches fail the request. Text mode writes the document to stdout. `--output-format json` stores it as a string in `result`.
 
 ## Guide a running task
 
-Use `ada -p "Analyze sales.csv" --steer-stdin` and send additional instructions one line at a time on stdin. Input is reserved for guidance, so interactive approvals are unavailable. Guidance passes through the same `user_prompt` hooks as a new prompt and takes effect at the next model boundary. Ada stops accepting guidance before the last permitted model request. An operation already in progress may finish. A busy session's ordinary ACP prompt still queues a separate turn.
+Run `ada -p "Analyze sales.csv" --steer-stdin` and send one instruction per line. Guidance passes through `user_prompt` hooks at the next model boundary. Input closes before the final allowed request. Interactive approvals are unavailable. In-flight operations may finish. An ordinary ACP prompt queues a separate turn.
 
 ## Questions and waits
 
-When Ada asks for input, enter a number or type your own answer. For a multiple-choice question that allows several answers, separate them with commas. An empty line cancels the question. Never type a password or API key into an answer. Questions and answers become part of the conversation.
+Enter a choice number, comma-separated choices or your own answer. An empty line cancels. Replies become part of the conversation, so keep credentials out.
 
-Without an interactive terminal or a client that handles questions, a saved task can pause with `waiting`. A task can also pause until a specified time. Use `ada waits` to see pending tasks or `ada waits --json` to read their questions and deadlines.
+A saved task can pause for input or a timer. Inspect questions and deadlines with `ada waits --json`.
 
 ```sh
 ada waits
@@ -106,16 +87,20 @@ ada -s SESSION_ID -p "Use the second option and keep the existing names."
 ada --recover -s SESSION_ID
 ```
 
-Send a reply to resume immediately, or use the last command once a timer is due. A client that enables automatic wake-up can resume timers while the session is open. If Ada exits, the wait stays on disk. Reopen the session in that client or run the recovery command. Waiting counts toward the original deadline. A task started with `--no-save` cannot pause across runs.
+Reply to resume immediately or recover after a timer expires. Clients with automatic wake-up can resume open sessions. Saved waits survive restarts and count toward the deadline. `--no-save` cannot preserve a wait across runs.
 
 ## History and reuse
 
-Ask Ada to look up an earlier message or tool result in the current conversation. It can use `history_search` to find details from the active branch even after [compaction](tools.md#context). The summary carries recent user instructions and corrections with their original event IDs. Ask Ada to retrieve the original message when exact wording matters.
+Ask Ada to use `history_search` for exact messages or tool results on the active branch after [compaction](tools.md#context). Summaries keep recent instructions and event IDs.
 
-Enable `cache_reads` to reuse small text files read more than once in a turn. Leave it off if other tools can change file contents without changing the size or modification time.
+Enable `cache_reads` to reuse small text files within a turn only if edits reliably change file size or modification time.
 
 ## Recovery
 
-Use `ada --recover -s SESSION_ID` after an unexpected process exit. Ada checks the current branch and the prior process lock, claims the interrupted prompt once, and continues with the saved conversation and tool results. It restores the saved profile and task constraints, including network, sandbox and tool restrictions. Recovery refuses expanded writable workspaces or conflicting tool lists. Moving the session head with rewind invalidates recovery, even when you keep file changes. The original deadline and recorded usage still count. Ada can repeat an unfinished `read`, `grep`, `glob` or `history_search` when no tool hooks can change the operation. If a write, shell command, external tool or other action has no recorded outcome, inspect its effects before sending a new prompt. Ada refuses automatic recovery in that case. Normal cancellation ends the task.
+After an unexpected exit, inspect the last tool's effects and run `ada --recover -s SESSION_ID`. Ada checks the branch and process lock, then claims the interrupted prompt once. Its profile, tool restrictions, sandbox, network limits, deadline and recorded usage carry over.
 
-Use [notification hooks](hooks.md) for local approval and completion notifications. Use `ada sessions --live` to see which tasks are still running.
+- With no interfering hooks, Ada can retry unfinished `read`, `grep`, `glob` and `history_search` calls.
+- An unknown write, command or external result prevents automatic recovery. Verify the outcome before sending a fresh prompt.
+- Rewind, expanded writable workspaces or conflicting tools invalidate recovery. Normal cancellation ends the task.
+
+Use `ada sessions --live` to check active tasks or set up [notifications](hooks.md).

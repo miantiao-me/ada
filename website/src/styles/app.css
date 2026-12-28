@@ -197,7 +197,7 @@ code, pre { font-family: var(--mono) }
 .copy:is(:hover, :focus-visible) { color: var(--ink) }
 .copy:is(:hover, :focus-visible) .bracket { color: var(--accent) }
 .copy:focus-visible { outline-offset: 1px }
-.snippet [role="status"] { position: absolute }
+.snippet [role="status"] { position: absolute; pointer-events: none }
 .snippet [role="status"]:not(:empty) {
   inset: auto 0 calc(100% + .25rem) auto;
   font-size: .8125rem;
@@ -205,6 +205,7 @@ code, pre { font-family: var(--mono) }
   color: var(--paper);
   padding: .25rem .6rem;
 }
+.terminal [role="status"]:not(:empty) { inset: calc(100% + .25rem) 0 auto auto }
 @container (width < 29rem) {
   .terminal label, .terminal .snippet { font-size: .8125rem }
 }
@@ -227,22 +228,29 @@ code, pre { font-family: var(--mono) }
 }
 .example {
   display: grid;
-  grid-row: span 3;
-  grid-template-rows: auto 1fr auto;
+  grid-row: span 2;
+  grid-template-rows: auto 1fr;
   grid-template-rows: subgrid;
   gap: 1.125rem;
 }
-.examples + .examples { margin-block-start: 2.5rem }
 .example h3 { font-size: 2.125rem }
-.example h3 a { display: inline-flex; align-items: center; gap: .875rem }
-.ascii-icon { white-space: pre; font: .75rem/1 var(--ascii-font); font-size-adjust: none; color: var(--accent) }
-.example p { font-size: .9375rem; line-height: 1.65; color: var(--muted) }
 .example .snippet { container-type: inline-size }
 .example code { text-wrap: balance }
 @container (width < 22rem) {
   .snippet .copy { gap: .15rem }
   .snippet .bracket { font-size: .5rem }
 }
+.integrations {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem clamp(1rem, 3vw, 2.5rem);
+  padding-block: 1.5rem;
+  border-bottom: 1px dashed var(--line);
+}
+.integrations a { padding-block: .5rem; font-size: .9375rem; color: var(--accent) }
+.integrations a:first-child { margin-inline-end: auto; font: 2.125rem/1 var(--display); color: var(--ink) }
+.integrations a:hover { text-decoration: underline; text-underline-offset: .25em }
 .footer-links {
   flex-wrap: wrap;
   justify-content: start;
@@ -283,6 +291,7 @@ code, pre { font-family: var(--mono) }
   .hero h1 { font-size: clamp(3rem, .5rem + 13.5vw, 6.375rem) }
   .examples-grid { grid-template-columns: minmax(0, 1fr); row-gap: 2rem }
   .example { gap: .75rem }
+  .integrations a:first-child { flex-basis: 100% }
 }
 @media (width < 26rem) {
   .bar nav, .section-head a { font-size: .8125rem }

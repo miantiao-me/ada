@@ -1,51 +1,41 @@
 # Tools
 
-Type `/tools` during a conversation to see which tools are available. Your [profile](tasks.md#profiles-and-workspaces) and [plugin settings](plugins.md#official-plugins) determine the list. Ada can discover more tools as it needs them or [combine calls with Codemode](codemode.md).
+Enter `/tools` to check what your [profile](tasks.md#profiles-and-workspaces) and [plugins](plugins.md#official-plugins) allow.
 
-| Tool | What it does |
+| Tool | Use |
 | --- | --- |
-| `ask_user` | Ask one or more [questions](tasks.md#questions-and-waits) with choices or free text. |
-| `wait_for` | Pause a saved task for a reply or a specified time. |
-| `agent_message` | Send progress or a question from a sub-agent to its parent. |
-| `read` | read a text file, a directory listing, or an image |
-| `write`, `edit` | create or overwrite a file; replace an exact string. Both can be [rewound](rewind.md) |
-| `bash` | run a command (in the sandbox when it's on; `write_paths` names other directories it writes to); `run_in_background` for dev servers and watchers |
-| `bash_output`, `bash_kill` | read a background shell's output; stop it |
-| `grep` | regex search over file contents, respecting `.gitignore` |
-| `glob` | find files by glob, newest first, respecting `.gitignore` |
-| `web_fetch` | fetch a URL as Markdown, text or an image |
-| `web_search` | search the web |
-| `history_search` | find earlier messages on this session branch |
-| `list_mcp_resources`, `read_mcp_resource` | list or read resources from configured [MCP servers](mcp.md) |
-| `agent` | start a [sub-agent](subagents.md) |
-| `tool_search`, `codemode` | find more tools; run a script that chains tool calls (see [Codemode](codemode.md)) |
+| `read` | Open text, images or directory listings. |
+| `grep`, `glob` | Search content by regex or list matching paths newest first. Both respect `.gitignore` and skip `.git` and credential stores. |
+| `write`, `edit` | Create or replace a file, or replace exact text. Both support [rewind](rewind.md). |
+| `bash` | Run a command. Use `write_paths` for extra directories and `run_in_background` for servers. |
+| `bash_output`, `bash_kill` | Read or stop a background process. |
+| `web_fetch`, `web_search` | Fetch Markdown, text or images, or search the web. |
+| `history_search` | Find earlier messages on the active branch. |
+| `ask_user`, `wait_for` | Ask [questions](tasks.md#questions-and-waits) or pause for a reply or timer. |
+| `agent`, `agent_message` | Start a [sub-agent](subagents.md) or send an update to its parent. |
+| `list_mcp_resources`, `read_mcp_resource` | Browse [MCP resources](mcp.md). |
+| `tool_search`, `codemode` | Discover tools or [combine calls](codemode.md). |
 
-`grep` and `glob` are built in, so they work the same everywhere without `rg`. They skip `.git` and credential stores.
-
-Independent calls in one model step can run in parallel. Ada orders conflicting file operations, calls to the same MCP server and operations on the same background handle. A `read` after an `edit` sees the change. A workspace-wide search waits for earlier file writes.
+Independent calls can run in parallel. Ada orders conflicting file operations, calls to the same MCP server and operations on one background handle. A read or search after a write sees the change.
 
 ## Long output
 
-In a saved session, Ada writes direct tool results longer than about 30 KB to `<data dir>/tool-output/<session>/` when possible. The model sees the beginning and end of the result and the path to the saved file. It can page through the rest with `read` (offset and limit) or search it with `grep`. Shell output keeps more of its end, where errors and the exit code are. Saved outputs are removed once their session has been idle for 14 days.
+For direct results over about 30 KB, saved sessions keep the full output in `<data dir>/tool-output/<session>/` when possible. The model sees the start, end and path. Shell previews favor the end. Files expire after 14 idle days.
 
-With `--no-save` and for nested calls, Ada shortens long text without writing a separate file. [Codemode](codemode.md) receives structured MCP data before the audit preview is shortened.
-
-`read` itself stops at about 30 KB of whole lines and says which `offset` to continue from.
+Use `grep` or page through the file with `read`. Each read returns about 30 KB of whole lines and a continuation `offset`. Nested calls and `--no-save` shorten long text without saving a separate file. Codemode gets structured MCP data before preview truncation.
 
 ## Context
 
-As a conversation fills the model's context window, Ada summarizes older messages and keeps recent turns and tool results. Use `/compact` to summarize early, or give it a focus such as `/compact retain decisions and unresolved issues`. Ask Ada to search earlier messages if a detail is missing.
-
-You can lower `compact_threshold` in [configuration](configuration.md) to summarize sooner. Ada may summarize earlier for a model with a smaller context window.
+Ada summarizes older messages and keeps recent turns and tool results. Enter `/compact retain decisions and open issues` to guide a summary, or lower [`compact_threshold`](configuration.md). Smaller context windows can trigger earlier summaries. Ask Ada to find exact wording with `history_search`.
 
 ## When a task stops
 
-- **The reply was cut short.** Ada tries to continue. Incomplete tool calls are discarded. Try splitting a long request into smaller tasks if the reply keeps reaching its limit.
-- **A tool keeps failing.** Check the last error, the file path and the tool's permissions. Correct the problem and continue with `ada -c`.
-- **The provider is busy.** Ada retries temporary failures. Check your [plan limits](providers.md#subscriptions) or [switch models](providers.md#switching-models) if retries fail.
+- If a reply keeps getting cut short, split the task. Ada tries to continue and discards incomplete calls.
+- For repeated tool errors, check the path and permissions, then run `ada -c`.
+- If provider retries fail, check [plan limits](providers.md#subscriptions) or [switch models](providers.md#switching-models).
 
 ## Web
 
-`web_fetch` and `web_search` are off with `network: false` or `--no-net`. `web_fetch` refuses local and private addresses unless a `web_fetch(domain:...)` rule allows the host. Behind a fake-IP / TUN proxy (Mihomo, Clash, Surge, Tailscale), set `"web_fetch": { "allow_private_dns": true }` in `~/.config/ada/config.json` (or `~/.config/ada/projects.json`) to allow DNS-resolved private IPs while still blocking literal local, private, and cloud-metadata hosts/IPs.
+`--no-net` or `"network": false` disables both web tools. `web_fetch` blocks private and local addresses unless a `web_fetch(domain:...)` rule allows the host. For a fake-IP proxy, set `"web_fetch": { "allow_private_dns": true }` in personal settings. Literal private IPs, local hosts and cloud metadata remain blocked.
 
-`web_search` uses the `web_search` backend from config, otherwise the first of `BRAVE_API_KEY`, `TAVILY_API_KEY` or `EXA_API_KEY` that is set, otherwise DuckDuckGo.
+`web_search` uses your configured backend, then checks `BRAVE_API_KEY`, `TAVILY_API_KEY` and `EXA_API_KEY` in order. The fallback is DuckDuckGo.

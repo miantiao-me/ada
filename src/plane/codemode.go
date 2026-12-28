@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/MoeForge/moejs"
 	"github.com/miantiao-me/ada/plugins"
-	"github.com/miantiao-me/ada/src/wire"
 )
 
 type CodeResult struct {
@@ -51,13 +49,12 @@ type codeRun struct {
 	evaluated bool
 	settled   bool
 	err       error
-	notice    func(string)
 }
 
 func (run *codeRun) writeLog(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 	// Ada checks the byte limit before appending a complete log entry.
 	if run.log.Len() < 30_000 {
-		run.log.WriteString(jsOutputText(moejs.Arg(args, 1)))
+		run.log.WriteString(moejs.Arg(args, 1).String())
 		run.log.WriteByte('\n')
 	}
 	return moejs.Undefined(), nil
@@ -69,85 +66,49 @@ func (v *Isolate) observeCodeHeap() {
 }
 
 func (v *Isolate) Code(ctx context.Context, code string, timeout time.Duration, handler Handler) (CodeResult, error) {
-	return v.CodeWithNotice(ctx, code, timeout, handler, nil)
-}
-
-// CodeWithNotice streams job diagnostics alongside a Codemode call.
-func (v *Isolate) CodeWithNotice(ctx context.Context, code string, timeout time.Duration, handler Handler, notice func(string)) (CodeResult, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if ctx.Err() != nil {
 		return CodeResult{}, errors.New("cancelled")
 	}
-	v.code = &codeRun{notice: notice}
+	v.code = &codeRun{}
 	defer func() { v.code = nil }()
-	if err := v.bindHostFunction("__host_call", 2, v.hostCall); err != nil {
-		return v.code.CodeResult, err
-	}
-	if err := v.bindHostFunction("__host_sync", 2, v.code.writeLog); err != nil {
-		return v.code.CodeResult, err
-	}
 	prelude, err := plugins.CodemodePrelude()
 	if err != nil {
 		return v.code.CodeResult, err
 	}
-	settle, err := v.rt.RunScript(prelude)
+	init, err := v.rt.RunScript(prelude)
+	if err != nil {
+		return v.code.CodeResult, err
+	}
+	then, err := v.rt.CallFunction(init, moejs.Undefined(), v.rt.Function("log", 2, v.code.writeLog), v.rt.Function("call", 2, v.hostCall))
 	v.observeCodeHeap()
 	if err != nil {
 		return v.code.CodeResult, err
 	}
-	script, err := (guestCompiler{}).compileGuestScript("<codemode>", "(async () => {\n"+code+"\n})()")
+	script, err := moejs.CompileScript("<codemode>", "(async () => {\n"+code+"\n})()")
 	if err != nil {
 		return v.code.CodeResult, err
 	}
-	resolve, err := v.rt.FromGo(moejs.NativeFunc(v.resolveCode))
-	if err != nil {
-		return v.code.CodeResult, err
-	}
-	reject, err := v.rt.FromGo(moejs.NativeFunc(v.rejectCode))
-	if err != nil {
-		return v.code.CodeResult, err
-	}
+	resolve, reject := v.codeCallback(false), v.codeCallback(true)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	v.context, v.handle = runCtx, handler
-	interrupted := make(chan struct{})
-	stop := context.AfterFunc(runCtx, func() {
-		v.loop.Interrupt(runCtx.Err())
-		close(interrupted)
-	})
+	stop := v.interruptOnCancel(runCtx)
 	done := v.loop.Hold()
 	err = v.loop.Run(func(rt *moejs.Runtime) error {
 		defer v.observeCodeHeap()
 		realm := rt.Realm()
 		realm.HoldJobs()
-		result, err := script(rt)
+		result, err := rt.RunScript(script)
 		if err == nil {
 			v.code.evaluated = true
-			_, err = rt.CallFunction(settle, moejs.Undefined(), result, resolve, reject)
+			_, err = rt.CallFunction(then, result, resolve, reject)
 		}
-		return v.releaseJobs(realm, v.adaptThrown(realm, err))
+		return realm.ReleaseJobs(err)
 	})
-	for {
-		thrown, internal := errors.AsType[*internalThrow](err)
-		if !internal {
-			break
-		}
-		if !v.code.evaluated {
-			err = v.finishGuestThrow(v.rt.Realm(), err)
-			break
-		}
-		v.reportInternalJob(v.rt.Realm(), thrown)
-		if v.code.settled || runCtx.Err() != nil {
-			err = runCtx.Err()
-			break
-		}
-		err = v.loop.Run(nil)
-	}
 	done(nil)
-	if !stop() {
-		<-interrupted
-	}
+	stop()
 	v.rt.ClearInterrupt()
 	v.context, v.handle = nil, nil
 	v.code.logs = v.code.log.String()
@@ -179,64 +140,18 @@ func (v *Isolate) CodeWithNotice(ctx context.Context, code string, timeout time.
 	return v.code.CodeResult, err
 }
 
-func (v *Isolate) resolveCode(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-	if result := moejs.Arg(args, 0); result.IsString() {
-		v.code.value = jsOutputText(result)
-	} else if err := moejs.Arg(args, 1); !err.IsUndefined() {
-		v.code.value = wire.JSON(wire.Object{"error": v.javascriptErrorText(realm, err)})
-	}
-	v.code.settled = true
-	v.observeCodeHeap()
-	v.loop.StopNoWait()
-	return moejs.Undefined(), nil
-}
-
-func (v *Isolate) rejectCode(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-	v.code.err = errors.New(v.javascriptErrorText(realm, moejs.Arg(args, 0)))
-	v.code.settled = true
-	v.observeCodeHeap()
-	v.loop.StopNoWait()
-	return moejs.Undefined(), nil
-}
-
-func (v *Isolate) javascriptErrorText(realm *moejs.Realm, value moejs.Value) string {
-	_ = v.stacks.adaptImplicit(realm, value)
-	text, err := realm.ToString(value)
-	if err != nil {
-		return "InternalError: out of memory"
-	}
-	message := text.GoString()
-	if message == "InternalError: interrupted" {
-		if v.context != nil && errors.Is(v.context.Err(), context.Canceled) {
-			return "cancelled"
+func (v *Isolate) codeCallback(rejected bool) moejs.Value {
+	return v.rt.Function("", 1, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		value := moejs.Arg(args, 0)
+		if rejected {
+			v.code.err = scriptError(r, value)
+		} else {
+			out, err := v.stringifyValue(value)
+			v.code.value, v.code.err = string(out), err
 		}
-		return "interrupted: deadline exceeded"
-	}
-	if !value.IsObject() {
-		return message
-	}
-	object := value.AsObject()
-	trace, err := object.GetProp(realm, v.stacks.stackKey)
-	if err != nil || !trace.IsString() {
-		return message
-	}
-	stack := trace.String()
-	// The VM's own error accessor still includes the V8-style message header.
-	if desc, own := object.GetOwnProperty(v.stacks.stackKey); own && desc.Get == v.stacks.get {
-		stack = strings.TrimPrefix(stack, message)
-	}
-	stack = strings.Trim(stack, " \t\r\n")
-	if stack == "" {
-		return message
-	}
-	return message + "\n" + stack
-}
-
-func (v *Isolate) javascriptErrorLine(realm *moejs.Realm, value moejs.Value) string {
-	line, _, _ := strings.Cut(v.javascriptErrorText(realm, value), "\n")
-	end := min(len(line), 300)
-	for end > 0 && end < len(line) && !utf8.RuneStart(line[end]) {
-		end--
-	}
-	return line[:end]
+		v.code.settled = true
+		v.observeCodeHeap()
+		v.loop.StopNoWait()
+		return moejs.Undefined(), nil
+	})
 }

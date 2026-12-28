@@ -190,11 +190,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          go run ./third_party/moejs
-          go test -modfile=build/ada.mod ./src/cli -run '^TestWindowsUpdate'
-          go test -modfile=build/ada.mod ./src -run '^Test(EmbeddedConfigUsesWindowsUserProfile|WindowsOptionalSandboxPreservesShellExitCode|WindowsShellSelection|WindowsEmbeddedProcessUsesSnapshotSearchPath|ShellCancellationStopsDescendants)$'
-          go test -modfile=build/ada.mod ./src -run '^Test(WindowsVolumeRelative(Paths|FileLookup)|WindowsEmbeddedWorkspaceFollowsHostDirectory|WindowsStoreReopensVolumeRelativePaths)$'
-          go test -modfile=build/ada.mod ./src -run '^Test(Checkpoint|Rewind|HardLink|WindowsExistingPath|GlobLiteralSymlinkPrefixHonorsPermissions|SearchCountsOnlyExcludedFileCandidates)'
+          go test ./src/cli -run '^TestWindowsUpdate'
+          go test ./src -run '^Test(EmbeddedConfigUsesWindowsUserProfile|WindowsOptionalSandboxPreservesShellExitCode|WindowsShellSelection|WindowsEmbeddedProcessUsesSnapshotSearchPath|ShellCancellationStopsDescendants)$'
+          go test ./src -run '^Test(WindowsVolumeRelative(Paths|FileLookup)|WindowsEmbeddedWorkspaceFollowsHostDirectory|WindowsStoreReopensVolumeRelativePaths)$'
+          go test ./src -run '^Test(Checkpoint|Rewind|HardLink|WindowsExistingPath|GlobLiteralSymlinkPrefixHonorsPermissions|SearchCountsOnlyExcludedFileCandidates)'
 
   release:
     needs: [build, platforms]
