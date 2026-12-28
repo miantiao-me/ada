@@ -111,8 +111,7 @@ func mcpCLIError(err error) error {
 	if changed, ok := errors.AsType[mcpIssuerChanged](err); ok {
 		return changed
 	}
-	var login mcpLoginRequired
-	if errors.As(err, &login) {
+	if login, ok := errors.AsType[mcpLoginRequired](err); ok {
 		return login
 	}
 	if forbidden, ok := errors.AsType[mcpForbidden](err); ok {

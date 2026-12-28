@@ -1,8 +1,9 @@
-#!/usr/bin/env python3
 """Drives `ada acp` like an ACP v2 client: prompt (messageId, then state
 updates), answer a permission request, spawn a sub-agent (child session),
 resume with history replay, config options, error codes."""
-import json, subprocess, sys
+import json
+import subprocess
+import sys
 from datetime import datetime, timezone
 
 ada, cwd = sys.argv[1], sys.argv[2]
@@ -166,7 +167,7 @@ assert model == {
     "api": "openai-responses", "context": 1050000,
 }, model
 r = call("session/set_config_option", {"sessionId": sid, "configId": "model", "type": "id", "value": model["modelId"]})
-print("set model:", [c["currentValue"] for c in r["result"]["configOptions"] if c["configId"] == "model"][0])
+print("set model:", next(c["currentValue"] for c in r["result"]["configOptions"] if c["configId"] == "model"))
 assert call("_ada/models", {})["result"] == catalog
 print("model catalog exposes protocol fields in catalog order")
 start = len(log)

@@ -2,10 +2,10 @@
 import base64
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import time
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
@@ -27,7 +27,7 @@ def exercise(root, ada):
         record.write_text("")
 
     def run(*args, success=True):
-        p = subprocess.run([ada, *args], cwd=root, env=env, capture_output=True, text=True, timeout=10)
+        p = subprocess.run([ada, *args], cwd=root, env=env, capture_output=True, text=True, timeout=10, check=False)
         assert (p.returncode == 0) == success, (args, p.returncode, p.stdout, p.stderr)
         return p.stdout
 

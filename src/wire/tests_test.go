@@ -554,6 +554,29 @@ data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2}}
 	}
 }
 
+func TestCompletionsCachesSystemAndLastUserMessage(t *testing.T) {
+	req := Request{System: "system", Messages: []Message{
+		{Role: "user", Content: []Block{{Type: "text", Text: "first"}}},
+		{Role: "assistant", Content: []Block{{Type: "text", Text: "reply"}}},
+		{Role: "user", Content: []Block{{Type: "text", Text: "last"}}},
+		{Role: "assistant", Content: []Block{{Type: "text", Text: "end"}}},
+	}}
+	plan, err := EncodeProvider(t.Context(), ProviderRequest{Request: req, API: "completions", CacheControl: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := objects(plan.Body["messages"])
+	if len(messages) != 5 || messages[1]["content"] != "first" || messages[4]["content"] != "end" {
+		t.Fatalf("message order changed: %s", JSON(messages))
+	}
+	for _, i := range []int{0, 3} {
+		parts := objects(messages[i]["content"])
+		if len(parts) != 1 || parts[0]["cache_control"] == nil {
+			t.Errorf("missing cache marker: %s", JSON(messages[i]))
+		}
+	}
+}
+
 func TestCompletionsPreservesSavedUserTextBoundaries(t *testing.T) {
 	request := Completions(Request{Messages: []Message{
 		{Role: "user", Content: []Block{{Type: "text"}}},

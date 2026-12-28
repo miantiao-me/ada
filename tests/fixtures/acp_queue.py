@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Exercise ACP prompt ordering, cancellation and resume while a tool waits for approval."""
 
 import json
@@ -9,6 +8,14 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+
+def fixture_env(root, mock):
+    return {
+        **os.environ, "ADA_DB": str(root / "db"), "ADA_MOCK_SCRIPT": str(mock), "ADA_OFFLINE": "1",
+        "XDG_CONFIG_HOME": str(root / "config"), "XDG_DATA_HOME": str(root / "data"),
+        "XDG_CACHE_HOME": str(root / "cache"), "ADA_KEYCHAIN_FILE": str(root / "keychain.json"),
+    }
 
 
 class Client:
@@ -73,14 +80,14 @@ def run(binary, version, scenario):
         (root / ".ada").mkdir()
         (root / ".ada/config.json").write_text('{"titles":false,"permission_mode":"ask"}')
         mock = root / "mock.jsonl"
-        mock.write_text('\n'.join((
-            '{"tool":"write","input":{"path":"example.txt","content":"example\\n"}}',
-            '{"text":"first answered"}', '{"text":"second answered"}', '{"text":"third answered"}',
-            '{"text":"fourth answered"}',
-        )) + '\n')
-        env = dict(os.environ, ADA_DB=str(root / "db"), ADA_MOCK_SCRIPT=str(mock), ADA_OFFLINE="1",
-                   XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
-                   XDG_CACHE_HOME=str(root / "cache"), ADA_KEYCHAIN_FILE=str(root / "keychain.json"))
+        mock.write_text(
+            '{"tool":"write","input":{"path":"example.txt","content":"example\\n"}}\n'
+            '{"text":"first answered"}\n'
+            '{"text":"second answered"}\n'
+            '{"text":"third answered"}\n'
+            '{"text":"fourth answered"}\n'
+        )
+        env = fixture_env(root, mock)
         client = Client(binary, root, env, version)
         kept_id = 9007199254740992
         dropped_id = kept_id + 1
@@ -156,9 +163,7 @@ def run_stop_on_start(binary, version, action):
         mock = root / "mock.jsonl"
         mock.write_text('{"text":"Reply","delay_ms":200}\n' * 2)
         db = root / "db"
-        env = dict(os.environ, ADA_DB=str(db), ADA_MOCK_SCRIPT=str(mock), ADA_OFFLINE="1",
-                   XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
-                   XDG_CACHE_HOME=str(root / "cache"), ADA_KEYCHAIN_FILE=str(root / "keychain.json"))
+        env = fixture_env(root, mock)
         client = Client(binary, root, env, version)
         try:
             store = sqlite3.connect(db)
@@ -224,9 +229,7 @@ def run_retry_during_admission(binary):
         mock = root / "mock.jsonl"
         mock.write_text('{"text":"Reply","delay_ms":300}\n')
         db = root / "db"
-        env = dict(os.environ, ADA_DB=str(db), ADA_MOCK_SCRIPT=str(mock), ADA_OFFLINE="1",
-                   XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
-                   XDG_CACHE_HOME=str(root / "cache"), ADA_KEYCHAIN_FILE=str(root / "keychain.json"))
+        env = fixture_env(root, mock)
         client = Client(binary, root, env, 2)
         try:
             store = sqlite3.connect(db)
@@ -256,10 +259,8 @@ def report_client(binary, version, root, script):
     (root / ".ada/config.json").write_text('{"titles":false,"permission_mode":"yolo"}')
     mock, record = root / "mock.jsonl", root / "requests.jsonl"
     mock.write_text("\n".join(script) + "\n")
-    env = dict(os.environ, ADA_DB=str(root / "db"), ADA_MOCK_SCRIPT=str(mock), ADA_OFFLINE="1",
-               ADA_MOCK_RECORD=str(record), XDG_CONFIG_HOME=str(root / "config"),
-               XDG_DATA_HOME=str(root / "data"), XDG_CACHE_HOME=str(root / "cache"),
-               ADA_KEYCHAIN_FILE=str(root / "keychain.json"))
+    env = fixture_env(root, mock)
+    env["ADA_MOCK_RECORD"] = str(record)
     return Client(binary, root, env, version, capabilities={"subagents": {}}), record
 
 
@@ -346,18 +347,16 @@ def run_resume_children(binary, version):
         (root / ".ada").mkdir()
         (root / ".ada/config.json").write_text('{"titles":false,"permission_mode":"ask","subagent_max_parallel":1}')
         mock = root / "mock.jsonl"
-        mock.write_text('\n'.join((
+        mock.write_text(
             '{"tools":[{"name":"agent","input":{"description":"First job","task":"Work in the background.","background":true}},'
-            '{"name":"agent","input":{"description":"Second job","task":"Work in the background.","background":true}}]}',
-            '{"text":"Both jobs submitted."}',
-            '{"agent":"general","tool":"write","input":{"path":"example.txt","content":"example"}}',
-            '{"agent":"general","text":"Child done."}',
-            '{"text":"First report received."}',
-            '{"text":"Second report received."}',
-        )) + '\n')
-        env = dict(os.environ, ADA_DB=str(root / "db"), ADA_MOCK_SCRIPT=str(mock), ADA_OFFLINE="1",
-                   XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
-                   XDG_CACHE_HOME=str(root / "cache"), ADA_KEYCHAIN_FILE=str(root / "keychain.json"))
+            '{"name":"agent","input":{"description":"Second job","task":"Work in the background.","background":true}}]}\n'
+            '{"text":"Both jobs submitted."}\n'
+            '{"agent":"general","tool":"write","input":{"path":"example.txt","content":"example"}}\n'
+            '{"agent":"general","text":"Child done."}\n'
+            '{"text":"First report received."}\n'
+            '{"text":"Second report received."}\n'
+        )
+        env = fixture_env(root, mock)
         client = Client(binary, root, env, version, capabilities={"subagents": {}})
         sid = client.params["sessionId"]
         try:
@@ -442,9 +441,7 @@ def run_durability(binary):
         mock = root / "mock.jsonl"
         mock.write_text('{"text":"answer recorded"}\n')
         db = root / "db"
-        env = dict(os.environ, ADA_DB=str(db), ADA_MOCK_SCRIPT=str(mock), ADA_OFFLINE="1",
-                   XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
-                   XDG_CACHE_HOME=str(root / "cache"), ADA_KEYCHAIN_FILE=str(root / "keychain.json"))
+        env = fixture_env(root, mock)
         client = Client(binary, root, env, 2)
         sid = client.params["sessionId"]
         try:
@@ -499,9 +496,7 @@ def run_symlink_approval(binary, version):
         mock = root / "mock.jsonl"
         mock.write_text('{"tool":"write","input":{"path":"note.txt","content":"fixture\\n"}}\n'
                         '{"text":"Saved."}\n')
-        env = dict(os.environ, ADA_DB=str(root / "db"), ADA_MOCK_SCRIPT=str(mock), ADA_OFFLINE="1",
-                   XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
-                   XDG_CACHE_HOME=str(root / "cache"), ADA_KEYCHAIN_FILE=str(root / "keychain.json"))
+        env = fixture_env(root, mock)
         client = Client(binary, workspace, env, version)
         target = project / "note.txt"
         try:

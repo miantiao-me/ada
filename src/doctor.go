@@ -193,7 +193,7 @@ func (k *Kernel) checkArea(ctx context.Context, d *Diagnostic, dbPath string, de
 		}
 		where := "built-in only; `ada models --refresh` for the full catalog"
 		if age, ok := c.env.modelCatalogAge(); ok {
-			where = "catalog cache, " + doctorCatalogAge(age) + " old"
+			where = "catalog cache, " + formatAge(int64(max(0, age)/time.Second)) + " old"
 		}
 		fmt.Fprintf(out, "catalog     %d models in %d providers (%s)\n", count, len(ids), where)
 		if len(keys) == 0 {
@@ -334,18 +334,4 @@ func (k *Kernel) doctorCredentials(c Config, p *Provider, provider string, model
 		return key.source, logins
 	}
 	return "missing: " + missingModelCredential(*p, provider).Error(), logins
-}
-
-func doctorCatalogAge(age time.Duration) string {
-	seconds := int64(max(0, age) / time.Second)
-	switch {
-	case seconds >= 86400:
-		return fmt.Sprintf("%dd%dh", seconds/86400, seconds%86400/3600)
-	case seconds >= 3600:
-		return fmt.Sprintf("%dh%dm", seconds/3600, seconds%3600/60)
-	case seconds >= 60:
-		return fmt.Sprintf("%dm%ds", seconds/60, seconds%60)
-	default:
-		return fmt.Sprintf("%ds", seconds)
-	}
 }

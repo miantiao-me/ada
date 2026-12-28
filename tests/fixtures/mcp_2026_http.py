@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Strict MCP 2026-07-28 Streamable HTTP + OAuth server for e2e tests.
 
 usage: mcp_2026_http.py <port> <logfile>
@@ -27,7 +26,15 @@ Endpoints:
                   - Returns 403 insufficient_scope (scope="mcp.write") on `write_op`
                     until the token has `mcp.write`
 """
-import base64, hashlib, json, secrets, socket, sys, threading, time, urllib.parse
+import base64
+import hashlib
+import json
+import secrets
+import socket
+import sys
+import threading
+import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT, LOG = int(sys.argv[1]), sys.argv[2]
@@ -49,9 +56,8 @@ tokens = {}          # access_token -> scope string
 tasks = {}
 
 def log(line):
-    with lock:
-        with open(LOG, "a") as f:
-            f.write(line + "\n")
+    with lock, open(LOG, "a") as f:
+        f.write(line + "\n")
 
 def decode_header_val(raw):
     if raw is None:

@@ -91,10 +91,10 @@ export function createAda(options = {}) {
   function call(method, params) {
     if (failure) return Promise.reject(failure)
     const id = ++nextId
-    const result = Promise.withResolvers()
-    pending.set(id, result)
-    send({ id, method, params })
-    return result.promise
+    return new Promise((resolve, reject) => {
+      send({ id, method, params })
+      pending.set(id, { resolve, reject })
+    })
   }
 
   async function approve({ id, params }) {
@@ -134,9 +134,9 @@ export function createAda(options = {}) {
       publish({ type: "task", ...frame.params })
       return
     }
-    if (frame.method === "session/update") publish({ type: "update", ...frame.params })
     if (frame.method === "session/request_permission") return void approve(frame)
     if (frame.method !== "session/update") return
+    publish({ type: "update", ...frame.params })
     const { sessionId, update } = frame.params
     const turn = turns.get(sessionId)
     if (!turn || turn.cancelling) return
@@ -211,20 +211,14 @@ export function createAda(options = {}) {
     }
     return {
       id, interrupted: info._meta?.interrupted === true, cancel, close,
-      async steer(text) {
-        if (sessions.get(id) !== handle) throw new Error("Session closed")
-        return (await call("_ada/steer", { sessionId: id, text })).messageId
-      },
+      async steer(text) { return (await control("steer", { text })).messageId },
       async interrupt(text) { return (await control("interrupt", { text })).messageId },
       async followUp(text) { return (await control("follow_up", { text })).messageId },
       async withdraw(messageId) { await control("withdraw", { messageId }) },
       async inputStatus(messageId) { return (await control("input_status", { messageId })).state },
       async fork(eventId, summary = false) { return open((await control("fork", { eventId, summary })).sessionId) },
       async clone() { return open((await control("clone", {})).sessionId) },
-      async export(format = "markdown") {
-        if (sessions.get(id) !== handle) throw new Error("Session closed")
-        return (await call("_ada/export", { sessionId: id, format })).text
-      },
+      async export(format = "markdown") { return (await control("export", { format })).text },
       recover(settings) { return this.prompt("", { ...settings, recover: true }) },
       async *prompt(text, { signal, task, recover } = {}) {
         signal?.throwIfAborted()

@@ -95,6 +95,37 @@ func TestRoutesAndFailurePolicy(t *testing.T) {
 	}
 }
 
+func TestFallbackSkipsDuplicatesAndPersistsAcrossToolSteps(t *testing.T) {
+	const primary, first, second = "deepseek/deepseek-flash", "openai/gpt-6.2-sol", "anthropic/claude-opus-5-5"
+	k, dir := mockKernel(t, `{"status":503,"error":"busy"}
+{"status":429,"error":"slow down"}
+{"tool":"read","input":{"path":"model.jsonl"}}
+{"text":"done"}`, func(c *Config) {
+		c.Titles, c.Model = false, primary
+		c.Routes.Fallback = []string{primary, first, primary, first, second}
+	})
+	s, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := k.Prompt(t.Context(), s.ID, Prompt{Text: "read the script"})
+	if err != nil || result.Model != second || result.Text != "done" || result.Steps != 2 || k.LastModel(s.ID) != primary {
+		t.Fatal(result, err, k.LastModel(s.ID))
+	}
+	events, err := k.Store.Events(s.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events {
+		if e.Kind == "assistant" {
+			reply := wire.ParseExact(e.Payload)
+			if reply["selected_model"] != second || reply["session_model"] != primary || reply["route_reason"] != "fallback" {
+				t.Fatalf("unexpected routing metadata: %s", e.Payload)
+			}
+		}
+	}
+}
+
 func TestTaskProfileAndHistory(t *testing.T) {
 	k, dir := mockKernel(t, "{\"tool\":\"write\",\"input\":{\"path\":\"bad\",\"content\":\"bad\"}}\n{\"text\":\"final\"}")
 	writeConfigFixture(t, filepath.Join(dir, ".ada", "agents", "research.md"), "---\ndescription: Research questions\ntools: [read, history_search]\nmode: read-only\n---\nFind sources.")

@@ -1,7 +1,11 @@
-#!/usr/bin/env python3
 """ACP checks for the harness features: commands advertised, image
 prompts, approval with a diff and an "always" rule that is saved."""
-import base64, hashlib, json, os, subprocess, sys
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 ada, cwd = sys.argv[1], sys.argv[2]

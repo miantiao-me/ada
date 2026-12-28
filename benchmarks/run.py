@@ -1,15 +1,15 @@
 """Measure Ada with local fixtures only. All metrics are lower-is-better."""
 
 import argparse
-from contextlib import closing
 import json
 import os
-from pathlib import Path
 import platform
 import sqlite3
-from statistics import median
 import subprocess
 import sys
+from contextlib import closing
+from pathlib import Path
+from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
@@ -76,10 +76,10 @@ def measure(args, root):
                 conn.execute("UPDATE sessions SET head=? WHERE id=?", (head, sid))
             sample(f"list_{size}", lambda: run("sessions", "--json"))
 
-            def resume():
+            def resume(sid=sid):
                 run("-s", sid, "-p", "continue", "--output-format", "json")
 
-            def rewind():
+            def rewind(head=head, sid=sid):
                 with closing(sqlite3.connect(db)) as conn, conn:
                     conn.execute("UPDATE sessions SET head=? WHERE id=?", (head, sid))
 

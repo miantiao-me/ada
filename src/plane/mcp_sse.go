@@ -222,7 +222,7 @@ func (r *mcpEventStream) writeServerEvent(event mcpEvent) {
 				r.notifications = mcpNotifications{}
 			}
 		}
-		for _, line := range strings.Split(string(event.data), "\n") {
+		for line := range strings.SplitSeq(string(event.data), "\n") {
 			fmt.Fprintf(&r.buf, "data: %s\n", line)
 		}
 	}

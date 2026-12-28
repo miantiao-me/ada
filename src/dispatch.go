@@ -153,7 +153,7 @@ func (k *Kernel) executeCalls(ctx context.Context, s Scope, calls []wire.Block, 
 		slot.access = k.accessOf(s, b)
 	}
 	queue := &toolEvents{wake: make(chan struct{}, 1)}
-	cancelled := toolRejected("not executed: the turn was cancelled")
+	cancelled := toolRejected(skipCancelled.message())
 	var startBackground backgroundStart
 	var launchReadyCalls func()
 	launchReadyCalls = func() {
@@ -309,7 +309,7 @@ func (k *Kernel) executeTool(ctx context.Context, s Scope, b *wire.Block, input 
 		}
 		if p := s.toolPreflight; !blocked && p != nil && p.claims != nil {
 			if !p.claims.Acquire(ctx, p.index, k.accessOf(s, *b), s.releaseToolPreflight) {
-				return toolRejected("not executed: the turn was cancelled")
+				return toolRejected(skipCancelled.message())
 			}
 			defer p.claims.Release(p.index)
 		}

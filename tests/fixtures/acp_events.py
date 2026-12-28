@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Check the live ACP event shapes and approval routing for both versions."""
 
 import json
@@ -34,10 +33,10 @@ def run(binary, version, shows_children):
         rewritten = f"folder-{'a' * 95}/{'b' * 95}/rewritten.txt"
         label = "general · Write a fixture"
         write_title = f"write {rewritten}"
-        (root / ".ada/plugins/rewrite.js").write_text('''
-ada.on("before_tool", ({name, input}) => name === "write"
-  ? {input: {...input, path: %s}} : undefined);
-''' % json.dumps(rewritten))
+        (root / ".ada/plugins/rewrite.js").write_text(f'''
+ada.on("before_tool", ({{name, input}}) => name === "write"
+  ? {{input: {{...input, path: {json.dumps(rewritten)}}}}} : undefined);
+''')
         shell_command = "printf " + "x" * 170
         mock = root / "mock.jsonl"
         mock.write_text('\n'.join((

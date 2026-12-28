@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Local stand-in for the ChatGPT (Codex) and Grok subscription services:
 their OAuth endpoints and their model backends.
 
@@ -24,7 +23,13 @@ Access tokens are unsigned JWTs carrying the ChatGPT account claim. Each
 event is appended to the log as one line.
 
 usage: fake_subscription.py <port> <log>"""
-import base64, hashlib, json, sys, time, urllib.parse, zlib
+import base64
+import hashlib
+import json
+import sys
+import time
+import urllib.parse
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 port, log_path = int(sys.argv[1]), sys.argv[2]
@@ -75,6 +80,9 @@ class H(BaseHTTPRequestHandler):
             self.send_header("content-encoding", "deflate")
             payload = zlib.compress(payload)
         self.send_header("content-length", str(len(payload)))
+        if code == 401:
+            # The client retries with a fresh token without reading the rejected response.
+            self.send_header("connection", "close")
         for k, v in headers:
             self.send_header(k, v)
         self.end_headers()

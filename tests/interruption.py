@@ -1,14 +1,14 @@
 """Kill only the fixture process, then resume its saved session from another process."""
 
 import json
-from contextlib import closing
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
+from pathlib import Path
 from threading import Timer
 
 

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Local stand-in for four LLM wire APIs, speaking their real SSE formats:
 
   POST /v1/messages                                Anthropic Messages
@@ -13,7 +12,8 @@ route rate-limits its very first request once (429). Every request (path,
 auth headers, body) is appended to the log as one JSON line.
 
 usage: fake_llm.py <port> <log.jsonl>"""
-import json, sys
+import json
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 port, log_path = int(sys.argv[1]), sys.argv[2]

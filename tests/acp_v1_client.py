@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Drives `ada acp` like an ACP v1 client: prompt (answered with the stop
 reason), a permission request for a tool call announced first, a sub-agent
 kept out of view (no `subagents` capability), session/load replay, modes,
@@ -6,7 +5,13 @@ config options, cancel. A second connection advertises `subagents` and
 `session.notices` and sees the child session.
 
 usage: acp_v1_client.py ADA CWD MOCK_FOR_SECOND_CONNECTION"""
-import json, os, shutil, subprocess, sys, tempfile, time
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
 
 ada, cwd, mock2 = sys.argv[1], sys.argv[2], sys.argv[3]
 
@@ -112,7 +117,7 @@ print("set_mode bad:", r["error"]["code"])
 r = c.call("session/set_config_option", {"sessionId": sid, "configId": "mode", "value": "ask"})
 print("mode via config option:", [o["currentValue"] for o in r["result"]["configOptions"] if o["id"] == "mode"], [u["currentModeId"] for s, u in c.log if u["sessionUpdate"] == "current_mode_update"][-1:])
 r = c.call("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "openai/gpt-6.2-sol"})
-print("set model:", [o["currentValue"] for o in r["result"]["configOptions"] if o["id"] == "model"][0])
+print("set model:", next(o["currentValue"] for o in r["result"]["configOptions"] if o["id"] == "model"))
 r = c.call("session/list", {})
 print("list:", sid in [s["sessionId"] for s in r["result"]["sessions"]])
 

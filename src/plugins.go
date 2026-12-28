@@ -676,26 +676,3 @@ func (k *Kernel) codeMode(ctx context.Context, s Scope, code string) ToolResult 
 	out, err := iso.Code(ctx, code, timeout, k.pluginHost(s, nil, PluginConfig{}))
 	return ToolResult{Content: out.Format(err), IsError: err != nil}
 }
-
-func shortDuration(ms int) string {
-	if ms < 1000 {
-		return fmt.Sprintf("%dms", max(ms, 0))
-	}
-	if ms < 10_000 {
-		return FormatDecimal(float64(ms)/1000, 1) + "s"
-	}
-	if ms < 60_000 {
-		return fmt.Sprintf("%ds", ms/1000)
-	}
-	hours, minutes, seconds := ms/3_600_000, ms/60_000%60, ms/1000%60
-	if hours > 0 {
-		if minutes == 0 {
-			return fmt.Sprintf("%dh", hours)
-		}
-		return fmt.Sprintf("%dh %dm", hours, minutes)
-	}
-	if seconds == 0 {
-		return fmt.Sprintf("%dm", minutes)
-	}
-	return fmt.Sprintf("%dm %ds", minutes, seconds)
-}

@@ -73,13 +73,7 @@ function encode(r) {
     }
   }
   if (r.PromptCache !== 'off' && (r.CacheControl || (router && r.Model.startsWith('anthropic/')))) {
-    for (const m of [
-      messages[0],
-      messages
-        .slice()
-        .reverse()
-        .find((v) => v.role === 'user')
-    ]) {
+    for (const m of [messages[0], messages.findLast((v) => v.role === 'user')]) {
       if (typeof m?.content === 'string')
         m.content = [{ type: 'text', text: m.content, cache_control: cache(r.PromptCache) }]
     }

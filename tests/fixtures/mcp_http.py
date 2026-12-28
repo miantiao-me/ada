@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Fake streamable-HTTP MCP server and OAuth authorization server for the e2e tests.
 
 usage: mcp_http.py <port> <logfile> [api-key]
@@ -19,7 +18,14 @@ Endpoints (one process):
 
 Every notable event is appended to <logfile> as one line.
 """
-import base64, hashlib, json, os, secrets, sys, threading, urllib.parse, zlib
+import base64
+import hashlib
+import json
+import secrets
+import sys
+import threading
+import urllib.parse
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT, LOG = int(sys.argv[1]), sys.argv[2]
@@ -45,9 +51,8 @@ issuer_path = "/as"
 require_iss = False
 
 def log(line):
-    with lock:
-        with open(LOG, "a") as f:
-            f.write(line + "\n")
+    with lock, open(LOG, "a") as f:
+        f.write(line + "\n")
 
 TOOLS = [
     {"name": "echo", "description": "Echo a message back over HTTP", "inputSchema": {"type": "object", "properties": {"msg": {"type": "string"}}}},

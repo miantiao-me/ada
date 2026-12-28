@@ -1,11 +1,20 @@
 import asyncio
 import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
 from ada import Ada, AdaError
+
+
+def fixture_client(cwd, script, **options):
+    env = {
+        "HOME": cwd, "USERPROFILE": cwd, "XDG_CONFIG_HOME": cwd, "XDG_DATA_HOME": cwd,
+        "XDG_CACHE_HOME": cwd, "ADA_DB": str(Path(cwd, "test.db")), "ADA_OFFLINE": "1",
+        "ADA_MOCK_SCRIPT": str(script), "ADA_KEYCHAIN_FILE": str(Path(cwd, "keys")),
+    }
+    return Ada(cwd=cwd, env=env, binary=os.environ["ADA_SDK_TEST_BINARY"], **options)
 
 
 class SDKTest(unittest.IsolatedAsyncioTestCase):
@@ -20,14 +29,10 @@ class SDKTest(unittest.IsolatedAsyncioTestCase):
                 {"text": "invalid"},
             ])))
             calls, events = [], []
-            env = dict(HOME=cwd, USERPROFILE=cwd, XDG_CONFIG_HOME=cwd, XDG_DATA_HOME=cwd,
-                       XDG_CACHE_HOME=cwd, ADA_DB=str(Path(cwd, "test.db")), ADA_OFFLINE="1",
-                       ADA_MOCK_SCRIPT=str(script), ADA_KEYCHAIN_FILE=str(Path(cwd,"keys")))
             tools = {"lookup": {"description": "Read data", "execute": lambda args, sid: calls.append(args) or 3}}
             approval = asyncio.Event()
             approval.set()
-            async with Ada(cwd=cwd, env=env, binary=os.environ["ADA_SDK_TEST_BINARY"],
-                           tools=tools, on_permission=lambda req: approval.wait()) as client:
+            async with fixture_client(cwd, script, tools=tools, on_permission=lambda req: approval.wait()) as client:
                 off = client.subscribe(events.append)
                 result = await client.run("read", task={"schema": {"type": "object"}})
                 self.assertEqual(json.loads(result["text"]), {"value": 3})
@@ -63,6 +68,37 @@ class SDKTest(unittest.IsolatedAsyncioTestCase):
                         pass
                 await session.close()
 
+    async def test_callback_failures_are_private_and_deny_permission(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            script = Path(cwd, "mock.jsonl")
+            script.write_text("\n".join(map(json.dumps, [
+                {"tool": "write", "input": {"path": "denied.txt", "content": "x"}},
+                {"tool": "lookup", "input": {}},
+                {"tool": "ask_user", "input": {"question": "Choose"}},
+                {"text": "done"},
+            ])))
+            calls = []
+
+            def fail(name):
+                calls.append(name)
+                raise RuntimeError("private callback details")
+
+            def approve(_):
+                return fail("permission") if not calls else True
+
+            tools = {"lookup": {"description": "Read data", "execute": lambda *_: fail("tool")}}
+            async with fixture_client(cwd, script, tools=tools, on_permission=approve,
+                                      on_question=lambda _: fail("question")) as client:
+                events = []
+                client.subscribe(events.append)
+                result = await asyncio.wait_for(client.run("start"), 5)
+                self.assertEqual(result["text"], "done")
+                self.assertEqual(calls, ["permission", "tool", "question"])
+                self.assertFalse(Path(cwd, "denied.txt").exists())
+                updates = json.dumps(events)
+                self.assertIn("Host tool failed", updates)
+                self.assertNotIn("private callback details", updates)
+
     async def test_cancellation(self):
         with tempfile.TemporaryDirectory() as cwd:
             script = Path(cwd, "mock.jsonl")
@@ -71,9 +107,6 @@ class SDKTest(unittest.IsolatedAsyncioTestCase):
                 {"tool": "wait", "input": {}},
                 {"text": "ready"},
             ])))
-            env = dict(HOME=cwd, USERPROFILE=cwd, XDG_CONFIG_HOME=cwd, XDG_DATA_HOME=cwd,
-                       XDG_CACHE_HOME=cwd, ADA_DB=str(Path(cwd, "test.db")), ADA_OFFLINE="1",
-                       ADA_MOCK_SCRIPT=str(script), ADA_KEYCHAIN_FILE=str(Path(cwd, "keys")))
             started, stopped = asyncio.Event(), asyncio.Event()
 
             async def wait(args, sid):
@@ -85,8 +118,7 @@ class SDKTest(unittest.IsolatedAsyncioTestCase):
                     raise
 
             tools = {"wait": {"description": "Wait", "execute": wait}}
-            async with Ada(cwd=cwd, env=env, binary=os.environ["ADA_SDK_TEST_BINARY"],
-                           tools=tools, on_permission=lambda _: True) as client:
+            async with fixture_client(cwd, script, tools=tools, on_permission=lambda _: True) as client:
                 session = await client.create_session()
 
                 async def consume(**kw):
@@ -108,10 +140,7 @@ class SDKTest(unittest.IsolatedAsyncioTestCase):
             script = Path(cwd, "mock.jsonl")
             script.write_text(json.dumps({"delay_ms": 200, "tool": "write",
                                          "input": {"path": "unexpected", "content": "bad"}}))
-            env = dict(HOME=cwd, USERPROFILE=cwd, XDG_CONFIG_HOME=cwd, XDG_DATA_HOME=cwd,
-                       XDG_CACHE_HOME=cwd, ADA_DB=str(Path(cwd, "test.db")), ADA_OFFLINE="1",
-                       ADA_MOCK_SCRIPT=str(script), ADA_KEYCHAIN_FILE=str(Path(cwd, "keys")))
-            async with Ada(cwd=cwd, env=env, binary=os.environ["ADA_SDK_TEST_BINARY"], mode="auto") as client:
+            async with fixture_client(cwd, script, mode="auto") as client:
                 session = await client.create_session()
                 states = []
                 client.subscribe(lambda e: states.append(e["state"]) if e["type"] == "task" else None)
@@ -128,12 +157,8 @@ class SDKTest(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as cwd:
             script = Path(cwd, "questions")
             script.write_text('{"tool":"ask_user","input":{"question":"Choose"}}\n{"text":"answered"}\n')
-            env = dict(HOME=cwd, USERPROFILE=cwd, XDG_CONFIG_HOME=cwd, XDG_DATA_HOME=cwd,
-                       XDG_CACHE_HOME=cwd, ADA_DB=str(Path(cwd, "test.db")), ADA_OFFLINE="1",
-                       ADA_MOCK_SCRIPT=str(script), ADA_KEYCHAIN_FILE=str(Path(cwd, "keys")))
             requests = []
-            async with Ada(cwd=cwd, env=env, binary=os.environ["ADA_SDK_TEST_BINARY"],
-                           on_question=lambda p: requests.append(p) or {"answers":["yes"]}) as client:
+            async with fixture_client(cwd, script, on_question=lambda p: requests.append(p) or {"answers":["yes"]}) as client:
                 result = await client.run("choose")
                 self.assertEqual(requests[0]["sessionId"], result["sessionId"])
                 session = await client.resume_session(result["sessionId"])

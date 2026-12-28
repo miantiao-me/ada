@@ -2,6 +2,7 @@ package ada
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -49,12 +51,8 @@ func searchLabel(cwd, path string) string {
 }
 
 func sortSearchFiles(files []searchFile) {
-	sort.Slice(files, func(i, j int) bool {
-		x, y := files[i], files[j]
-		if xt, yt := x.info.ModTime(), y.info.ModTime(); !xt.Equal(yt) {
-			return xt.After(yt)
-		}
-		return x.label < y.label
+	slices.SortFunc(files, func(a, b searchFile) int {
+		return cmp.Or(b.info.ModTime().Compare(a.info.ModTime()), strings.Compare(a.label, b.label))
 	})
 }
 

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Exercise ACP selectors and a permission change while a model request is in flight."""
 
 import json

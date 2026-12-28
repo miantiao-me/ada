@@ -2,7 +2,6 @@
 
 import fcntl
 import os
-from pathlib import Path
 import pty
 import select
 import signal
@@ -10,6 +9,7 @@ import struct
 import sys
 import termios
 import time
+from pathlib import Path
 
 program, replies = sys.argv[1:]
 read, write = os.pipe()

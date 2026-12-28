@@ -437,7 +437,7 @@ func (s *Session) branch(ctx context.Context, method string, p Object) (*Session
 	return s.c.ResumeSession(ctx, id, "")
 }
 func (s *Session) Steer(ctx context.Context, text string) error {
-	_, err := s.request(ctx, "_ada/steer", Object{"text": text})
+	_, err := s.SendInput(ctx, "steer", text)
 	return err
 }
 

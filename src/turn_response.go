@@ -11,24 +11,29 @@ import (
 )
 
 // Persist the full reply for replay, but dispatch only calls after the last fallback.
-func (k *Kernel) recordAssistant(ctx context.Context, s Scope, res wire.Response, messageID string) (string, []wire.Block, error) {
-	var full strings.Builder
+func (k *Kernel) recordAssistant(ctx context.Context, s Scope, res wire.Response, step modelStep, r *Result) (string, []wire.Block, error) {
+	s.addResponseUsage(res)
+	r.Stop = res.Stop
+	k.lifecycle(ctx, s, "after_model", wire.Object{"model": s.Config.Model, "stop": res.Stop, "tokens_in": res.InputTokens, "tokens_out": res.OutputTokens, "cost_usd": res.Cost})
+	messageID := step.messageID
+	var parts []string
 	for i := range res.Content {
 		b := &res.Content[i]
 		switch b.Type {
 		case "text":
 			b.Text = s.redact(b.Text)
-			full.WriteString(b.Text)
+			parts = append(parts, b.Text)
 		case "tool_use":
 			if b.ID == "" {
 				b.ID = NewID("call")
 			}
 		}
 	}
-	var calls []wire.Block
-	for _, b := range effectiveContent(res.Content) {
-		if b.Type == "tool_use" {
-			calls = append(calls, b)
+	full := strings.Join(parts, "")
+	if text := strings.TrimSpace(full); text != "" {
+		r.Text = text
+		if !step.structured && len(parts) > 1 {
+			r.Text = strings.TrimSpace(strings.Join(parts, "\n"))
 		}
 	}
 	usage := wire.Object{
@@ -48,13 +53,17 @@ func (k *Kernel) recordAssistant(ctx context.Context, s Scope, res wire.Response
 	if s.task != nil {
 		payload["budget"] = s.task.snapshot()
 	}
+	var calls []wire.Block
 	ids := map[string]string{}
-	for i := range calls {
-		b := &calls[i]
+	for _, b := range effectiveContent(res.Content) {
+		if b.Type != "tool_use" {
+			continue
+		}
 		if b.ExecutionID == "" {
 			b.ExecutionID = messageID + "." + b.ID
 		}
 		ids[b.ID] = b.ExecutionID
+		calls = append(calls, b)
 	}
 	if len(ids) > 0 {
 		payload["executions"] = ids
@@ -73,7 +82,7 @@ func (k *Kernel) recordAssistant(ctx context.Context, s Scope, res wire.Response
 		payload["invalid_inputs"] = invalidInputs
 	}
 	_, err := k.Store.Append(context.WithoutCancel(ctx), s.Session.ID, "assistant", payload, res.InputTokens, res.OutputTokens, false)
-	return full.String(), calls, err
+	return full, calls, err
 }
 
 const maxOutputCutoffs = 3
@@ -111,19 +120,35 @@ func (o *outputRecovery) continueAfterCutoff(s Scope, model ModelSpec, requested
 	}
 }
 
-func (k *Kernel) recordSkippedCalls(ctx context.Context, s Scope, calls []wire.Block, invalid map[string]string, cutOff bool, wrapReason string) error {
-	reason := "not executed: no more tool calls are allowed in this turn. Report now without tools."
-	if cutOff {
-		reason = "not executed: the response reached the output token limit before this tool call was complete. Re-issue it; split large content across several smaller calls."
-	} else if wrapReason == "cancelled" {
-		reason = "not executed: the turn was cancelled"
-	} else if wrapReason == "steer" {
-		reason = "Not executed. The user sent new instructions. Reconsider the plan first."
-	} else if wrapReason == "max_steps" {
-		reason = "not executed: the step budget is used up. Report now without tools."
+type toolSkipReason string
+
+const (
+	skipBudget      toolSkipReason = "budget"
+	skipStuck       toolSkipReason = "stuck"
+	skipStepLimit   toolSkipReason = "max_steps"
+	skipOutputLimit toolSkipReason = "max_tokens"
+	skipCancelled   toolSkipReason = "cancelled"
+	skipSteering    toolSkipReason = "steer"
+)
+
+func (reason toolSkipReason) message() string {
+	switch reason {
+	case skipOutputLimit:
+		return "not executed: the response reached the output token limit before this tool call was complete. Re-issue it; split large content across several smaller calls."
+	case skipCancelled:
+		return "not executed: the turn was cancelled"
+	case skipSteering:
+		return "Not executed. The user sent new instructions. Reconsider the plan first."
+	case skipStepLimit:
+		return "not executed: the step budget is used up. Report now without tools."
+	default:
+		return "not executed: no more tool calls are allowed in this turn. Report now without tools."
 	}
+}
+
+func (k *Kernel) recordSkippedCalls(ctx context.Context, s Scope, calls []wire.Block, invalid map[string]string, reason toolSkipReason) error {
 	for _, call := range calls {
-		result := toolRejected(reason)
+		result := toolRejected(reason.message())
 		if raw, malformed := invalid[call.ID]; malformed {
 			result = invalidToolInput(len(raw))
 		}

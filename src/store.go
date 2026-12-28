@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,7 +16,6 @@ import (
 	"time"
 
 	"github.com/mattn/go-sqlite3"
-	"github.com/miantiao-me/ada/src/plane"
 	"github.com/miantiao-me/ada/src/wire"
 )
 
@@ -85,13 +83,6 @@ type Event struct {
 }
 
 var ErrNotFound = errors.New("not found")
-
-const mcpCatalogSchema = `(
-	server TEXT NOT NULL, scope_key TEXT NOT NULL, name TEXT NOT NULL,
-	description TEXT NOT NULL, schema TEXT NOT NULL,
-	fetched_ns INTEGER NOT NULL, expires_ns INTEGER NOT NULL, cache_scope TEXT NOT NULL,
-	PRIMARY KEY(scope_key,name)
-)`
 
 const storeSchema = `
 	CREATE TABLE IF NOT EXISTS sessions (
@@ -367,7 +358,26 @@ const sessionColumns = `id,cwd,title,COALESCE(head,''),created_ns,COALESCE(paren
 	(SELECT count(*) FROM events WHERE session_id=sessions.id),
 	COALESCE((SELECT ts_ns FROM events WHERE id=sessions.head),created_ns)`
 
-func scanSession(row interface{ Scan(...any) error }) (Session, error) {
+type rowScanner interface{ Scan(...any) error }
+
+func queryRows[T any](db storeReader, scan func(rowScanner) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]T, 0)
+	for rows.Next() {
+		v, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func scanSession(row rowScanner) (Session, error) {
 	var v Session
 	err := row.Scan(&v.ID, &v.CWD, &v.Title, &v.Head, &v.Created, &v.ParentSession, &v.SpawnEvent, &v.Agent, &v.Events, &v.LastActivity)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -392,7 +402,7 @@ func lookupSession(db storeReader, id string) (Session, error) {
 	if !errors.Is(err, ErrNotFound) || !isShortSessionID(id) {
 		return session, err
 	}
-	rows, err := querySessions(db, query+"substr(id,-8)=? COLLATE NOCASE LIMIT 2", id)
+	rows, err := queryRows(db, scanSession, query+"substr(id,-8)=? COLLATE NOCASE LIMIT 2", id)
 	if err != nil {
 		return Session{}, err
 	}
@@ -415,7 +425,7 @@ func (s *Store) List(cwd, parent string, limit int) ([]Session, error) {
 		limit = 1000
 	}
 	limit = min(limit, 2000)
-	return querySessions(s.db, "SELECT "+sessionColumns+" FROM sessions WHERE COALESCE(parent_session,'')=? AND (?='' OR cwd=?) ORDER BY id DESC LIMIT ?", parent, cwd, cwd, limit)
+	return queryRows(s.db, scanSession, "SELECT "+sessionColumns+" FROM sessions WHERE COALESCE(parent_session,'')=? AND (?='' OR cwd=?) ORDER BY id DESC LIMIT ?", parent, cwd, cwd, limit)
 }
 
 func (s *Store) Children(id string) ([]Session, error) {
@@ -423,24 +433,7 @@ func (s *Store) Children(id string) ([]Session, error) {
 }
 
 func childSessions(db storeReader, id string) ([]Session, error) {
-	return querySessions(db, "SELECT "+sessionColumns+" FROM sessions WHERE parent_session=? ORDER BY id", id)
-}
-
-func querySessions(db storeReader, query string, args ...any) ([]Session, error) {
-	rows, err := db.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]Session, 0)
-	for rows.Next() {
-		v, err := scanSession(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
+	return queryRows(db, scanSession, "SELECT "+sessionColumns+" FROM sessions WHERE parent_session=? ORDER BY id", id)
 }
 
 func (s *Store) Title(id, title string) error {
@@ -540,120 +533,6 @@ func (s *Store) sessionCost(id string) float64 {
 	return cost
 }
 
-func (s *Store) recordToolResult(ctx context.Context, session Session, kind string, payload wire.Object, change *Change, tainted bool) ([]checkpointChange, error) {
-	if change == nil {
-		if session.ID == "" {
-			return nil, nil
-		}
-		_, err := s.Append(ctx, session.ID, kind, payload, 0, 0, tainted)
-		return nil, err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	// Use the saved workspace spelling so a retargeted symlink cannot redirect the snapshot.
-	file, err := checkpointFileReference(session.workspacePath(), *change, storeSnapshotReference(ctx, tx))
-	if err != nil {
-		return nil, err
-	}
-	// Save the local spelling. Checkpoint export converts separators for other hosts.
-	file.Rel = filepath.FromSlash(file.Rel)
-	files := []checkpointChange{file}
-	if session.ID != "" {
-		payload["files"] = files
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return nil, err
-		}
-		e := Event{ID: newStoredID("e"), Session: session.ID, Time: time.Now().UnixNano(), Kind: kind, Tainted: tainted, Payload: encoded}
-		if err := s.appendEvent(ctx, tx, &e); err != nil {
-			return nil, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return files, nil
-}
-
-type snapshotReference func(exists bool, missing string, data []byte) (*string, error)
-
-func storeSnapshotReference(ctx context.Context, tx *sql.Tx) snapshotReference {
-	return func(exists bool, missing string, data []byte) (*string, error) {
-		if !exists {
-			return nil, nil
-		}
-		if missing != "" {
-			return &missing, nil
-		}
-		hash := snapshotHash(data)
-		return &hash, putSnapshot(ctx, tx, hash, data)
-	}
-}
-
-func checkpointFileReference(cwd string, change Change, reference snapshotReference) (checkpointChange, error) {
-	before, err := reference(change.Existed, change.MissingBefore, change.Before)
-	if err != nil {
-		return checkpointChange{}, err
-	}
-	after, err := reference(!change.Deleted, change.MissingAfter, change.After)
-	if err != nil {
-		return checkpointChange{}, err
-	}
-	return checkpointChange{Path: change.Path, Rel: change.portableRelativePath(cwd), Before: before, After: after}, nil
-}
-
-func putSnapshot(ctx context.Context, tx *sql.Tx, hash string, data []byte) error {
-	if data == nil {
-		data = []byte{}
-	}
-	_, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO blobs (hash,size,data) VALUES (?,?,?)", hash, len(data), data)
-	return err
-}
-
-func (s *Store) snapshot(hash string) ([]byte, error) {
-	return readSnapshot(s.db, hash)
-}
-
-func readSnapshot(db storeReader, hash string) ([]byte, error) {
-	var data []byte
-	err := db.QueryRow("SELECT data FROM blobs WHERE hash=?", hash).Scan(&data)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && snapshotHash(data) != hash {
-		return nil, ErrNotFound
-	}
-	return data, err
-}
-
-func fileChanges(raw json.RawMessage) []Change {
-	files := configArray(raw)
-	changes := make([]Change, 0, len(files))
-	for _, item := range files {
-		fields := configObject(item)
-		path, rel := configString(fields["path"]), configString(fields["rel"])
-		if path == "" && rel == "" {
-			continue
-		}
-		before, beforeOK := snapshotField(fields["before"])
-		after, afterOK := snapshotField(fields["after"])
-		if !beforeOK || !afterOK {
-			// Treating a corrupt hash as a missing file could turn a restore into a deletion.
-			continue
-		}
-		changes = append(changes, checkpointChange{Path: path, Rel: rel, Before: before, After: after}.change())
-	}
-	return changes
-}
-
-func snapshotField(raw json.RawMessage) (*string, bool) {
-	var hash *string
-	if len(raw) > 0 && json.Unmarshal(raw, &hash) != nil {
-		return nil, false
-	}
-	return hash, hash == nil || *hash != ""
-}
-
 func (s *Store) appendEvent(ctx context.Context, tx *sql.Tx, e *Event) error {
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(head,'') FROM sessions WHERE id=?", e.Session).Scan(&e.Parent); err != nil {
 		return err
@@ -698,7 +577,7 @@ func (s *Store) headPath(sid string, previous []Event) ([]Event, error) {
 }
 
 func (s *Store) sessionEvents(db storeReader, sid string) ([]Event, error) {
-	return queryEvents(db, "SELECT "+eventColumns+" FROM events e WHERE session_id=? ORDER BY id", sid)
+	return queryRows(db, scanEvent, "SELECT "+eventColumns+" FROM events e WHERE session_id=? ORDER BY id", sid)
 }
 
 func (s *Store) eventPath(head string) ([]Event, error) {
@@ -740,7 +619,7 @@ func (s *Store) eventBranch(anchor, id string, previous []Event) ([]Event, error
 	if len(previous) != 0 {
 		previousHead = previous[len(previous)-1].ID
 	}
-	path, err := queryEvents(s.db, `WITH RECURSIVE branch(id,depth) AS (`+anchor+`
+	path, err := queryRows(s.db, scanEvent, `WITH RECURSIVE branch(id,depth) AS (`+anchor+`
 		UNION ALL SELECT e.parent_id,b.depth+1 FROM events e JOIN branch b ON e.id=b.id
 		WHERE e.parent_id<>'' AND b.id IS NOT ?
 	) SELECT `+eventColumns+`
@@ -750,23 +629,6 @@ func (s *Store) eventBranch(anchor, id string, previous []Event) ([]Event, error
 		return append(previous, path[1:]...), nil
 	}
 	return path, err
-}
-
-func queryEvents(db storeReader, q string, args ...any) ([]Event, error) {
-	rows, err := db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]Event, 0)
-	for rows.Next() {
-		e, err := scanEvent(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
 }
 
 func (s *Store) MoveHead(sid, id string) error {
@@ -810,7 +672,7 @@ func (s *Store) ResolveEvent(id string) (Event, error) {
 	return scanEvent(s.db.QueryRow(query+"substr(id,1,length(?))=? COLLATE NOCASE OR substr(id,-length(?))=? COLLATE NOCASE ORDER BY id DESC LIMIT 1", id, id, id, id))
 }
 
-func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
+func scanEvent(row rowScanner) (Event, error) {
 	var e Event
 	var payload []byte
 	err := row.Scan(&e.ID, &e.Parent, &e.Session, &e.Time, &e.Kind, &e.TokensIn, &e.TokensOut, &e.Tainted, &payload, &e.PluginID)
@@ -828,112 +690,4 @@ func (s *Store) Fork(child, parentEvent string) error {
 	}
 	_, err := s.db.Exec("UPDATE sessions SET head=? WHERE id=? AND parent_session=?", parentEvent, child, parent)
 	return err
-}
-
-func (s *Store) MCPTools(key string) ([]wire.Tool, error) {
-	return s.mcpTools(key, false)
-}
-
-// Server catalog keys share a digest prefix before the colon. The range also
-// accepts an unscoped key used by callers of the standalone store.
-func mcpCatalogRange(key string) (first, end string) {
-	if prefix, _, ok := strings.Cut(key, ":"); ok {
-		return prefix + ":", prefix + ";"
-	}
-	return key, key + "\x00"
-}
-
-const latestMCPCatalog = ` FROM ada_mcp_catalog WHERE scope_key=(
-		SELECT scope_key FROM ada_mcp_catalog WHERE scope_key>=? AND scope_key<?
-		ORDER BY fetched_ns DESC, scope_key LIMIT 1)`
-
-func (s *Store) mcpTools(key string, includeExpired bool) ([]wire.Tool, error) {
-	first, end := mcpCatalogRange(key)
-	rows, err := s.db.Query("SELECT name,description,schema"+latestMCPCatalog+`
-		AND (scope_key=? OR cache_scope='public') AND (? OR expires_ns=0 OR expires_ns>?) ORDER BY name`,
-		first, end, key, includeExpired, time.Now().UnixNano())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var tools []wire.Tool
-	for rows.Next() {
-		var t wire.Tool
-		var schema string
-		if err := rows.Scan(&t.Name, &t.Description, &schema); err != nil {
-			return nil, err
-		}
-		t.Schema = wire.ParseExact([]byte(schema))
-		tools = append(tools, t)
-	}
-	return tools, rows.Err()
-}
-
-func (s *Store) mcpToolSchema(ctx context.Context, key, name string) wire.Object {
-	// Expiry controls discovery. A known tool can still use its cached routing schema.
-	first, end := mcpCatalogRange(key)
-	var schema string
-	_ = s.db.QueryRowContext(ctx, "SELECT schema"+latestMCPCatalog+" AND (scope_key=? OR cache_scope='public') AND name=?",
-		first, end, key, name).Scan(&schema)
-	return wire.ParseExact([]byte(schema))
-}
-
-func (s *Store) DropMCPCatalog(key string) error {
-	first, end := mcpCatalogRange(key)
-	_, err := s.db.Exec("DELETE FROM ada_mcp_catalog WHERE scope_key>=? AND scope_key<?", first, end)
-	return err
-}
-
-func (s *Store) MCPToolCount(prefix string) (count int) {
-	first, end := mcpCatalogRange(prefix)
-	_ = s.db.QueryRow("SELECT COUNT(*)"+latestMCPCatalog, first, end).Scan(&count)
-	return count
-}
-
-func (s *Store) SaveMCPCatalog(ctx context.Context, name, key string, c plane.Catalog) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	first, end := mcpCatalogRange(key)
-	names := make([]string, len(c.Tools))
-	for i, t := range c.Tools {
-		names[i] = t.Name
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM ada_mcp_catalog WHERE scope_key>=? AND scope_key<?
-        AND (scope_key<>? OR name NOT IN (SELECT value FROM json_each(?)))`, first, end, key, wire.JSON(names)); err != nil {
-		return err
-	}
-	now := time.Now().UnixNano()
-	var expires int64
-	if c.TTL != nil {
-		ttl := max(0, *c.TTL)
-		if ttl > (math.MaxInt64-now)/int64(time.Millisecond) {
-			expires = math.MaxInt64
-		} else {
-			expires = now + ttl*int64(time.Millisecond)
-		}
-	}
-	if len(c.Tools) == 0 {
-		return tx.Commit()
-	}
-	// A zero TTL forces rediscovery, but an identical expired row needs no new timestamp.
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO ada_mcp_catalog VALUES(?,?,?,?,?,?,?,?)
-    ON CONFLICT(scope_key,name) DO UPDATE SET server=excluded.server,description=excluded.description,
-        schema=excluded.schema, fetched_ns=excluded.fetched_ns, expires_ns=excluded.expires_ns, cache_scope=excluded.cache_scope
-    WHERE server<>excluded.server OR description<>excluded.description OR schema<>excluded.schema
-        OR cache_scope<>excluded.cache_scope OR (expires_ns<>excluded.expires_ns
-        AND NOT (excluded.expires_ns=excluded.fetched_ns AND expires_ns BETWEEN 1 AND excluded.fetched_ns))`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-	for _, t := range c.Tools {
-		_, err = stmt.ExecContext(ctx, name, key, t.Name, t.Description, wire.JSON(t.Schema), now, expires, c.Scope)
-		if err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }

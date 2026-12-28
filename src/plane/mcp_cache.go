@@ -92,6 +92,26 @@ type mcpCachedList[T any] struct {
 	generation uint64
 }
 
+// A combined list inherits the shortest TTL and the strictest scope of any page.
+type mcpListPolicy struct {
+	ttl       *int64
+	scope     string
+	usedInput bool
+}
+
+func (p *mcpListPolicy) include(meta mcp.Meta, scope string) {
+	if p.usedInput || meta[mcpInputUsedMeta] == true {
+		*p = mcpListPolicy{usedInput: true}
+		return
+	}
+	if ttl, ok := mcpTTL(meta); ok && (p.ttl == nil || ttl < *p.ttl) {
+		p.ttl = &ttl
+	}
+	if p.scope == "" || scope == "private" {
+		p.scope = scope
+	}
+}
+
 type mcpCachedRead struct {
 	mcpCacheEntry[*mcp.ReadResourceResult]
 	size int
@@ -151,32 +171,25 @@ func listMCPItems[T any](ctx context.Context, c *mcpLocalCache, table *mcpCached
 		return entry.value, nil
 	}
 	var items []T
-	var ttl *int64
+	var policy mcpListPolicy
 	ctx, responseKey := credential.Track(ctx)
-	cursor, scope := "", ""
-	usedInput := false
+	cursor := ""
 	for range 20 {
 		rows, next, meta, pageScope, err := page(ctx, cursor)
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, rows...)
-		usedInput = usedInput || meta[mcpInputUsedMeta] == true
-		if duration, set := mcpTTL(meta); set && (ttl == nil || duration < *ttl) {
-			ttl = &duration
-		}
-		if scope == "" {
-			scope = pageScope
-		}
+		policy.include(meta, pageScope)
 		if next == "" {
 			break
 		}
 		cursor = next
 	}
-	if key, ok := responseKey(); ok && !usedInput && ttl != nil && *ttl > 0 {
+	if key, ok := responseKey(); ok && policy.ttl != nil && *policy.ttl > 0 {
 		c.mu.Lock()
 		if generation == table.generation {
-			table.entry = cacheMCPValue(items, *ttl, scope, key)
+			table.entry = cacheMCPValue(items, *policy.ttl, policy.scope, key)
 		}
 		c.mu.Unlock()
 	}

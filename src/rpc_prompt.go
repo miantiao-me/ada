@@ -58,6 +58,11 @@ type rpcTurn struct {
 	pendingCalls map[rpcToolRef]struct{} // guarded by rpc.mu
 }
 
+// A cancelled prompt still needs its saved event and acknowledgement.
+func (turn *rpcTurn) admitting() bool {
+	return turn != nil && turn.phase != rpcTurnRunning
+}
+
 func (r *rpc) activate(ctx context.Context, session Session, commandCWD string, cfg Config, resume bool) {
 	cfg = cfg.WithModelCatalog()
 	model := canonicalModelRef(cfg, cfg.Model)
@@ -83,11 +88,11 @@ func (r *rpc) closeSession(ctx context.Context, sid string) {
 	if session == nil {
 		return
 	}
-	if session.turn == nil || session.turn.phase == rpcTurnRunning {
+	if !session.turn.admitting() {
 		unlock := r.lockSessionTurn(sid)
 		defer unlock()
 	}
-	if turn := session.turn; turn != nil && turn.phase != rpcTurnRunning {
+	if turn := session.turn; turn.admitting() {
 		// Let the prompt callback acknowledge and close the session before dispatching another request.
 		session.closing = make(chan struct{})
 		r.waitForTurn(ctx, session.closing)
@@ -176,7 +181,7 @@ func (r *rpc) prompt(sid string, session *rpcSession, id any, params wire.Object
 
 func (r *rpc) replyToRetriedPrompt(sid string, session *rpcSession, request rpcPrompt) bool {
 	// Ada looks up the saved event before it lets a later request cancel the retry.
-	for turn := session.turn; turn != nil && turn.key == request.key && turn.phase != rpcTurnRunning; turn = session.turn {
+	for turn := session.turn; turn.admitting() && turn.key == request.key; turn = session.turn {
 		r.waitForTurn(session.ctx, turn.admissionDone)
 		if session.ctx.Err() != nil {
 			break
@@ -458,7 +463,7 @@ func (r *rpc) acknowledgePrompt(sid string, turn *rpcTurn, eventID string, block
 func (r *rpc) promptDone(sid string, session *rpcSession, turn *rpcTurn, result Result) {
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
-	if turn.phase != rpcTurnRunning {
+	if turn.admitting() {
 		defer close(turn.admissionDone)
 	}
 	if session.ctx.Err() != nil {

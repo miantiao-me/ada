@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Check ACP approvals for MCP metadata, remote calls and web tools."""
 
 import json

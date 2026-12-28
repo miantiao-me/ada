@@ -248,8 +248,7 @@ func overflow(err error) bool {
 	if err == nil {
 		return false
 	}
-	var response *modelHTTPError
-	if errors.As(err, &response) {
+	if response, ok := errors.AsType[*modelHTTPError](err); ok {
 		return response.overflow
 	}
 	return overflowMessage(0, err.Error())

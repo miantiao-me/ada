@@ -4,7 +4,6 @@ import errno
 import fcntl
 import json
 import os
-from pathlib import Path
 import pty
 import select
 import struct
@@ -12,6 +11,7 @@ import subprocess
 import sys
 import termios
 import time
+from pathlib import Path
 
 
 def wait_for(master, display, predicate):
@@ -48,7 +48,7 @@ for args, decision in ((["-p", "Write a note."], b"y"), ([], b"n")):
                     process.stdin.write(b"Write a note.\n/exit\n")
                     process.stdin.flush()
                 display = bytearray()
-                wait_for(master, display, lambda: b"Allow write?" in display)
+                wait_for(master, display, lambda display=display: b"Allow write?" in display)
                 assert b"Allow write?" in display, display.decode(errors="replace")
                 assert not target.exists()
                 os.write(master, decision + b"\n")

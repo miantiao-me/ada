@@ -3,6 +3,7 @@ package ada
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -316,4 +317,36 @@ func ToolPreview(b wire.Block) string {
 func firstLine(value string, limit int) string {
 	line, _, _ := strings.Cut(value, "\n")
 	return line[:utf8Cut(line, limit)]
+}
+
+// Report turns read history after the first batch of reports has been delivered.
+func (k *Kernel) restoreTurnHistory(ctx context.Context, s Scope, p *Prompt, manualCompaction bool) ([]Event, error) {
+	if s.reportTurn && !manualCompaction {
+		return nil, nil
+	}
+	if !manualCompaction {
+		if err := k.recoverReports(ctx, s.Session.ID); err != nil {
+			return nil, err
+		}
+	}
+	path, err := k.Store.Events(s.Session.ID, true)
+	if err != nil {
+		return nil, err
+	}
+	k.restoreTools(s, path)
+	if p.Recover {
+		// Saved child reports may have advanced the head. Never adopt a new user turn.
+		newer, err := k.recoveryPoint(s.Session.ID, path)
+		if err != nil {
+			return nil, err
+		}
+		if newer.anchor != p.claim.anchor {
+			return nil, errors.New("task changed during recovery")
+		}
+		if len(newer.replay) > 0 && (s.hasHook("before_tool") || s.hasHook("after_tool")) {
+			return nil, errors.New("cannot safely replay a tool with active tool hooks")
+		}
+		p.claim = newer
+	}
+	return path, nil
 }

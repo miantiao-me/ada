@@ -1,8 +1,12 @@
-#!/usr/bin/env python3
 """A local web server for the web_fetch / web_search tests: an HTML page,
 a redirect, a PNG, plain text, and a SearXNG-style /search JSON endpoint.
 Prints its port on stdout, then serves until killed."""
-import base64, http.server, json, socketserver, sys, time, urllib.parse
+import base64
+import http.server
+import json
+import socketserver
+import time
+import urllib.parse
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=")
 PAGE = b"""<!doctype html><html><head><title>Fixture Page</title><style>.x{}</style><script>var leaked=1</script></head>

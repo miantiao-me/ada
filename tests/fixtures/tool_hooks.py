@@ -53,7 +53,7 @@ def run(rows, *args):
     result = subprocess.run(
         [program, "--yolo", "-m", "anthropic/claude-opus-5-5", "--plugin", "hooks.js",
          "-p", "Tool hook fixture", "--output-format", "stream-json", *args],
-        env=env, cwd=root, capture_output=True, text=True, timeout=12,
+        env=env, cwd=root, capture_output=True, text=True, timeout=12, check=False,
     )
     assert result.returncode == 0, result.stderr + result.stdout
     return [json.loads(line) for line in result.stdout.splitlines()]

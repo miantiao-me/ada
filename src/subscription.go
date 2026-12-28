@@ -594,25 +594,11 @@ func SubscriptionStatus(out io.Writer) {
 				if login.Expires <= now {
 					fmt.Fprint(out, " · token expired, refreshes on use")
 				} else {
-					fmt.Fprint(out, " · token valid for ", loginAge(login.Expires-now))
+					fmt.Fprint(out, " · token valid for ", formatAge(login.Expires-now))
 				}
 			}
 			fmt.Fprintln(out)
 		}
-	}
-}
-
-func loginAge(seconds int64) string {
-	days, hours, minutes := seconds/86400, seconds%86400/3600, seconds%3600/60
-	switch {
-	case days > 0:
-		return fmt.Sprintf("%dd%dh", days, hours)
-	case hours > 0:
-		return fmt.Sprintf("%dh%dm", hours, minutes)
-	case minutes > 0:
-		return fmt.Sprintf("%dm%ds", minutes, seconds%60)
-	default:
-		return fmt.Sprintf("%ds", seconds)
 	}
 }
 

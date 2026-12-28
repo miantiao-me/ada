@@ -250,7 +250,7 @@ func credentialPath(path string) bool {
 	if base == ".env" || strings.HasPrefix(base, ".env.") || base == ".netrc" || base == ".npmrc" || base == ".git-credentials" || base == "secrets.json" {
 		return true
 	}
-	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+	for part := range strings.SplitSeq(filepath.ToSlash(path), "/") {
 		switch part {
 		case ".ssh", ".aws", ".gnupg", ".kube", ".azure":
 			return true

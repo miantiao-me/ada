@@ -26,8 +26,8 @@ type ModelNotFoundError struct{ error }
 // RetryableStreamError reports whether the stream failed before producing output
 // and the failure can be retried.
 func RetryableStreamError(err error) bool {
-	var retryable retryableStreamError
-	return errors.As(err, &retryable)
+	_, ok := errors.AsType[retryableStreamError](err)
+	return ok
 }
 
 func Decode(api string, reader io.Reader, stream bool, emit Emit) (Response, error) {

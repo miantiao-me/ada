@@ -13,7 +13,45 @@ import (
 	"testing"
 
 	"github.com/miantiao-me/ada/src/wire"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestMCPListCacheRespectsPrivatePages(t *testing.T) {
+	for _, scopes := range [][2]string{{"public", "private"}, {"private", "public"}, {"private", "private"}, {"public", "public"}} {
+		t.Run(strings.Join(scopes[:], "-"), func(t *testing.T) {
+			var cache mcpLocalCache
+			var list mcpCachedList[string]
+			var reads int
+			load := func(key string) {
+				t.Helper()
+				items, err := listMCPItems(t.Context(), &cache, &list, MCPCacheKey{Current: key}, func(_ context.Context, cursor string) ([]string, string, mcp.Meta, string, error) {
+					reads++
+					meta := mcp.Meta{catalogTTLMeta: "60000"}
+					if cursor == "" {
+						return []string{"first"}, "more", meta, scopes[0], nil
+					}
+					return []string{"last"}, "", meta, scopes[1], nil
+				})
+				if err != nil || len(items) != 2 {
+					t.Fatal(items, err)
+				}
+			}
+			load("one")
+			load("one")
+			if reads != 2 {
+				t.Fatalf("same credentials: got %d page reads, want 2", reads)
+			}
+			load("two")
+			want := 4
+			if scopes == [2]string{"public", "public"} {
+				want = 2
+			}
+			if reads != want {
+				t.Fatalf("changed credentials: got %d page reads, want %d", reads, want)
+			}
+		})
+	}
+}
 
 func TestMCPCatalogRefreshUsesEveryPage(t *testing.T) {
 	var lists atomic.Int32

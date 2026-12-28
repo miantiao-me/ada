@@ -8,25 +8,32 @@ export function useInstallBase() {
   return hydrated && !site.url ? location.origin : site.installBase
 }
 
-export function Snippet({ code, label }: { code: string; label: string }) {
-  const hydrated = useHydrated()
+function useCopy(code: string) {
   const element = useRef<HTMLElement>(null)
-  const [status, setStatus] = useState("")
+  const [status, setStatus] = useState<"" | "Copied" | "Select & copy">("")
   const timer = useRef<number>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
 
   async function copy() {
+    let copied: boolean
     try {
       await navigator.clipboard.writeText(code)
-      setStatus("Copied")
+      copied = true
     } catch {
-      window.getSelection()?.selectAllChildren(element.current!)
-      setStatus("Select & copy")
+      copied = false
     }
+    if (!element.current) return
+    if (!copied) window.getSelection()?.selectAllChildren(element.current)
+    setStatus(copied ? "Copied" : "Select & copy")
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => setStatus(""), 1600)
   }
+  return { element, status, copy }
+}
 
+export function Snippet({ code, label }: { code: string; label: string }) {
+  const hydrated = useHydrated()
+  const { element, status, copy } = useCopy(code)
   return <div className="snippet">
     <code ref={element}>{code.split(/(--[a-z-]+|-p\b|install\.(?:sh|ps1))/g).map((part, i) => i % 2 ? <span key={i}>{part}</span> : part)}</code>
     <BracketButton disabled={!hydrated} className="copy" onClick={copy} aria-label={`Copy ${label}`}>

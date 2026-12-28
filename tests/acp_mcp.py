@@ -1,11 +1,16 @@
-#!/usr/bin/env python3
 """Drives `ada rpc` with MCP servers from the client (ACP mcpServers): the
 capability, a stdio and an HTTP server whose credentials stay out of the
 updates and the model context, a stdio server running in the session's
 cwd, servers kept to the session that was given them, a second session and
 a resume, and the -32602 rejections. Then the same over ACP v1 (untyped
 stdio servers, session/load)."""
-import json, os, re, socket, subprocess, sys, time
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 ada, cwd, root, record = sys.argv[1:5]
@@ -72,7 +77,7 @@ web = {"type": "http", "name": "web tools", "url": f"http://127.0.0.1:{port}/mcp
 r = call("initialize", {"protocolVersion": 2, "info": {"name": "t", "version": "0"}, "capabilities": {}})
 print("mcp capability:", r["result"]["capabilities"]["session"].get("mcp"))
 def running():
-    return subprocess.run(["pgrep", "-f", marker], capture_output=True).returncode == 0
+    return subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode == 0
 
 def stopped():
     for _ in range(50):
@@ -128,7 +133,7 @@ print("tools run in the session cwd:", any("inside the other project" in o for o
 print("echo running:", running())
 print("stdio env redacted:", any("token is [REDACTED:" in o for o in outputs))
 print("http header redacted:", any("key=[REDACTED:" in o for o in outputs))
-seen = "".join(raw) + open(record).read()
+seen = "".join(raw) + Path(record).read_text()
 print("secrets leaked:", STDIO_TOKEN in seen or HTTP_KEY in seen)
 
 r2 = call("session/new", {"cwd": cwd, "mcpServers": [echo, web]})

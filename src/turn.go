@@ -434,7 +434,7 @@ func (k *Kernel) startSessionLocked(ctx context.Context, activity *sessionActivi
 		if !reportTurn {
 			s.task.transition("running")
 		}
-		r := k.runTurn(ctx, &s, p, reportTurn, reports, nil)
+		r := k.runTurn(ctx, &s, p, reports, nil)
 		if s.Depth == 0 && s.task != nil {
 			s.task.mu.Lock()
 			s.task.last = r

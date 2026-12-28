@@ -38,7 +38,7 @@ func canonicalFileRoots(cwd string, roots []string) []string {
 }
 
 func fileWriteRisk(roots []string, path string) bool {
-	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+	for part := range strings.SplitSeq(filepath.ToSlash(path), "/") {
 		if part == ".git" || part == ".ada" {
 			return true
 		}

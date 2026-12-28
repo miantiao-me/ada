@@ -36,6 +36,17 @@ test("run and resume stream until idle", { timeout: 10000 }, async t => {
   await session.close()
 })
 
+test("an unserializable prompt rejects once and leaves the session usable", { timeout: 10000 }, async t => {
+  const ada = fixture(t, [{ text: "ok" }])
+  const session = await ada.createSession()
+  const schema = { type: "object" }
+  schema.properties = { child: schema }
+  await assert.rejects(Array.fromAsync(session.prompt("invalid", { task: { schema } })), TypeError)
+  const events = await Array.fromAsync(session.prompt("valid"))
+  assert.equal(events.at(-1).stopReason, "end_turn")
+  await session.close()
+})
+
 test("permission requests default to rejection", { timeout: 10000 }, async t => {
   const ada = fixture(t, [{ tool: "write", input: { path: "denied.txt", content: "x" } }, { text: "done" }])
   await ada.run("write")

@@ -111,8 +111,8 @@ func searchRegexError(pattern string, err error) error {
 	if err == nil {
 		return nil
 	}
-	var syntaxErr *syntax.Error
-	if !errors.As(err, &syntaxErr) {
+	syntaxErr, ok := errors.AsType[*syntax.Error](err)
+	if !ok {
 		return err
 	}
 	pos := max(0, strings.LastIndex(pattern, syntaxErr.Expr))

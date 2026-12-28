@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """A legacy server exits during discovery; a modern server exits on a read."""
 
 import json

@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import os
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -85,29 +86,29 @@ class Ada:
         finally:
             self._pending.pop(key, None)
 
-    async def _answer(self, msg):
-        params = msg["params"]
-        if msg["method"] == "_ada/question":
-            try:
-                result = await _invoke(self.on_question, params) or {"cancelled": True}
-            except Exception:
-                result = {"cancelled": True}
-        elif msg["method"] == "_ada/tool":
-            try:
+    async def _host_result(self, method, params):
+        # A host callback may raise any exception. Never send its details or grant permission on failure.
+        with suppress(Exception):
+            if method == "_ada/question":
+                return await _invoke(self.on_question, params) or {"cancelled": True}
+            if method == "_ada/tool":
                 tool = self.tools[params["name"]]
                 args = [params["input"], params["sessionId"]]
                 if tool.get("execution_id"):
                     args.append(params["executionId"])
                 value = await _invoke(tool["execute"], *args)
-                result = {"content": value if isinstance(value, str) else json.dumps(value, allow_nan=False)}
-            except Exception:
-                result = {"content": "Host tool failed", "isError": True}
-        else:
-            try:
-                allow = self.on_permission and await _invoke(self.on_permission, params) is True
-            except Exception:
-                allow = False
-            result = {"outcome": {"outcome": "selected", "optionId": "allow" if allow else "reject"}}
+                return {"content": value if isinstance(value, str) else json.dumps(value, allow_nan=False)}
+            if self.on_permission and await _invoke(self.on_permission, params) is True:
+                return {"outcome": {"outcome": "selected", "optionId": "allow"}}
+
+        if method == "_ada/question":
+            return {"cancelled": True}
+        if method == "_ada/tool":
+            return {"content": "Host tool failed", "isError": True}
+        return {"outcome": {"outcome": "selected", "optionId": "reject"}}
+
+    async def _answer(self, msg):
+        result = await self._host_result(msg["method"], msg["params"])
         if not self._reader.done():
             self._send(id=msg["id"], result=result)
 
@@ -138,7 +139,7 @@ class Ada:
                     queue = self._streams.get(params["sessionId"])
                     if queue and method == "session/update":
                         queue.put_nowait(params["update"])
-        except Exception as error:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
             failure = error
         finally:
             for job in self._handlers.values():
@@ -267,39 +268,35 @@ class Session:
     def recover(self, *, task=None):
         return self.prompt("", task=task, _recover=True)
 
-    async def steer(self, text):
+    async def _control(self, method, **params):
         self._check()
-        return (await self._client._call("_ada/steer", sessionId=self.id, text=text))["messageId"]
+        return await self._client._call("_ada/" + method, sessionId=self.id, **params)
+
+    async def steer(self, text):
+        return (await self._control("steer", text=text))["messageId"]
 
     async def interrupt(self, text):
-        self._check()
-        return (await self._client._call("_ada/interrupt", sessionId=self.id, text=text))["messageId"]
+        return (await self._control("interrupt", text=text))["messageId"]
 
     async def follow_up(self, text):
-        self._check()
-        return (await self._client._call("_ada/follow_up", sessionId=self.id, text=text))["messageId"]
+        return (await self._control("follow_up", text=text))["messageId"]
 
     async def withdraw(self, message_id):
-        self._check()
-        await self._client._call("_ada/withdraw", sessionId=self.id, messageId=message_id)
+        await self._control("withdraw", messageId=message_id)
 
     async def input_status(self, message_id):
-        self._check()
-        return (await self._client._call("_ada/input_status", sessionId=self.id, messageId=message_id))["state"]
+        return (await self._control("input_status", messageId=message_id))["state"]
 
     async def fork(self, event_id=None, *, summary=False):
-        self._check()
-        result = await self._client._call("_ada/fork", sessionId=self.id, eventId=event_id, summary=summary)
+        result = await self._control("fork", eventId=event_id, summary=summary)
         return await self._client.resume_session(result["sessionId"])
 
     async def clone(self):
-        self._check()
-        result = await self._client._call("_ada/clone", sessionId=self.id)
+        result = await self._control("clone")
         return await self._client.resume_session(result["sessionId"])
 
     async def export(self, format="markdown"):
-        self._check()
-        return (await self._client._call("_ada/export", sessionId=self.id, format=format))["text"]
+        return (await self._control("export", format=format))["text"]
 
     async def cancel(self):
         self._check()

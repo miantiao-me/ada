@@ -251,20 +251,14 @@ func parseCatalogTTL(raw json.RawMessage) (int64, bool) {
 func ListCatalog(ctx context.Context, c *mcp.ClientSession, http bool) (Catalog, error) {
 	ctx = context.WithValue(ctx, catalogRequestKey{}, true)
 	var catalog Catalog
+	var policy mcpListPolicy
 	cursor := ""
-	usedInput := false
 	for range 20 {
 		page, err := c.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
 		if err != nil {
 			return Catalog{}, err
 		}
-		usedInput = usedInput || page.Meta[mcpInputUsedMeta] == true
-		if ttl, set := mcpTTL(page.Meta); set && (catalog.TTL == nil || ttl < *catalog.TTL) {
-			catalog.TTL = &ttl
-		}
-		if catalog.Scope == "" || page.CacheScope == "private" {
-			catalog.Scope = page.CacheScope
-		}
+		policy.include(page.Meta, page.CacheScope)
 		for _, item := range page.Tools {
 			var schema wire.Object
 			raw := wire.JSON(item.InputSchema)
@@ -283,9 +277,7 @@ func ListCatalog(ctx context.Context, c *mcp.ClientSession, http bool) (Catalog,
 			break
 		}
 	}
-	if usedInput {
-		catalog.TTL, catalog.Scope = nil, ""
-	}
+	catalog.TTL, catalog.Scope = policy.ttl, policy.scope
 	return catalog, nil
 }
 

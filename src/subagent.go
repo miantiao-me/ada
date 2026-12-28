@@ -6,10 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -17,193 +13,6 @@ import (
 
 	"github.com/miantiao-me/ada/src/wire"
 )
-
-type queuedAgentReport struct {
-	origin     *taskRun
-	ticket     string
-	spawnEvent string
-	payload    wire.Object
-	settled    chan struct{}
-}
-
-type agentWorktree struct {
-	path string
-	repo string
-	base string
-	id   string
-	env  environment
-}
-
-const (
-	agentQueued  = "queued"
-	agentRunning = "running"
-	agentDone    = "done"
-)
-
-// The scheduler owns state and tasks under Kernel.mu. Closing ready admits one child.
-type agentJob struct {
-	ctx             context.Context
-	cancel          context.CancelFunc
-	session         string
-	parentSession   string
-	parentTurn      *scopeState
-	ready           chan struct{}
-	startAnnounced  chan struct{}
-	startAfter      <-chan struct{}
-	reportBefore    *reportAdmission
-	resultPublished <-chan struct{}
-	promptDriver    *promptDriver
-	firstStep       chan func()
-	state           string
-	tasks           []string
-	profile         string
-	description     string
-	background      bool
-	reportPending   bool
-}
-
-func (k *Kernel) scheduleAgentsLocked(completed *agentJob, admission *reportAdmission) []*agentJob {
-	defer func() {
-		if admission != nil {
-			close(admission.childYielded)
-		}
-	}()
-	if k.ctx.Err() != nil {
-		return nil
-	}
-	var admitted []*agentJob
-	for len(k.agentQueue) != 0 && k.activeAgents < k.agentLimit {
-		job := k.agentQueue[0]
-		// The child's first event must follow any workspace and history changes from rewind.
-		if k.rewinds[job.session] != nil && job.ctx.Err() == nil {
-			break
-		}
-		k.agentQueue[0] = nil
-		k.agentQueue = k.agentQueue[1:]
-		if job.ctx.Err() == nil {
-			job.state = agentRunning
-			k.activeAgents++
-			if completed != nil && job.parentTurn == completed.parentTurn {
-				if admission != nil {
-					job.reportBefore = admission
-					admission = nil
-				} else if job.resultPublished != nil {
-					job.startAfter = completed.resultPublished
-				}
-			}
-			if completed != nil && completed.promptDriver != nil && completed.resultPublished != nil && !completed.background && job.background && job.parentSession == completed.session {
-				// Like a newly detached agent, this agent starts its model step after the tool result.
-				job.firstStep = make(chan func())
-			}
-			admitted = append(admitted, job)
-			close(job.ready)
-		}
-	}
-	return admitted
-}
-
-func (k *Kernel) agentState(id string) string {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if job := k.agentJobs[id]; job != nil {
-		return job.state
-	}
-	return agentDone
-}
-
-// StopAgents cancels matching active or queued children. An empty target or "all" matches every child.
-func (k *Kernel) StopAgents(parent, target string) int {
-	if parent == "" {
-		return 0
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	stopped := 0
-	for id, job := range k.agentJobs {
-		if job.parentSession != parent || job.state == agentDone || job.ctx.Err() != nil {
-			continue
-		}
-		if target != "all" && !strings.HasPrefix(id, target) {
-			continue
-		}
-		job.cancel()
-		stopped++
-	}
-	return stopped
-}
-
-func (env environment) worktreeGit(ctx context.Context, dir string, args ...string) (string, error) {
-	path, err := env.lookPath("git")
-	if err != nil {
-		return "", err
-	}
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Dir = dir
-	cmd.Env = env.clean()
-	out, err := cmd.Output()
-	if err != nil {
-		diagnostic := string(out)
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-			diagnostic += "\n" + string(exit.Stderr)
-		}
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(env.redact(diagnostic)))
-	}
-	return strings.TrimRight(string(out), "\r\n"), nil
-}
-
-var errAgentWorktreeRepository = errors.New("the working directory is not inside a git repository")
-
-func (env environment) makeAgentWorktree(ctx context.Context, cwd, id string) (agentWorktree, error) {
-	repo, err := env.worktreeGit(ctx, cwd, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return agentWorktree{}, errAgentWorktreeRepository
-	}
-	base, err := env.worktreeGit(ctx, repo, "rev-parse", "--verify", "HEAD")
-	if err != nil {
-		return agentWorktree{}, errAgentWorktreeRepository
-	}
-	root := filepath.Join(env.dataDir(), "worktrees", filepath.Base(repo))
-	if err = os.MkdirAll(root, 0700); err != nil {
-		return agentWorktree{}, err
-	}
-	p, err := env.resolvePath(cwd, filepath.Join(root, id))
-	if err != nil {
-		return agentWorktree{}, err
-	}
-	w := agentWorktree{path: p, repo: repo, base: base, id: id, env: env}
-	if _, err = env.worktreeGit(ctx, repo, "worktree", "add", "-q", "-b", "ada/"+id, p, base); err != nil {
-		return agentWorktree{}, errors.New("git worktree add failed")
-	}
-	return w, nil
-}
-
-func (w agentWorktree) summary(ctx context.Context) string {
-	if w.path == "" {
-		return ""
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	branch := "ada/" + w.id
-	description := "[worktree " + w.path + " (branch " + branch + ")"
-	status, statusErr := w.env.worktreeGit(ctx, w.path, "status", "--porcelain", "--untracked-files=all", "--ignored=matching")
-	head, headErr := w.env.worktreeGit(ctx, w.path, "rev-parse", "--verify", "HEAD")
-	ref, refErr := w.env.worktreeGit(ctx, w.path, "symbolic-ref", "--short", "HEAD")
-	if statusErr == nil && headErr == nil && refErr == nil && status == "" && head == w.base && ref == branch {
-		if _, err := w.env.worktreeGit(ctx, w.repo, "worktree", "remove", w.path); err == nil {
-			if _, err = w.env.worktreeGit(ctx, w.repo, "update-ref", "-d", "refs/heads/"+branch, w.base); err != nil {
-				return "[worktree: no changes; removed; branch " + branch + " retained]"
-			}
-			return "[worktree: no changes; removed]"
-		}
-	}
-	if commits, err := w.env.worktreeGit(ctx, w.path, "log", "--oneline", w.base+"..HEAD"); err == nil && commits != "" {
-		description += "\ncommits:\n" + commits
-	}
-	if stat, err := w.env.worktreeGit(ctx, w.path, "diff", "--stat", w.base, "--"); err == nil && stat != "" {
-		description += "\nchanges:\n" + stat
-	}
-	return description + "]"
-}
 
 func (k *Kernel) profileToolNames(s Scope, allowed []string) []string {
 	if len(allowed) == 0 {
@@ -242,27 +51,6 @@ func forkResults(assistant Event, callID, task string) []Event {
 		}
 	}
 	return events
-}
-
-func (k *Kernel) updateLiveAgent(parentID, id, task string, stop bool) (ToolResult, bool) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	job := k.agentJobs[id]
-	if job == nil || job.parentSession != parentID {
-		return ToolResult{}, false
-	}
-	if stop {
-		job.cancel()
-		return ToolResult{Content: "Stopping agent " + id + "; its partial report will follow.", source: "agent:"}, true
-	}
-	if task == "" {
-		return failure(errors.New("task is required (or stop: true)")), true
-	}
-	if job.state == agentDone {
-		return failure(errors.New("that agent has finished; its report is on its way")), true
-	}
-	job.tasks = append(job.tasks, task)
-	return ToolResult{Content: "Sent to agent " + id + "; it sees the message at its next step.", source: "agent:"}, true
 }
 
 func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
@@ -329,10 +117,7 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 	spec.Tools = s.profileTools(spec)
 	mode := "fresh"
 	if !resuming {
-		mode = wire.Str(input["context"])
-		if mode == "" {
-			mode = spec.Context
-		}
+		mode = cmp.Or(wire.Str(input["context"]), spec.Context)
 		if mode != "fresh" && mode != "fork" {
 			return failure(errors.New("context must be fresh or fork"))
 		}
@@ -433,10 +218,7 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 		} else if names := k.profileToolNames(s, spec.Tools); len(names) > 0 {
 			initialEvents = []Event{{Kind: "tools_activated", Payload: json.RawMessage(wire.JSON(toolActivation{Names: names}))}}
 		}
-		isolation := wire.Str(input["isolation"])
-		if isolation == "" {
-			isolation = spec.Isolation
-		}
+		isolation := cmp.Or(wire.Str(input["isolation"]), spec.Isolation)
 		if isolation == "worktree" && !s.replay {
 			worktree, err = s.Config.env.makeAgentWorktree(ctx, cwd, child.ID)
 			if err != nil {
@@ -575,7 +357,7 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 	} else if !deferStart {
 		s.releaseToolPreflight()
 	}
-	run := func(yield func(), publish func(queuedAgentReport) *reportAdmission) (result ToolResult) {
+	run := func(yield func()) (result ToolResult) {
 		var admission *reportAdmission
 		if queued {
 			select {
@@ -604,34 +386,7 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 		}
 		defer func() {
 			finish(errTurnFinished)
-			k.mu.Lock()
-			if hasSlot {
-				k.activeAgents--
-			} else {
-				k.agentQueue = slices.DeleteFunc(k.agentQueue, func(waiting *agentJob) bool { return waiting == job })
-			}
-			if !background {
-				delete(k.agentJobs, child.ID)
-			}
-			admitted := k.scheduleAgentsLocked(job, admission)
-			activity.finishing--
-			k.advanceSessionLocked(child.ID, nil)
-			k.mu.Unlock()
-			// A queued child announces its start before the previous child returns its tool result.
-			var detached []*agentJob
-			for _, next := range admitted {
-				select {
-				case <-next.startAnnounced:
-				case <-k.ctx.Done():
-					return
-				}
-				if next.firstStep != nil {
-					detached = append(detached, next)
-				}
-			}
-			if len(detached) != 0 {
-				result.startBackground = startQueuedBackground(detached)
-			}
+			result.startBackground = k.releaseAgentSlot(job, activity, hasSlot, admission)
 		}()
 		var settled chan struct{}
 		if firstStep != nil {
@@ -650,7 +405,7 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 			r.Stop = "cancelled"
 		} else {
 			childScope.state = &scopeState{tools: map[string]wire.Tool{}, parent: s.state}
-			r = k.runTurn(subCtx, &childScope, Prompt{Text: promptText}, false, nil, yield)
+			r = k.runTurn(subCtx, &childScope, Prompt{Text: promptText}, nil, yield)
 		}
 		if reportBefore != nil {
 			select {
@@ -669,27 +424,12 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 				}
 			}
 		}
-		report := k.LastReport(child.ID)
-		if report == "" {
-			report = r.Error
-		}
-		if report == "" {
-			report = "(the agent produced no report)"
-		}
+		report := cmp.Or(k.LastReport(child.ID), r.Error, "(the agent produced no report)")
 		if reportInstruction != "" && !validAgentReportJSON(report) {
 			report += "\n(note: the report is not valid JSON for the requested output_schema)"
 		}
 		if summary := worktree.summary(context.WithoutCancel(subCtx)); summary != "" {
 			report += "\n\n" + summary
-		}
-		ok := slices.Contains([]string{"end_turn", "max_steps", "stop_sequence", "max_tokens"}, r.Stop)
-		label := profile
-		if background {
-			label += " (background)"
-		}
-		stepLabel := "steps"
-		if r.Steps == 1 {
-			stepLabel = "step"
 		}
 		childScope.completeTurn(&r, func() {
 			usage, cost := r.Usage, r.Cost
@@ -697,13 +437,12 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 			if !started.IsZero() && !s.replay {
 				elapsed = int(time.Since(started).Milliseconds())
 			}
-			footer := fmt.Sprintf("[agent %s · %s · %d %s · %s · %s in (%s cached) / %s out · $%s · id %s]", label, r.Stop, r.Steps, stepLabel, shortDuration(elapsed), HumanTokens(usage.Input), HumanTokens(usage.CacheRead), HumanTokens(usage.Output), FormatDecimal(cost, 2), child.ID)
-			reportUsage := wire.Object{"steps": r.Steps, "tokens_in": usage.Input, "tokens_out": usage.Output, "cache_read": usage.CacheRead, "cost_usd": cost}
-			result = ToolResult{Content: Redact(report), IsError: !ok, Child: child.ID, note: footer, source: "agent:" + profile, usage: reportUsage}
+			result = job.reportResult(r, report, elapsed)
+			ok := !result.IsError
 			status := r.Stop
 			var queued queuedAgentReport
-			if publish != nil {
-				payload := wire.Object{"agent_id": child.ID, "agent": profile, "description": description, "status": status, "report": result.Content, "footer": footer, "usage": reportUsage}
+			if background {
+				payload := wire.Object{"agent_id": child.ID, "agent": profile, "description": description, "status": status, "report": result.Content, "footer": result.note, "usage": result.usage}
 				queued = queuedAgentReport{ticket: ticket, spawnEvent: child.SpawnEvent, payload: payload, settled: childScope.reportSettled}
 				// A client may exit immediately after observing agent_end.
 				if ticket != "" {
@@ -721,45 +460,17 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 			childScope.Update(Update{Kind: "agent_end", Text: status, ToolName: profile, IsError: !ok, TokensIn: usage.Input, TokensOut: usage.Output, Cost: cost})
 			childScope.releaseReplyCommit()
 			s.addUsage(usage, cost)
-			if publish != nil {
-				admission = publish(queued)
+			if background {
+				admission = k.publishAgentReport(s, job, queued, replayDelivery, recordedChild != "")
 			}
 		})
 		return result
 	}
 	if background {
-		publishReport := func(report queuedAgentReport) *reportAdmission {
-			k.mu.Lock()
-			defer k.mu.Unlock()
-			s.activity.pending--
-			if s.Depth == 0 && s.task != nil {
-				s.task.background--
-				report.origin = s.task
-			}
-			switch {
-			case replayDelivery != nil:
-				replayDelivery.report = report
-				close(replayDelivery.ready)
-			case recordedChild != "":
-				// The recorded branch ended before this report was delivered.
-				delete(k.agentJobs, child.ID)
-			default:
-				job.reportPending = true
-				s.activity.reports = append(s.activity.reports, report)
-			}
-			var admission *reportAdmission
-			if !s.replay && len(k.agentQueue) != 0 {
-				admission = newReportAdmission(true)
-			}
-			if k.advanceSessionLocked(s.Session.ID, admission) {
-				return admission
-			}
-			return nil
-		}
 		finishBackground := func(yield func()) {
 			defer k.wg.Done()
 			defer childScope.turnWork.work(-1)
-			run(yield, publishReport)
+			run(yield)
 		}
 		message := fmt.Sprintf("Started background agent %s (%s · %s). Its report will arrive as a message when it finishes; continue with other work meanwhile. Follow up with agent {\"to\": %q, \"task\": ...} or stop it with {\"to\": %q, \"stop\": true}.", child.ID, profile, description, child.ID, child.ID)
 		result := ToolResult{Content: message, Child: child.ID, source: "agent:" + profile, usage: wire.Object{}}
@@ -771,213 +482,5 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 		}
 		return result
 	}
-	return run(firstModelYield, nil)
-}
-
-func startQueuedBackground(jobs []*agentJob) backgroundStart {
-	return func(yield func()) {
-		var arrived sync.WaitGroup
-		arrived.Add(len(jobs))
-		resume := make(chan struct{})
-		for _, job := range jobs {
-			select {
-			case job.firstStep <- func() {
-				arrived.Done()
-				<-resume
-			}:
-			case <-job.ctx.Done():
-				arrived.Done()
-			}
-		}
-		go func() {
-			arrived.Wait()
-			if yield != nil {
-				yield()
-			}
-			close(resume)
-		}()
-	}
-}
-
-func (k *Kernel) LastReport(id string) string {
-	events, err := k.Store.Events(id, true)
-	if err != nil {
-		return ""
-	}
-	for _, event := range slices.Backward(events) {
-		if event.Session != id {
-			break
-		}
-		if event.Kind != "assistant" {
-			continue
-		}
-		var payload wire.Object
-		if !decodeStoredEvent(event.Payload, &payload) {
-			continue
-		}
-		var texts []string
-		for _, content := range wire.Arr(payload["content"]) {
-			block := wire.Obj(content)
-			if block["type"] == "text" {
-				texts = append(texts, wire.Str(block["text"]))
-			}
-		}
-		if text := strings.Trim(strings.Join(texts, "\n"), " \t\r\n"); text != "" {
-			return text
-		}
-	}
-	return ""
-}
-
-func validAgentReportJSON(text string) bool {
-	text = strings.Trim(text, " \t\r\n")
-	if strings.HasPrefix(text, "```") {
-		if _, body, ok := strings.Cut(text, "\n"); ok {
-			text = body
-		}
-		if end := strings.LastIndex(text, "```"); end >= 0 {
-			text = text[:end]
-		}
-	}
-	return ValidJSONDocument([]byte(text))
-}
-
-// An interactive session can have outstanding reports from several prompts.
-func (a *sessionActivity) takeReports(task *taskRun) []queuedAgentReport {
-	var ready, later []queuedAgentReport
-	for _, report := range a.reports {
-		if report.origin == nil || report.origin == task {
-			ready = append(ready, report)
-		} else {
-			later = append(later, report)
-		}
-	}
-	a.reports = later
-	return ready
-}
-
-func (k *Kernel) deliverAgentReports(ctx context.Context, s Scope) error {
-	k.mu.Lock()
-	var reports []queuedAgentReport
-	var completed []*taskRun
-	if s.reportTurn {
-		reports = s.activity.takeReports(s.task)
-	} else {
-		// An explicit follow-up can consume earlier reports without an automatic model turn.
-		reports, s.activity.reports = s.activity.reports, nil
-		for _, report := range reports {
-			if t := report.origin; t != nil && t != s.task && t.background == 0 {
-				completed = append(completed, t)
-			}
-		}
-	}
-	k.mu.Unlock()
-	sortAgentReports(reports)
-	if s.replay {
-		for _, report := range k.llm.replay.dueReports(s.Session.ID, true) {
-			if report.delivery == nil {
-				reports = append(reports, queuedAgentReport{payload: report.payload})
-				continue
-			}
-			if err := k.waitReplayAgentReport(ctx, s.Session.ID, report.delivery.ready); err != nil {
-				return err
-			}
-			reports = append(reports, report.delivery.report)
-		}
-	}
-	err := k.appendAgentReports(ctx, s.Session.ID, reports)
-	for _, t := range completed {
-		t.finish(Result{IsError: err != nil})
-	}
-	return err
-}
-
-func sortAgentReports(reports []queuedAgentReport) {
-	slices.SortStableFunc(reports, func(a, b queuedAgentReport) int {
-		return strings.Compare(a.spawnEvent, b.spawnEvent)
-	})
-}
-
-func (k *Kernel) appendAgentReports(ctx context.Context, session string, reports []queuedAgentReport) error {
-	if len(reports) == 0 {
-		return nil
-	}
-	defer func() {
-		k.mu.Lock()
-		k.forgetReportsLocked(reports)
-		k.mu.Unlock()
-		for _, report := range reports {
-			if report.settled != nil {
-				close(report.settled)
-			}
-		}
-	}()
-	for _, report := range reports {
-		if report.ticket != "" {
-			if err := k.Store.deliverReport(context.WithoutCancel(ctx), session, report.ticket, report.payload); err != nil {
-				return err
-			}
-			continue
-		}
-		if _, err := k.Store.Append(context.WithoutCancel(ctx), session, "agent_report", report.payload, 0, 0, true); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (k *Kernel) waitReplayAgentReport(ctx context.Context, parent string, ready <-chan struct{}) error {
-	select {
-	case <-ready:
-		return nil
-	default:
-	}
-	k.mu.Lock()
-	if job := k.agentJobs[parent]; job != nil && job.state == agentRunning {
-		// The recorded report can be due while its child is queued behind this parent.
-		k.agentLimit++
-		k.scheduleAgentsLocked(nil, nil)
-		defer func() {
-			k.mu.Lock()
-			k.agentLimit--
-			k.mu.Unlock()
-		}()
-	}
-	k.mu.Unlock()
-	select {
-	case <-ready:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (k *Kernel) forgetReportsLocked(reports []queuedAgentReport) {
-	for _, report := range reports {
-		delete(k.agentJobs, cmp.Or(wire.Str(report.payload["agent_id"]), wire.Str(report.payload["child"])))
-	}
-}
-
-func agentReportBlock(report wire.Object) wire.Block {
-	attribute := func(key string) string { return html.EscapeString(wire.Str(report[key])) }
-	id := attribute("agent_id")
-	if id == "" {
-		id = attribute("child")
-	}
-	agent := attribute("agent")
-	text := fmt.Sprintf("<agent-report id=\"%s\" agent=\"%s\" status=\"%s\" description=\"%s\">\n%s\n%s\n</agent-report>",
-		id, agent, attribute("status"), attribute("description"),
-		taint("agent:"+agent, wire.Str(report["report"])), wire.Str(report["footer"]))
-	return wire.Block{Type: "text", Text: text}
-}
-
-func (k *Kernel) takeSteering(id string) []string {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if job := k.agentJobs[id]; job != nil {
-		tasks := job.tasks
-		job.tasks = nil
-		return tasks
-	}
-	return nil
+	return run(firstModelYield)
 }

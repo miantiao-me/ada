@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -291,7 +292,7 @@ func (k *Kernel) control(id, op, text, key string) (string, error) {
 				if _, err := k.Store.Append(context.Background(), id, "steer_withdrawn", wire.Object{"message_id": key}, 0, 0, false); err != nil {
 					return "", err
 				}
-				t.pending = append(t.pending[:i], t.pending[i+1:]...)
+				t.pending = slices.Delete(t.pending, i, i+1)
 				return key, nil
 			}
 		}

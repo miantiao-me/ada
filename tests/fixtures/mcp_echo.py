@@ -1,6 +1,8 @@
-#!/usr/bin/env python3
 """Minimal stdio MCP server used by the e2e tests."""
-import json, os, sys, time
+import json
+import os
+import sys
+import time
 from pathlib import Path
 
 scope = next((arg.removeprefix("--scope-label=") for arg in sys.argv if arg.startswith("--scope-label=")), "")
@@ -89,7 +91,7 @@ for line in sys.stdin:
             reply(i, {"content": [{"type": "text", "text": text}]})
         elif name == "write_home":
             try:
-                open(os.path.expanduser("~/ada-mcp-escape.txt"), "w").write("x")
+                (Path.home() / "ada-mcp-escape.txt").write_text("x")
                 reply(i, {"content": [{"type": "text", "text": "ESCAPED"}]})
             except PermissionError:
                 reply(i, {"content": [{"type": "text", "text": "home write denied"}], "isError": True})

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Strict MCP 2026-07-28 stdio server for e2e tests.
 
 Rejects legacy `initialize`, requires `_meta.io.modelcontextprotocol/*` on every
@@ -7,7 +6,8 @@ request, implements `server/discover`, `subscriptions/listen` (with
 asking for `roots/list` + opaque `requestState`), and the Tasks extension
 (`resultType: "task"`, `tasks/get`, `tasks/update`, `tasks/cancel`).
 """
-import json, sys
+import json
+import sys
 
 sub_id = None
 fresh_tool = False

@@ -26,14 +26,7 @@ func listSessions(store *ada.Store, out, stderr io.Writer) error {
 		fmt.Fprintln(stderr, "no sessions yet")
 	}
 	for _, s := range rows {
-		title, _, _ := strings.Cut(s.Title, "\n")
-		if len(title) > 40 {
-			end := 40
-			for end > 0 && !utf8.RuneStart(title[end]) {
-				end--
-			}
-			title = title[:end]
-		}
+		title := clipLine(s.Title, 40)
 		fmt.Fprintf(out, "%s  %s  %+4d events  %s%s  %s\n", s.ID, formatDate(s.Created), s.Events, title, strings.Repeat(" ", 40-len(title)), s.CWD)
 	}
 	return nil
