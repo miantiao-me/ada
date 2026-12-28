@@ -4,7 +4,7 @@ class Ada < Formula
   license "MIT"
 
   head do
-    url "https://github.com/miantiao-me/ada.git", branch: "master"
+    url "https://github.com/miantiao-me/ada.git", branch: "main"
     depends_on "go" => :build
   end
 
