@@ -20,8 +20,8 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
-const checkpointFormat = "oi-checkpoint"
-const legacyCheckpointFormat = "ada-checkpoint"
+const checkpointFormat = "ada-checkpoint"
+const checkpointVersion = 2
 
 var checkpointHTMLEscapes = strings.NewReplacer(`\\`, `\\`, `\u003c`, "<", `\u003e`, ">", `\u0026`, "&")
 
@@ -36,14 +36,6 @@ type Checkpoint struct {
 	Children []CheckpointSession `json:"children"`
 	Blobs    map[string]string   `json:"blobs"`
 	secrets  *trackedSecrets
-}
-
-type checkpointWireSession struct {
-	Session struct {
-		Session
-		Events json.RawMessage `json:"events,omitempty"`
-	} `json:"session"`
-	Events []Event `json:"events"`
 }
 
 type checkpointInputSession struct {
@@ -87,7 +79,7 @@ func snapshotHash(data []byte) string {
 }
 
 func checkpointBlob(hash, encoded string) ([]byte, bool) {
-	// Oi requires a single Base64 value. Go's strict decoder still ignores CR and LF.
+	// Ada requires a single Base64 value. Go's strict decoder still ignores CR and LF.
 	if strings.ContainsAny(encoded, "\r\n") {
 		return nil, false
 	}
@@ -96,7 +88,7 @@ func checkpointBlob(hash, encoded string) ([]byte, bool) {
 }
 
 func checkpointEventOrder(events []Event) ([]Event, error) {
-	// Oi checks parent references on each insert. Imported events can
+	// Ada checks parent references on each insert. Imported events can
 	// have equal or non-monotonic timestamps.
 	waiting := make(map[string][]Event, len(events))
 	for _, event := range events {
@@ -125,33 +117,19 @@ func checkpointEventOrder(events []Event) ([]Event, error) {
 func (c Checkpoint) MarshalJSON() ([]byte, error) {
 	blobs := make(map[string]string)
 	var hashes []string
-	ref := func(exists bool, missing string, content []byte) (*string, error) {
-		if !exists {
-			return nil, nil
-		}
-		hash := missing
-		if hash == "" {
-			hash = snapshotHash(content)
-		}
+	ref := func(hash string) error {
 		if _, saved := blobs[hash]; saved {
-			return &hash, nil
+			return nil
 		}
-		if missing != "" {
-			encoded, ok := c.Blobs[hash]
-			if !ok {
-				return &hash, nil
-			}
-			data, valid := checkpointBlob(hash, encoded)
-			if !valid {
-				return &hash, nil
-			}
-			content = data
+		encoded, ok := c.Blobs[hash]
+		if !ok {
+			return nil
 		}
-		if text := string(content); c.redact(text) == text {
-			blobs[hash] = base64.StdEncoding.EncodeToString(content)
+		if content, valid := checkpointBlob(hash, encoded); valid && c.redact(string(content)) == string(content) {
+			blobs[hash] = encoded
 			hashes = append(hashes, hash)
 		}
-		return &hash, nil
+		return nil
 	}
 
 	var doc, value bytes.Buffer
@@ -182,18 +160,7 @@ func (c Checkpoint) MarshalJSON() ([]byte, error) {
 		}
 		doc.WriteString(`,"events":[`)
 		for i, event := range events {
-			if err := portableAssistant(&event); err != nil {
-				return err
-			}
-			if c.Format == legacyCheckpointFormat {
-				if err := normalizeLegacyPrompt(&event); err != nil {
-					return err
-				}
-			}
-			if err := portableToolResult(&event); err != nil {
-				return err
-			}
-			if err := rewriteSnapshotReferences(&event, part.Session.CWD, ref, true); err != nil {
+			if err := rewriteSnapshotReferences(&event, ref); err != nil {
 				return err
 			}
 			if i > 0 {
@@ -212,7 +179,7 @@ func (c Checkpoint) MarshalJSON() ([]byte, error) {
 		return nil
 	}
 
-	doc.WriteString(`{"format":"` + checkpointFormat + `","version":3,`)
+	fmt.Fprintf(&doc, `{"format":%q,"version":%d,`, checkpointFormat, checkpointVersion)
 	if err := writeSession(c.Session); err != nil {
 		return nil, err
 	}
@@ -241,176 +208,29 @@ func (c Checkpoint) MarshalJSON() ([]byte, error) {
 	return doc.Bytes(), nil
 }
 
-// Old Ada archives could repeat the prompt before the attachments. Oi stores only attachments in blocks.
-func normalizeLegacyPrompt(event *Event) error {
-	switch event.Kind {
-	case "user", "steer", "context":
-	default:
-		return nil
-	}
-	var payload map[string]json.RawMessage
-	var attachments []json.RawMessage
-	if json.Unmarshal(event.Payload, &payload) != nil ||
-		configKind(payload["text"]) != '"' ||
-		json.Unmarshal(payload["blocks"], &attachments) != nil || len(attachments) == 0 {
-		return nil
-	}
-	first := wire.ParseExact(attachments[0])
-	if len(first) != 2 || first["type"] != "text" || first["text"] != configString(payload["text"]) {
-		return nil
-	}
-	// Keep the original attachment data and metadata when normalizing old events.
-	if len(attachments) == 1 {
-		delete(payload, "blocks")
-	} else {
-		encoded, err := json.Marshal(attachments[1:])
-		if err != nil {
-			return err
-		}
-		payload["blocks"] = encoded
-	}
-	var err error
-	event.Payload, err = json.Marshal(payload)
-	return err
-}
-
-// Normalize the source and native blocks used by older Ada stores for Oi.
-func portableAssistant(event *Event) error {
-	if event.Kind != "assistant" {
-		return nil
-	}
-	var payload map[string]json.RawMessage
-	var source string
-	var blocks []json.RawMessage
-	if json.Unmarshal(event.Payload, &payload) != nil || json.Unmarshal(payload["content"], &blocks) != nil {
-		return nil
-	}
-	_ = json.Unmarshal(payload["src"], &source)
-	changed := false
-	if ref, legacy := strings.CutPrefix(source, "ada|"); legacy && ref != "" {
-		if api := wire.LegacyAssistantAPI(decodeStoredBlocks(payload["content"])); api != "" {
-			source = api + "|" + ref
-			payload["src"] = json.RawMessage(wire.JSON(source))
-			changed = true
-		}
-	}
-	for i, raw := range blocks {
-		fields := configObject(raw)
-		legacyOpaque := wire.UnwrapLegacyOpaque(configString(fields["type"]), fields["opaque"]) != nil
-		gemini := configString(fields["signature"]) != "" && strings.HasPrefix(source, "google-generative-ai|")
-		if !legacyOpaque && !gemini {
-			continue
-		}
-		var block wire.Block
-		if json.Unmarshal(raw, &block) != nil {
-			// Provider blocks can carry fields outside Ada's typed representation.
-			continue
-		}
-		if gemini {
-			if block.GeminiSignature == "" {
-				block.GeminiSignature = block.Signature
-			}
-			block.Signature = ""
-			delete(fields, "signature")
-		}
-		if legacyOpaque {
-			delete(fields, "opaque")
-		}
-		native, err := json.Marshal(block)
-		if err != nil {
-			return err
-		}
-		// Keep archived fields that the typed provider block omits.
-		if err := json.Unmarshal(native, &fields); err != nil {
-			return err
-		}
-		encoded, err := json.Marshal(fields)
-		if err != nil {
-			return err
-		}
-		blocks[i], changed = encoded, true
-	}
-	if !changed {
-		return nil
-	}
-	blocksJSON, err := json.Marshal(blocks)
-	if err != nil {
-		return err
-	}
-	payload["content"] = blocksJSON
-	event.Payload, err = json.Marshal(payload)
-	return err
-}
-
-// Older Ada stores put tool attachments in media blocks. Oi reads the two attachment groups.
-func portableToolResult(event *Event) error {
-	if event.Kind != "tool_result" {
-		return nil
-	}
-	var payload map[string]json.RawMessage
-	if json.Unmarshal(event.Payload, &payload) != nil || len(payload["media"]) == 0 {
-		return nil
-	}
-	result, ok := decodeStoredToolResult(event.Payload)
-	if !ok || !result.RecoveredMedia {
-		return nil
-	}
-	for key, attachments := range map[string][]wire.Attachment{"images": result.Images, "attachments": result.Attachments} {
-		if len(attachments) == 0 {
-			delete(payload, key)
-			continue
-		}
-		encoded, err := json.Marshal(attachments)
-		if err != nil {
-			return err
-		}
-		payload[key] = encoded
-	}
-	delete(payload, "media")
-	var err error
-	event.Payload, err = json.Marshal(payload)
-	return err
-}
-
 func (c *Checkpoint) UnmarshalJSON(data []byte) error {
 	if !ValidJSONDocument(data) {
 		return ErrInvalidCheckpoint
 	}
 	fields := configObject(data)
 	format := configString(fields["format"])
-	if !isCheckpointFormat(format) {
+	if format != checkpointFormat {
 		return ErrInvalidCheckpoint
 	}
 	session := checkpointInputSession{Session: fields["session"], Events: fields["events"]}
-	header := configObject(session.Session)
-	if configString(header["id"]) == "" {
-		if len(header["session"]) == 0 {
-			return ErrCheckpointSessionID
-		}
-		// Ada's first development builds nested the session record.
-		type legacy Checkpoint
-		var old legacy
-		if err := json.Unmarshal(data, &old); err != nil {
-			return err
-		}
-		if old.Session.Session.ID == "" {
-			return ErrCheckpointSessionID
-		}
-		old.Format = format
-		*c = Checkpoint(old)
-		return nil
+	if configString(configObject(session.Session)["id"]) == "" {
+		return ErrCheckpointSessionID
 	}
-	portable := format == checkpointFormat
 	var version int
-	if err := json.Unmarshal(fields["version"], &version); err != nil && !portable {
+	if json.Unmarshal(fields["version"], &version) != nil || version != checkpointVersion {
 		return ErrInvalidCheckpoint
 	}
-	root, err := session.decode(portable)
+	root, err := session.decode()
 	if err != nil {
 		return err
 	}
 	var rows []json.RawMessage
-	if raw := fields["children"]; len(raw) > 0 && (raw[0] == '[' || !portable) {
+	if raw := fields["children"]; len(raw) > 0 && raw[0] == '[' {
 		if err := json.Unmarshal(raw, &rows); err != nil {
 			return err
 		}
@@ -420,22 +240,19 @@ func (c *Checkpoint) UnmarshalJSON(data []byte) error {
 	for _, row := range rows {
 		fields := configObject(row)
 		child := checkpointInputSession{Session: fields["session"], Events: fields["events"]}
-		if portable {
-			// Oi imports the first record for each session ID.
-			id := configString(configObject(child.Session)["id"])
-			if id == "" || seen[id] {
-				continue
-			}
-			seen[id] = true
+		id := configString(configObject(child.Session)["id"])
+		if id == "" || seen[id] {
+			continue
 		}
-		x, err := child.decode(portable)
+		seen[id] = true
+		x, err := child.decode()
 		if err != nil {
 			return err
 		}
 		children = append(children, x)
 	}
 	var entries map[string]json.RawMessage
-	if raw := fields["blobs"]; len(raw) > 0 && (raw[0] == '{' || !portable) {
+	if raw := fields["blobs"]; len(raw) > 0 && raw[0] == '{' {
 		if err := json.Unmarshal(raw, &entries); err != nil {
 			return err
 		}
@@ -447,65 +264,48 @@ func (c *Checkpoint) UnmarshalJSON(data []byte) error {
 			blobs[hash] = value
 		}
 	}
-	*c = Checkpoint{Format: format, Version: version, Session: root, Children: children, Blobs: blobs}
+	*c = Checkpoint{Format: format, Version: checkpointVersion, Session: root, Children: children, Blobs: blobs}
 	return nil
 }
 
-func (s checkpointInputSession) decode(portable bool) (CheckpointSession, error) {
-	var v checkpointWireSession
-	if portable {
-		fields := configObject(s.Session)
-		v.Session.Session = Session{
-			ID:            configString(fields["id"]),
-			CWD:           configString(fields["cwd"]),
-			Title:         configString(fields["title"]),
-			Head:          configString(fields["head"]),
-			Created:       configInt(fields["created_ns"], 0),
-			ParentSession: configString(fields["parent_session"]),
-			SpawnEvent:    configString(fields["spawn_event"]),
-			Agent:         configString(fields["agent"]),
-		}
-		v.Session.Events = fields["events"]
-	} else if err := json.Unmarshal(s.Session, &v.Session); err != nil {
-		return CheckpointSession{}, err
+func (s checkpointInputSession) decode() (CheckpointSession, error) {
+	var v CheckpointSession
+	fields := configObject(s.Session)
+	v.Session = Session{
+		ID:            configString(fields["id"]),
+		CWD:           configString(fields["cwd"]),
+		Title:         configString(fields["title"]),
+		Head:          configString(fields["head"]),
+		Created:       configInt(fields["created_ns"], 0),
+		ParentSession: configString(fields["parent_session"]),
+		SpawnEvent:    configString(fields["spawn_event"]),
+		Agent:         configString(fields["agent"]),
 	}
-	// Old checkpoints put events inside the session record.
-	events := s.Events
-	if len(events) == 0 {
-		events = v.Session.Events
-	}
-	if portable {
-		rows := configArray(events)
-		v.Events = make([]Event, 0, len(rows))
-		for _, row := range rows {
-			fields := configObject(row)
-			event := Event{
-				ID:                 configString(fields["id"]),
-				Parent:             configString(fields["parent_id"]),
-				Session:            v.Session.ID,
-				Time:               configInt(fields["ts_ns"], 0),
-				Kind:               configString(fields["kind"]),
-				PluginID:           configString(fields["plugin_id"]),
-				TokensIn:           int(configInt(fields["tokens_in"], 0)),
-				TokensOut:          int(configInt(fields["tokens_out"], 0)),
-				Tainted:            string(fields["tainted"]) == "true",
-				Payload:            fields["payload"],
-				snapshotReferences: true,
-			}
-			if len(event.Payload) == 0 {
-				event.Payload = json.RawMessage("null")
-			}
-			if err := normalizeCheckpointSnapshots(&event, v.Session.CWD); err != nil {
-				return CheckpointSession{}, err
-			}
-			v.Events = append(v.Events, event)
+	rows := configArray(s.Events)
+	v.Events = make([]Event, 0, len(rows))
+	for _, row := range rows {
+		fields := configObject(row)
+		event := Event{
+			ID:        configString(fields["id"]),
+			Parent:    configString(fields["parent_id"]),
+			Session:   v.Session.ID,
+			Time:      configInt(fields["ts_ns"], 0),
+			Kind:      configString(fields["kind"]),
+			PluginID:  configString(fields["plugin_id"]),
+			TokensIn:  int(configInt(fields["tokens_in"], 0)),
+			TokensOut: int(configInt(fields["tokens_out"], 0)),
+			Tainted:   string(fields["tainted"]) == "true",
+			Payload:   fields["payload"],
 		}
-	} else if len(events) > 0 {
-		if err := json.Unmarshal(events, &v.Events); err != nil {
+		if len(event.Payload) == 0 {
+			event.Payload = json.RawMessage("null")
+		}
+		if err := normalizeCheckpointSnapshots(&event, v.Session.CWD); err != nil {
 			return CheckpointSession{}, err
 		}
+		v.Events = append(v.Events, event)
 	}
-	return CheckpointSession{v.Session.Session, v.Events}, nil
+	return v, nil
 }
 
 func snapshotChangeEvent(kind string) bool {
@@ -562,7 +362,7 @@ func normalizeCheckpointSnapshots(event *Event, cwd string) error {
 	})
 }
 
-func rewriteSnapshotReferences(event *Event, cwd string, reference snapshotReference, portablePaths bool) error {
+func rewriteSnapshotReferences(event *Event, reference func(string) error) error {
 	if !snapshotChangeEvent(event.Kind) {
 		// Extension events can own snapshots even when rewind ignores their file list.
 		if bytes.Contains(event.Payload, []byte(`"files"`)) {
@@ -574,7 +374,7 @@ func rewriteSnapshotReferences(event *Event, cwd string, reference snapshotRefer
 		}
 		return nil
 	}
-	err := transformSnapshots(event, func(raw json.RawMessage) (any, error) {
+	return transformSnapshots(event, func(raw json.RawMessage) (any, error) {
 		files := configArray(raw)
 		changed := false
 		for i, item := range files {
@@ -583,35 +383,16 @@ func rewriteSnapshotReferences(event *Event, cwd string, reference snapshotRefer
 				continue
 			}
 			filePath, rel := configString(fields["path"]), configString(fields["rel"])
-			if !event.snapshotReferences && legacySnapshot(fields) && (filePath != "" || rel != "") {
-				var change Change
-				if err := json.Unmarshal(item, &change); err != nil {
-					return nil, err
-				}
-				file, err := checkpointFileReference(cwd, change, reference)
-				if err != nil {
-					return nil, err
-				}
-				files[i], err = json.Marshal(file)
+			if err := visitSnapshotHashes(fields, reference); err != nil {
+				return nil, err
+			}
+			if clean := normalizeSnapshotRelativePath(fields, rel, windowsCheckpointPath(filePath)); clean != "" && clean != rel {
+				var err error
+				files[i], err = json.Marshal(fields)
 				if err != nil {
 					return nil, err
 				}
 				changed = true
-			} else {
-				// Portable snapshots already hold references. Keep their archive metadata.
-				if err := visitSnapshotHashes(fields, reference); err != nil {
-					return nil, err
-				}
-				if portablePaths {
-					if clean := normalizeSnapshotRelativePath(fields, rel, windowsCheckpointPath(filePath)); clean != "" && clean != rel {
-						var err error
-						files[i], err = json.Marshal(fields)
-						if err != nil {
-							return nil, err
-						}
-						changed = true
-					}
-				}
 			}
 		}
 		// Collecting existing blobs does not change the stored event.
@@ -620,16 +401,12 @@ func rewriteSnapshotReferences(event *Event, cwd string, reference snapshotRefer
 		}
 		return files, nil
 	})
-	if err == nil {
-		event.snapshotReferences = true
-	}
-	return err
 }
 
-func visitSnapshotHashes(fields map[string]json.RawMessage, reference snapshotReference) error {
+func visitSnapshotHashes(fields map[string]json.RawMessage, reference func(string) error) error {
 	for _, key := range []string{"before", "after"} {
 		if hash := configString(fields[key]); hash != "" {
-			if _, err := reference(true, hash, nil); err != nil {
+			if err := reference(hash); err != nil {
 				return err
 			}
 		}
@@ -658,7 +435,7 @@ func (f checkpointChange) change() Change {
 
 func (c Change) relativePath(cwd string) string {
 	rel := c.portableRelativePath(cwd)
-	// Oi uses the recorded absolute path when the relative path contains "..".
+	// Ada uses the recorded absolute path when the relative path contains "..".
 	if strings.Contains(rel, "..") {
 		return ""
 	}
@@ -681,7 +458,7 @@ func (c Change) portableRelativePath(cwd string) string {
 }
 
 func checkpointRelativePath(rel string, sourceWindows bool) string {
-	// A Windows checkpoint can keep its original absolute path after Oi
+	// A Windows checkpoint can keep its original absolute path after Ada
 	// imports it into a Unix workspace. Use that path to interpret rel.
 	if sourceWindows {
 		if len(rel) >= 2 && rel[1] == ':' {
@@ -712,7 +489,7 @@ func (s *Store) Checkpoint(id string) (Checkpoint, error) {
 }
 
 func (s *Store) checkpoint(ctx context.Context, id string) (Checkpoint, error) {
-	cp := Checkpoint{Format: checkpointFormat, Version: 3, Children: []CheckpointSession{}, Blobs: map[string]string{}, secrets: s.secrets}
+	cp := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Children: []CheckpointSession{}, Blobs: map[string]string{}, secrets: s.secrets}
 	// The head, descendants, events and snapshots must come from the same committed state.
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -724,35 +501,22 @@ func (s *Store) checkpoint(ctx context.Context, id string) (Checkpoint, error) {
 		return cp, err
 	}
 	readHashes := make(map[string]bool)
-	collectSnapshot := func(exists bool, missing string, data []byte) (*string, error) {
-		if !exists {
-			return nil, nil
+	collectSnapshot := func(hash string) error {
+		if readHashes[hash] {
+			return nil
 		}
-		hash := missing
-		if hash == "" {
-			hash = snapshotHash(data)
+		readHashes[hash] = true
+		data, err := readSnapshot(tx, hash)
+		if errors.Is(err, ErrNotFound) {
+			return nil
 		}
-		if _, saved := cp.Blobs[hash]; saved {
-			return &hash, nil
-		}
-		if missing != "" {
-			if readHashes[hash] {
-				return &hash, nil
-			}
-			readHashes[hash] = true
-			var err error
-			data, err = readSnapshot(tx, hash)
-			if errors.Is(err, ErrNotFound) {
-				return &hash, nil
-			}
-			if err != nil {
-				return nil, err
-			}
+		if err != nil {
+			return err
 		}
 		if text := string(data); cp.redact(text) == text {
 			cp.Blobs[hash] = base64.StdEncoding.EncodeToString(data)
 		}
-		return &hash, nil
+		return nil
 	}
 	var collect func(Session) error
 	collect = func(info Session) error {
@@ -767,7 +531,7 @@ func (s *Store) checkpoint(ctx context.Context, id string) (Checkpoint, error) {
 				continue
 			}
 			// Keep references in the events so repeated edits share one blob in the bundle.
-			if err := rewriteSnapshotReferences(&e, info.CWD, collectSnapshot, true); err != nil {
+			if err := rewriteSnapshotReferences(&e, collectSnapshot); err != nil {
 				return err
 			}
 			// Decode JSON escapes before looking for credentials that export would otherwise reveal.
@@ -811,16 +575,12 @@ func (s *Store) Import(ctx context.Context, cp Checkpoint) (string, error) {
 }
 
 var (
-	ErrInvalidCheckpoint   = errors.New("not an oi checkpoint")
+	ErrInvalidCheckpoint   = errors.New("not an Ada checkpoint")
 	ErrCheckpointSessionID = errors.New("checkpoint has no session id")
 )
 
-func isCheckpointFormat(format string) bool {
-	return format == checkpointFormat || format == legacyCheckpointFormat
-}
-
 func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string, error) {
-	if !isCheckpointFormat(cp.Format) || cp.Format == legacyCheckpointFormat && (cp.Version < 1 || cp.Version > 3) {
+	if cp.Format != checkpointFormat || cp.Version != checkpointVersion {
 		return "", ErrInvalidCheckpoint
 	}
 	if cp.Session.Session.ID == "" {
@@ -830,7 +590,6 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 	if err := checkCheckpointSessions(data); err != nil {
 		return "", err
 	}
-	portable := cp.Format == checkpointFormat
 	// The exported session may have been a child in a different store.
 	data[0].Session.ParentSession = ""
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -838,7 +597,7 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 		return "", err
 	}
 	defer tx.Rollback()
-	// Oi's store has an event-parent foreign key. A checkpoint can list a child first.
+	// Ada's store has an event-parent foreign key. A checkpoint can list a child first.
 	if _, err := tx.ExecContext(ctx, "PRAGMA defer_foreign_keys=ON"); err != nil {
 		return "", err
 	}
@@ -849,10 +608,8 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 		if cwd != "" {
 			v.CWD = cwd
 		}
-		// Oi creates local session records when it imports a checkpoint.
-		if portable {
-			v.Created = time.Now().UnixNano()
-		}
+		// Ada creates local session records when it imports a checkpoint.
+		v.Created = time.Now().UnixNano()
 		inserted, err := s.insertSession(ctx, tx, v, true)
 		if err != nil {
 			return "", err
@@ -874,31 +631,22 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 		}
 	}
 	eventParents := make(map[string]string)
-	saveSnapshot := storeSnapshotReference(ctx, tx)
 	for _, d := range imported {
 		for _, e := range d.Events {
 			if e.Session == "" {
 				e.Session = d.Session.ID
 			}
-			if _, duplicate := eventParents[e.ID]; e.ID == "" || duplicate && !portable {
-				return "", errors.New("duplicate or missing checkpoint event ID")
+			if e.ID == "" {
+				return "", errors.New("missing checkpoint event ID")
 			}
 			if e.Session != d.Session.ID || !json.Valid(e.Payload) {
 				return "", errors.New("invalid checkpoint event")
 			}
-			if err := rewriteSnapshotReferences(&e, d.Session.CWD, saveSnapshot, false); err != nil {
+			e.Payload, err = canonicalJSONPayload(e.Payload)
+			if err != nil {
 				return "", err
 			}
-			if portable {
-				// Oi reads fallback log previews directly from the stored JSON's first line.
-				e.Payload, err = canonicalJSONPayload(e.Payload)
-				if err != nil {
-					return "", err
-				}
-			} else if err := normalizeLegacyPrompt(&e); err != nil {
-				return "", err
-			}
-			inserted, err := s.insertEvent(ctx, tx, e, portable)
+			inserted, err := s.insertEvent(ctx, tx, e, true)
 			if err != nil {
 				return "", err
 			}

@@ -1,0 +1,283 @@
+"""Async client for a local Ada executable over ACP v2."""
+
+import asyncio
+import inspect
+import json
+import os
+from pathlib import Path
+
+
+class AdaError(Exception):
+    pass
+
+
+async def _invoke(callback, *args):
+    result = callback(*args)
+    return await result if inspect.isawaitable(result) else result
+
+
+class Ada:
+    def __init__(self, *, binary="ada", cwd=".", env=None, mode="ask", model=None,
+                 save=True, on_permission=None, tools=None, workspaces=()):
+        self.cwd = Path(cwd).resolve()
+        self.model, self.mode = model, mode
+        self.tools = dict(tools or {})
+        self.on_permission = on_permission
+        self._env = {**os.environ, **(env or {}), "ADA_NO_UPDATE": "1"}
+        self._args = [binary]
+        if not save:
+            self._args.append("--no-save")
+        for path in workspaces:
+            self._args.extend(["--workspace", str((self.cwd / path).resolve())])
+        self._args.append("acp")
+        self._pending, self._streams, self._sessions = {}, {}, {}
+        self._listeners, self._workers = set(), set()
+        self._handlers = {}
+        self._seq = 0
+        self._proc = None
+
+    async def __aenter__(self):
+        if self._proc is not None:
+            raise AdaError("Client already open")
+        self._proc = await asyncio.create_subprocess_exec(
+            *self._args, cwd=self.cwd, env=self._env, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, limit=64 << 20)
+        self._reader = asyncio.create_task(self._read())
+        try:
+            defs = [{"name": name, "description": tool["description"],
+                     "inputSchema": tool.get("input_schema", {"type": "object"})}
+                    for name, tool in self.tools.items()]
+            await self._call("initialize", protocolVersion=2, capabilities={},
+                             _meta={"taskEvents": True, "tools": defs})
+        except BaseException:
+            await self.close()
+            raise
+        return self
+
+    async def __aexit__(self, *_):
+        await self.close()
+
+    def subscribe(self, callback):
+        self._listeners.add(callback)
+        return lambda: self._listeners.discard(callback)
+
+    def _spawn(self, coroutine, request_id=None):
+        job = asyncio.create_task(coroutine)
+        self._workers.add(job)
+        job.add_done_callback(self._workers.discard)
+        if request_id is not None:
+            self._handlers[request_id] = job
+            job.add_done_callback(lambda _: self._handlers.pop(request_id, None))
+
+    def _send(self, **msg):
+        if not self._proc or self._reader.done():
+            raise AdaError("Client closed")
+        self._proc.stdin.write((json.dumps({"jsonrpc": "2.0", **msg}, allow_nan=False) + "\n").encode())
+
+    async def _call(self, method, **params):
+        self._seq += 1
+        key = self._seq
+        reply = self._pending[key] = asyncio.get_running_loop().create_future()
+        try:
+            self._send(id=key, method=method, params=params)
+            return await reply
+        finally:
+            self._pending.pop(key, None)
+
+    async def _answer(self, msg):
+        params = msg["params"]
+        if msg["method"] == "_ada/tool":
+            try:
+                tool = self.tools[params["name"]]
+                value = await _invoke(tool["execute"], params["input"], params["sessionId"])
+                result = {"content": value if isinstance(value, str) else json.dumps(value, allow_nan=False)}
+            except Exception:
+                result = {"content": "Host tool failed", "isError": True}
+        else:
+            try:
+                allow = self.on_permission and await _invoke(self.on_permission, params) is True
+            except Exception:
+                allow = False
+            result = {"outcome": {"outcome": "selected", "optionId": "allow" if allow else "reject"}}
+        if not self._reader.done():
+            self._send(id=msg["id"], result=result)
+
+    async def _read(self):
+        failure = AdaError("Ada exited")
+        try:
+            async for line in self._proc.stdout:
+                frame = json.loads(line)
+                method = frame.get("method")
+                if not method:
+                    reply = self._pending.get(frame.get("id"))
+                    if reply and not reply.done():
+                        if "error" in frame:
+                            reply.set_exception(AdaError(frame["error"]["message"]))
+                        else:
+                            reply.set_result(frame.get("result"))
+                elif method in ("_ada/tool", "session/request_permission"):
+                    self._spawn(self._answer(frame), frame["id"])
+                elif method == "$/cancel_request":
+                    handler = self._handlers.get(frame["params"]["requestId"])
+                    if handler:
+                        handler.cancel()
+                elif method in ("session/update", "_ada/task"):
+                    params = frame["params"]
+                    event = {"type": "task" if method == "_ada/task" else "update", **params}
+                    for listener in tuple(self._listeners):
+                        self._spawn(_invoke(listener, event))
+                    queue = self._streams.get(params["sessionId"])
+                    if queue and method == "session/update":
+                        queue.put_nowait(params["update"])
+        except Exception as error:
+            failure = error
+        finally:
+            for job in self._handlers.values():
+                job.cancel()
+            for reply in self._pending.values():
+                if not reply.done():
+                    reply.set_exception(failure)
+            for queue in self._streams.values():
+                queue.put_nowait(failure)
+
+    async def _open(self, session_id, model, cwd="."):
+        if session_id is not None:
+            if not session_id or session_id in self._sessions:
+                raise AdaError("Invalid or already open session")
+            self._sessions[session_id] = None
+            try:
+                info = await self._call("session/resume", sessionId=session_id)
+            except BaseException:
+                del self._sessions[session_id]
+                raise
+        else:
+            info = await self._call("session/new", cwd=str((self.cwd / cwd).resolve()))
+            session_id = info["sessionId"]
+        session = Session(self, session_id, info.get("_meta", {}).get("interrupted", False))
+        self._sessions[session_id] = session
+        try:
+            for key, value in (("mode", self.mode), ("model", model or self.model)):
+                if value:
+                    await self._call("session/set_config_option", sessionId=session_id,
+                                     configId=key, value=value)
+        except BaseException:
+            await session.close()
+            raise
+        return session
+
+    async def create_session(self, *, cwd=".", model=None):
+        return await self._open(None, model, cwd)
+
+    async def resume_session(self, session_id, *, model=None):
+        return await self._open(session_id, model)
+
+    async def list_sessions(self, cwd="."):
+        return (await self._call("session/list", cwd=str((self.cwd / cwd).resolve())))["sessions"]
+
+    async def run(self, prompt, *, task=None, **options):
+        session = await self.create_session(**options)
+        result = {"sessionId": session.id, "text": ""}
+        try:
+            async for event in session.prompt(prompt, task=task):
+                if event["type"] == "text":
+                    result["text"] += event["text"]
+                elif event["type"] == "usage":
+                    result["usage"] = event
+                elif event["type"] == "done":
+                    result["stopReason"] = event["stopReason"]
+            return result
+        finally:
+            await session.close()
+
+    async def close(self):
+        if not self._proc:
+            return
+        self._proc.stdin.close()
+        try:
+            await asyncio.wait_for(self._proc.wait(), 2)
+        except asyncio.TimeoutError:
+            self._proc.kill()
+            await self._proc.wait()
+        await self._reader
+        for worker in self._workers:
+            worker.cancel()
+        await asyncio.gather(*self._workers, return_exceptions=True)
+        self._sessions.clear()
+
+
+class Session:
+    def __init__(self, client, session_id, interrupted):
+        self._client, self.id, self.interrupted = client, session_id, interrupted
+
+    def _check(self):
+        if self._client._sessions.get(self.id) is not self:
+            raise AdaError("Session closed")
+
+    async def prompt(self, text, *, task=None, _recover=False):
+        self._check()
+        client = self._client
+        if self.id in client._streams:
+            raise AdaError("Prompt already running")
+        queue = client._streams[self.id] = asyncio.Queue()
+        running = True
+        try:
+            try:
+                await client._call("session/prompt", sessionId=self.id,
+                                   prompt=[{"type": "text", "text": text}],
+                                   _meta={"task": task or {}, "recover": _recover})
+            except Exception:
+                running = False
+                raise
+            while True:
+                u = await queue.get()
+                if isinstance(u, Exception):
+                    running = False
+                    raise u
+                kind = u["sessionUpdate"]
+                if kind == "agent_message_chunk":
+                    yield {"type": "text", "text": u["content"]["text"]}
+                elif kind in ("tool_call", "tool_call_update"):
+                    yield {"type": "tool", "tool": u}
+                elif kind == "usage_update":
+                    yield {"type": "usage", **u}
+                elif kind == "state_update" and u["state"] == "idle" and u.get("stopReason"):
+                    if u["stopReason"] == "end_turn" and u.get("background"):
+                        continue
+                    running = False
+                    if u.get("error"):
+                        raise AdaError(u["error"]["message"])
+                    yield {"type": "done", "stopReason": u["stopReason"]}
+                    return
+        finally:
+            try:
+                if running and client._sessions.get(self.id) is self and not client._reader.done():
+                    await client._call("_ada/cancel_tree", sessionId=self.id)
+            finally:
+                client._streams.pop(self.id, None)
+
+    def recover(self, *, task=None):
+        return self.prompt("", task=task, _recover=True)
+
+    async def steer(self, text):
+        self._check()
+        await self._client._call("_ada/steer", sessionId=self.id, text=text)
+
+    async def export(self, format="markdown"):
+        self._check()
+        return (await self._client._call("_ada/export", sessionId=self.id, format=format))["text"]
+
+    async def cancel(self):
+        self._check()
+        queue = self._client._streams.get(self.id)
+        if queue:
+            await self._client._call("_ada/cancel_tree", sessionId=self.id)
+            queue.put_nowait({"sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled"})
+
+    async def close(self):
+        if self._client._sessions.get(self.id) is not self:
+            return
+        del self._client._sessions[self.id]
+        queue = self._client._streams.get(self.id)
+        if queue:
+            queue.put_nowait(AdaError("Session closed"))
+        await self._client._call("session/close", sessionId=self.id)

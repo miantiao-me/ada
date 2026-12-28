@@ -9,6 +9,10 @@ import (
 )
 
 type Scope struct {
+	profileName         string
+	sessionModel        string
+	task                *taskRun
+	host                *hostTools
 	replay              bool
 	reportTurn          bool
 	AllowedTools        []string
@@ -55,6 +59,7 @@ type scopeTurnRoot struct {
 }
 
 type scopeState struct {
+	reads        map[string]cachedRead
 	instructions directoryInstructions
 	reviewBlocks reviewBlockCount
 	mu           sync.Mutex
@@ -95,6 +100,12 @@ func (s Scope) addUsage(usage Usage, cost float64) {
 }
 
 func (s Scope) addResponseUsage(res wire.Response) {
+	if t := s.task; t != nil {
+		t.mu.Lock()
+		t.tokens += res.InputTokens + res.OutputTokens
+		t.cost += res.Cost
+		t.mu.Unlock()
+	}
 	s.addUsage(Usage{Input: res.InputTokens, Output: res.OutputTokens, CacheRead: res.CacheRead}, res.Cost)
 }
 
@@ -131,7 +142,7 @@ func (s *Scope) releaseModelResponse() {
 
 func (s *Scope) holdReplyCommit() {
 	if s.lockReplyCommit != nil {
-		// Oi commits an accepted reply before handling the next session command.
+		// Ada commits an accepted reply before handling the next session command.
 		s.unlockReplyCommit = s.lockReplyCommit(s.Session.ID)
 	}
 }
@@ -144,6 +155,11 @@ func (s *Scope) releaseReplyCommit() {
 }
 
 func (s Scope) budgetCost() float64 {
+	if t := s.task; t != nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		return t.cost
+	}
 	var cost float64
 	for turn := s.state; turn != nil; turn = turn.parent {
 		turn.mu.Lock()

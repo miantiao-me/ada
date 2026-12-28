@@ -19,7 +19,7 @@ type mcpContentRequestKey struct{}
 func preserveEmptyPromptArguments(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		if params, ok := req.GetParams().(*mcp.GetPromptParams); ok && len(params.Arguments) == 0 {
-			// Oi sends an empty object even when the prompt takes no arguments.
+			// Ada sends an empty object even when the prompt takes no arguments.
 			// Override the SDK's omitempty tag at the final send, after retries.
 			body := &struct {
 				*mcp.GetPromptParams
@@ -55,7 +55,7 @@ func PromptContent(content mcp.Content) []mcp.Content {
 	return []mcp.Content{content}
 }
 
-// Oi renders each block independently. Adapt unknown blocks and invalid
+// Ada renders each block independently. Adapt unknown blocks and invalid
 // string fields before the SDK decodes the response as one typed result.
 func preserveMCPContent(raw json.RawMessage) json.RawMessage {
 	if !bytes.Contains(raw, []byte(`"content"`)) && !bytes.Contains(raw, []byte(`"messages"`)) &&
@@ -281,7 +281,7 @@ func normalizeMCPBinaryPlaceholder(resource map[string]json.RawMessage, blob jso
 	if json.Unmarshal(blob, &encoded) != nil || encoded == "" {
 		return nil
 	}
-	// The SDK strips line breaks while decoding. Oi counts the original
+	// The SDK strips line breaks while decoding. Ada counts the original
 	// encoded bytes for binary resource labels.
 	if !strings.ContainsAny(encoded, "\r\n") {
 		if _, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded))); err == nil {

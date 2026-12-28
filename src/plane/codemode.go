@@ -90,7 +90,7 @@ type codeRun struct {
 }
 
 func (run *codeRun) writeLog(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-	// Oi checks the byte limit before appending a complete log entry.
+	// Ada checks the byte limit before appending a complete log entry.
 	if run.log.Len() < 30_000 {
 		run.log.WriteString(jsOutputText(moejs.Arg(args, 1)))
 		run.log.WriteByte('\n')

@@ -34,7 +34,7 @@ func globFixture(t *testing.T, files map[string]string) (string, Scope) {
 	return dir, Scope{Session: Session{CWD: dir}}
 }
 
-func TestGlobMatchesOiPatternsAndLiteralDirectories(t *testing.T) {
+func TestGlobMatchesPatternsAndLiteralDirectories(t *testing.T) {
 	dir, s := globFixture(t, map[string]string{
 		".git/info/exclude": "excluded.txt\n",
 		".gitignore":        "ignored/\n{skip,this}.txt\n",

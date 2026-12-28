@@ -1019,33 +1019,6 @@ func TestDeepSeekToolRoundTripRetainsReasoningForSameModel(t *testing.T) {
 	}
 }
 
-func TestLegacyAssistantHistoryOnlyReplaysIdentifiableNativeState(t *testing.T) {
-	const ref = "fixture/model"
-	req := Request{ModelRef: ref, AllowReasoning: true, Messages: []Message{{
-		Role: "assistant", Source: "ada|" + ref,
-		Content: []Block{
-			{Type: "thinking", Thinking: "previous reasoning", Opaque: Object{"type": "reasoning", "encrypted_content": "fixture"}},
-			{Type: "text", Text: "previous reply", ItemID: "msg_1"},
-		},
-	}}}
-	responses := Responses(req)["input"].([]Object)
-	if len(responses) != 2 || responses[0]["encrypted_content"] != "fixture" || responses[1]["id"] != "msg_1" {
-		t.Fatalf("Responses history lost identifiable replay data: %v", responses)
-	}
-	chat := Completions(req)["messages"].([]Object)
-	if chat[1]["content"] != "previous reply" || chat[1]["reasoning_content"] != nil {
-		t.Fatalf("Chat Completions history includes foreign reasoning: %v", chat)
-	}
-	req.Messages[0].Content = []Block{
-		{Type: "thinking", Thinking: "ambiguous signature", Signature: "fixture"},
-		{Type: "text", Text: "previous reply"},
-	}
-	anthropic := Anthropic(req)["messages"].([]Object)
-	if blocks := anthropic[0]["content"].([]any); len(blocks) != 1 || blocks[0].(Block).Text != "previous reply" {
-		t.Fatalf("Messages history includes reasoning from an unknown API: %v", anthropic)
-	}
-}
-
 func TestToolCallAndResultIDsMatchProviderLimits(t *testing.T) {
 	id := "call|é:" + strings.Repeat("x", 76)
 	req := Request{Messages: []Message{
@@ -1073,7 +1046,7 @@ func TestToolCallAndResultIDsMatchProviderLimits(t *testing.T) {
 	}
 }
 
-func TestToolCallArgumentsUseOiJSONEscapes(t *testing.T) {
+func TestToolCallArgumentsUseAdaJSONEscapes(t *testing.T) {
 	req := Request{Messages: []Message{{Role: "assistant", Content: []Block{{
 		Type: "tool_use", ID: "call_fixture", Name: "read",
 		Input: Object{"comment": "\b\f\x7f<ok>", "literal": `\b`, "path": "note.txt"},

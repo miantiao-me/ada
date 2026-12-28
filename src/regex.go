@@ -47,7 +47,7 @@ func compileSearchRegex(pattern string, insensitive, multiline bool) (*searchReg
 	searchClassDomains(tree, domains)
 	m := &searchRegex{}
 	if !p.directional && (!multiline || !searchCanMatchEmpty(tree)) {
-		// The regular expression is already valid and within Oi's program
+		// The regular expression is already valid and within Ada's program
 		// limit. regexp.Compile can still reject counts over its own limit.
 		m.plain, _ = regexp.Compile(tree.String())
 	}
@@ -63,9 +63,9 @@ func compileSearchRegex(pattern string, insensitive, multiline bool) (*searchReg
 			continue
 		}
 		switch names[inst.Arg/2] {
-		case "oiWordStart":
+		case "adaWordStart":
 			inst.Op, inst.Arg = syntax.InstEmptyWidth, wordStart
-		case "oiWordEnd":
+		case "adaWordEnd":
 			inst.Op, inst.Arg = syntax.InstEmptyWidth, wordEnd
 		}
 	}
@@ -177,7 +177,7 @@ func normalizeSearchPattern(pattern string, insensitive bool) (searchPattern, er
 				expr.WriteString(escaped)
 			}
 			i = pos + length
-			result.directional = result.directional || strings.HasPrefix(escaped, "(?P<oiWord")
+			result.directional = result.directional || strings.HasPrefix(escaped, "(?P<adaWord")
 			hasAtom, repeated = true, false
 		case c == '[':
 			var err error
@@ -260,7 +260,7 @@ func normalizeSearchPattern(pattern string, insensitive bool) (searchPattern, er
 				if lazy {
 					expr.WriteByte('?')
 				}
-				fmt.Fprintf(&expr, "(?P<oiRepeat%d>)", len(result.repeats))
+				fmt.Fprintf(&expr, "(?P<adaRepeat%d>)", len(result.repeats))
 				result.repeats = append(result.repeats, repeat)
 			} else {
 				expr.WriteString(pattern[pos:i])
@@ -289,7 +289,7 @@ func normalizeSearchPattern(pattern string, insensitive bool) (searchPattern, er
 		last := 0
 		for _, start := range branches {
 			expr.WriteString(result.text[last:start])
-			expr.WriteString("(?P<oiBranch>)")
+			expr.WriteString("(?P<adaBranch>)")
 			last = start
 		}
 		expr.WriteString(result.text[last:])
@@ -417,9 +417,9 @@ func searchEscape(pattern string, pos int, inClass bool) (string, int, error) {
 	case '<', '>':
 		if !inClass {
 			if c == '<' {
-				return "(?P<oiWordStart>)", 2, nil
+				return "(?P<adaWordStart>)", 2, nil
 			}
-			return "(?P<oiWordEnd>)", 2, nil
+			return "(?P<adaWordEnd>)", 2, nil
 		}
 	case 's', 'S':
 		class := "[:space:]"
@@ -585,7 +585,7 @@ func (m *searchRegex) eachMatch(data string, visit func(first, last int)) {
 	}
 }
 
-// Go's FindAll skips empty matches adjacent to a previous match. Oi's
+// Go's FindAll skips empty matches adjacent to a previous match. Ada's
 // multiline grep instead restarts at the previous end, advancing one byte
 // only for an empty match. The syntax program lets assertions still see the
 // whole file at each restart.

@@ -160,7 +160,7 @@ func fetch(ctx context.Context, u string, limit int64) ([]byte, error) {
 	switch {
 	case err == nil, errors.Is(err, wire.ErrHTTPChecksum):
 	case encoding == "identity" && r.ContentLength >= 0 && errors.Is(err, io.ErrUnexpectedEOF):
-		// Oi leaves fixed-length data validation to the manifest or asset checksum.
+		// Ada leaves fixed-length data validation to the manifest or asset checksum.
 	case err == wire.ErrHTTPDecode:
 		return nil, err
 	default:

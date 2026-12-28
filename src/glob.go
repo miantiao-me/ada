@@ -14,7 +14,7 @@ type ignoreRule struct {
 }
 
 func loadIgnore(path string) []ignoreRule {
-	// Oi's bounded reads exclude files whose size equals the limit.
+	// Ada's bounded reads exclude files whose size equals the limit.
 	data, err := readFileLimited(path, (1<<20)-1)
 	if err != nil {
 		return nil

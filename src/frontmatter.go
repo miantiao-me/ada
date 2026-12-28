@@ -8,7 +8,7 @@ import (
 
 const (
 	frontmatterSpace    = " \t\r\n"
-	promptMarkdownLimit = (1 << 20) - 1 // Oi's bounded read excludes exactly 1 MiB.
+	promptMarkdownLimit = (1 << 20) - 1 // Ada's bounded read excludes exactly 1 MiB.
 )
 
 var promptNameUnescaper = strings.NewReplacer(`\\`, `\`, `\"`, `"`)

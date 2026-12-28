@@ -104,7 +104,7 @@ func TestRPCSessionTreeAndCheckpointResults(t *testing.T) {
 	}
 }
 
-func TestRPCMCPRegistrationUsesTransportFieldsAndOiNames(t *testing.T) {
+func TestRPCMCPRegistrationUsesTransportFieldsAndAdaNames(t *testing.T) {
 	k, dir := mockKernel(t, "")
 	command := filepath.Join(dir, "fixture")
 	stdio := wire.Object{"name": "天气", "command": command, "headers": wire.Object{}}
@@ -145,7 +145,7 @@ func TestRPCCheckpointRoundTripKeepsProviderAnnotations(t *testing.T) {
 		},
 	}
 	checkpoint := wire.Object{
-		"format": "oi-checkpoint", "version": 3,
+		"format": "ada-checkpoint", "version": 2,
 		"session": wire.Object{"id": "s_fixture", "cwd": dir, "head": "e_reply"},
 		"events": []wire.Object{{
 			"id": "e_reply", "kind": "assistant", "payload": wire.Object{"content": content},
@@ -409,6 +409,16 @@ func TestRPCReplaysUserTextWithSavedAttachments(t *testing.T) {
 			t.Fatal(err)
 		}
 		messageIDs = append(messageIDs, event.ID)
+	}
+	for _, source := range []string{"user", "parent", ""} {
+		e, err := k.Store.Append(t.Context(), session.ID, "steer", wire.Object{"from": source, "text": "follow-up"}, 0, 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if source == "user" {
+			messageIDs = append(messageIDs, e.ID)
+			userText = append(userText, "follow-up")
+		}
 	}
 	for _, tc := range []struct {
 		version int

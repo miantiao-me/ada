@@ -58,7 +58,7 @@ func (env environment) readSubscriptionCatalog(name string) subscriptionCatalog 
 	if err := json.Unmarshal(data, &catalog); err != nil {
 		return subscriptionCatalog{}
 	}
-	// Earlier Ada versions wrote the model map directly. Oi wraps it in the provider document.
+	// Earlier Ada versions wrote the model map directly. Ada wraps it in the provider document.
 	if entry := catalog[name]; len(entry) != 0 {
 		var wrapped subscriptionCatalog
 		if err := json.Unmarshal(entry, &wrapped); err != nil {
@@ -87,7 +87,7 @@ func (c Config) discoverGrokBuildModel(ctx context.Context, ref string) string {
 	if ref != legacyGrokBuildRef || len(c.env.subscriptionModels("grok").values) != 0 {
 		return ref
 	}
-	// The bundled Oi snapshot predates the current model on some Grok plans.
+	// The bundled Ada snapshot predates the current model on some Grok plans.
 	if len(c.refreshGrokBuildModels(ctx, false)) == 0 {
 		return ref
 	}

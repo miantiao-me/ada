@@ -57,7 +57,7 @@ func installLocaleMethods(r *moejs.Realm) error {
 	return nil
 }
 
-// Oi compares NFC-normalized code points and does not consult a locale.
+// Ada compares NFC-normalized code points and does not consult a locale.
 func compareLocaleStrings(r *moejs.Realm, this, other, normalize moejs.Value) (moejs.Value, error) {
 	if this.IsNullish() {
 		return moejs.Undefined(), r.TypeError("null or undefined are forbidden")

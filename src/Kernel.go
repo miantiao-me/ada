@@ -16,8 +16,6 @@ import (
 
 var Version = "dev"
 
-const Upstream = "egoist/oi v0.1.22 (d5cdaf30068e34dd96c7ed71170bd7463a0bc8ae)"
-
 var ErrBusy = errors.New("session is running")
 
 type Kernel struct {

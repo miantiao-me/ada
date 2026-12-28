@@ -19,11 +19,10 @@ import (
 
 type Change struct {
 	Path          string  `json:"path"`
-	Rel           *string `json:"rel,omitempty"` // nil lets legacy snapshots derive the path from the session directory.
+	Rel           *string `json:"rel,omitempty"`
 	Before        []byte  `json:"before"`
 	After         []byte  `json:"after"`
 	Existed       bool    `json:"existed"`
-	Mode          uint32  `json:"mode"` // Legacy snapshot metadata.
 	Deleted       bool    `json:"deleted,omitempty"`
 	MissingBefore string  `json:"missing_before,omitempty"`
 	MissingAfter  string  `json:"missing_after,omitempty"`
@@ -48,11 +47,10 @@ type ToolResult struct {
 
 type toolResultEvent struct {
 	ToolResult
-	ID             string
-	Nested         bool
-	Images         []wire.Attachment
-	Attachments    []wire.Attachment
-	RecoveredMedia bool
+	ID          string
+	Nested      bool
+	Images      []wire.Attachment
+	Attachments []wire.Attachment
 }
 
 func decodeStoredToolResult(raw []byte) (toolResultEvent, bool) {
@@ -75,11 +73,6 @@ func storedToolResult(payload wire.Object) toolResultEvent {
 	}
 	result.Images = decodeStoredAttachments(wire.Arr(payload["images"]))
 	result.Attachments = decodeStoredAttachments(wire.Arr(payload["attachments"]))
-	if media := wire.Arr(payload["media"]); len(media) > 0 && len(result.Images)+len(result.Attachments) == 0 {
-		legacy := wire.ToolResultBlock("", "", false, decodeStoredBlocks([]byte(wire.JSON(media))))
-		result.Images, result.Attachments = legacy.Images, legacy.Attachments
-		result.RecoveredMedia = len(result.Images)+len(result.Attachments) > 0
-	}
 	return result
 }
 
@@ -208,6 +201,7 @@ var builtinTools = []wire.Tool{
 	}),
 }
 var deferredTools = slices.Concat(shellTools, webTools, []wire.Tool{
+	tool("history_search", "Search earlier messages and results on the current branch, including before compaction. Pass query or an event id and byte offset.", nil, map[string]string{"query": "string", "id": "string", "offset": "integer"}),
 	{
 		Name:        "list_mcp_resources",
 		Description: "List the resources (files, records, docs) that MCP servers expose. Read one with read_mcp_resource.",
@@ -222,6 +216,15 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 	a := b.Input
 	p := wire.Str(a["path"])
 	pluginScope := s.withPluginSnapshot()
+	if s.host != nil && s.host.defs[b.Name].Name != "" {
+		if err := checkOutput(s.host.validators[b.Name], wire.JSON(a)); err != nil {
+			return toolRejected("invalid host tool input: " + err.Error())
+		}
+		if err := k.authorize(ctx, s, b.Name, wire.JSON(a), "", "", true); err != nil {
+			return failure(err)
+		}
+		return s.host.call(ctx, s.Session.ID, b)
+	}
 	if isMCPResourceTool(b.Name) {
 		if plugin := k.plugin(pluginScope, b.Name); plugin != nil {
 			return k.callPlugin(ctx, pluginScope, b, plugin)
@@ -243,7 +246,7 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 			return failure(err)
 		}
 		_, warning := s.discoverInstructions(path.resolved)
-		result := s.Config.env.readPath(s.Session.CWD, path.resolved, p, wire.Int(a["offset"]), wire.Int(a["limit"]))
+		result := s.readFile(path.resolved, p, a)
 		if warning != "" {
 			result.note = strings.TrimSpace(result.note + "\n" + warning)
 		}
@@ -302,6 +305,11 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 			return failure(err)
 		}
 		return k.listMCPResources(ctx, s, server)
+	case "history_search":
+		if err := k.authorizeMeta(ctx, s, b.Name, wire.Str(a["query"])); err != nil {
+			return failure(err)
+		}
+		return k.searchHistory(s, a)
 	case "tool_search":
 		if err := k.authorizeMeta(ctx, s, b.Name, wire.Str(a["query"])); err != nil {
 			return failure(err)
@@ -360,7 +368,7 @@ func (env environment) resolveFileToolPath(cwd, label, tool string) (fileToolPat
 		if err != nil {
 			return fileToolPath{}, FileError("write", label, err)
 		}
-		// Oi records a dangling alias even when the write creates its target.
+		// Ada records a dangling alias even when the write creates its target.
 		return fileToolPath{resolved: path, recorded: alias}, nil
 	}
 	if tool == "write" {
@@ -369,7 +377,7 @@ func (env environment) resolveFileToolPath(cwd, label, tool string) (fileToolPat
 		}
 		return fileToolPath{}, FileError("write", label, err)
 	}
-	// Oi's macOS read stat reports an invalid path component as missing.
+	// Ada's macOS read stat reports an invalid path component as missing.
 	if tool == "read" && runtime.GOOS == "darwin" && errors.Is(err, syscall.ENOTDIR) {
 		err = os.ErrNotExist
 	}
@@ -498,7 +506,7 @@ func (k *Kernel) changeFile(ctx context.Context, s Scope, b wire.Block, file fil
 	}
 	reviewRoots := roots
 	if relativeCWD != "" && len(s.Config.WriteRoots) > 0 && s.Config.WriteRoots[0] == s.Session.CWD {
-		// Oi resolves the recorded relative root from the session directory when reviewing a write.
+		// Ada resolves the recorded relative root from the session directory when reviewing a write.
 		reviewRoots = canonicalFileRoots(s.Session.CWD, append([]string{relativeCWD}, s.Config.WriteRoots[1:]...))
 	}
 	risky := fileWriteRisk(reviewRoots, path) || slices.ContainsFunc(aliases, func(alias string) bool { return fileWriteRisk(reviewRoots, alias) })
@@ -581,7 +589,7 @@ func fileBeforeChange(path, label string, editing, approvals bool, newSize int) 
 	if !editing && !snapshot && !preview {
 		return info, nil, nil
 	}
-	// Oi's limited file reader rejects a file whose size equals the limit.
+	// Ada's limited file reader rejects a file whose size equals the limit.
 	before, err := readFileLimited(path, limit-1)
 	if err != nil {
 		if !editing && !snapshot {
@@ -813,7 +821,7 @@ func readText(r io.Reader, offset, limit int) (string, error) {
 				break
 			}
 			line, rest, complete := bytes.Cut(data, newline)
-			// Oi retains only a prefix of lines that cross its probe or stream chunks.
+			// Ada retains only a prefix of lines that cross its probe or stream chunks.
 			if !complete || len(prefix) != 0 {
 				prefix = append(prefix, line[:min(len(line), cap(prefix)-len(prefix))]...)
 				line = prefix

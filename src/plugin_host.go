@@ -83,7 +83,7 @@ func jsResult(out json.RawMessage) ToolResult {
 	return ToolResult{Content: text}
 }
 
-// A JSON string can represent a lone UTF-16 surrogate. Oi preserves the raw
+// A JSON string can represent a lone UTF-16 surrogate. Ada preserves the raw
 // result when decoding would replace that code unit.
 func hasLoneJSONSurrogate(text string) bool {
 	for {

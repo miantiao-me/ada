@@ -298,7 +298,7 @@ func TestCheckpointExportPaths(t *testing.T) {
 		code := Run(t.Context(), append([]string{"--db", db, "checkpoint"}, args...), nil, &out, &stderr)
 		return code, out.String(), stderr.String()
 	}
-	if err := os.WriteFile("checkpoint.json", []byte(`{"format":"oi-checkpoint","version":3,"session":{"id":"s_fixture"}}`), 0600); err != nil {
+	if err := os.WriteFile("checkpoint.json", []byte(`{"format":"ada-checkpoint","version":2,"session":{"id":"s_fixture"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, stderr := run("import", "checkpoint.json"); code != 0 {
@@ -359,7 +359,7 @@ func TestOneShotPendingCheckpointReportsOnlyTheResult(t *testing.T) {
 	isolateModelCommandTest(t)
 	t.Setenv("ADA_OFFLINE", "1")
 	db := filepath.Join(t.TempDir(), "sessions.db")
-	if err := os.WriteFile("fork.json", []byte(`{"format":"oi-checkpoint","version":3,"session":{"id":"s_child","head":"e_inherited"}}`), 0600); err != nil {
+	if err := os.WriteFile("fork.json", []byte(`{"format":"ada-checkpoint","version":2,"session":{"id":"s_child","head":"e_inherited"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out, stderr strings.Builder
@@ -517,7 +517,7 @@ func TestModelsResolvesCurrentModelBeforeListing(t *testing.T) {
 	}
 }
 
-func TestModelsFormatsMultibyteIDsAndLargePricesLikeOi(t *testing.T) {
+func TestModelsFormatsMultibyteIDsAndLargePrices(t *testing.T) {
 	isolateModelCommandTest(t)
 	t.Setenv("ADA_OFFLINE", "1")
 	cache := ada.ModelCatalogPath()

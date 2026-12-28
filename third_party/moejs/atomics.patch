@@ -234,7 +234,7 @@ diff --git a/engine/builtin_atomics.go b/engine/builtin_atomics.go
  	return Bool(n == 1 || n == 2 || n == 4 || n == 8), nil
  }
 
-+// atomicsPause accepts an optional integer hint. Like QuickJS in Oi,
++// atomicsPause accepts an optional integer hint. Like QuickJS,
 +// it returns immediately without blocking the agent.
 +func atomicsPause(r *Realm, _ Value, args []Value) (Value, error) {
 +	hint := Arg(args, 0)

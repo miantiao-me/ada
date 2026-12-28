@@ -23,21 +23,16 @@ ada checkpoint export <session> session.json
 ada checkpoint import session.json
 ```
 
-A checkpoint holds the session, its sub-agents and the file snapshots. Snapshots containing secrets are left out. Ada and Oi v0.1.22 can exchange v3 checkpoints and continue on the same model with its original reasoning signatures and native tool history.
+A checkpoint holds the session, its sub-agents and the file snapshots. Snapshots containing secrets are left out. Use the same model to preserve reasoning signatures and native tool history.
 
 To move a forked sub-agent, export its parent session so the checkpoint includes the conversation it inherited. If the sub-agent has its own events, import the parent before importing the sub-agent on its own. You can import a fork with no events first and resume it after importing the parent.
 
 Run `ada checkpoint import` from the destination workspace. Rewind uses that directory for workspace-relative snapshots, including nested paths from Windows checkpoints. A relative path containing `..` uses the original path recorded in the checkpoint.
 
-Snapshots recorded with only an absolute path keep that path. This can happen with Oi worktrees opened through a symlink. Rewind can restore those files when their recorded paths are within the session workspace or a configured write root.
+Snapshots with only an absolute path can be restored inside the workspace or a configured write root.
 
-## Share a database with Oi
+## Export a transcript
 
-Use `--db` to open an existing Oi database. Ada upgrades earlier Oi databases to the v0.1.22 schema on open. To resume a session, run the second command from that session's project directory.
+Use `ada export SESSION_ID markdown`, `ada export SESSION_ID json` or `ada export SESSION_ID html`. The transcript includes conversation text and steering on the active branch. It omits tool payloads, hidden reasoning, attachments and file snapshots. Check the text for sensitive content before sharing.
 
-```sh
-ada --db ~/.local/share/oi/oi.db sessions
-ada --db ~/.local/share/oi/oi.db -s SESSION_ID
-```
-
-Oi v0.1.22 can also open databases created by newer Ada builds. To move a session from an older Ada database to Oi, use a checkpoint.
+For a restorable archive use `ada checkpoint export`. Ada imports and exports `ada-checkpoint` version 2.

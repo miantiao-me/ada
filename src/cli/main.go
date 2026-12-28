@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -20,13 +22,15 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
-const usage = `ada — a headless coding agent for the CLI and ACP
+const usage = `ada — a headless agent for the CLI and ACP
 
 usage:
   ada [flags]                      read prompts one line at a time
   ada [flags] -p "prompt"          one-shot: run a turn, print the answer, exit
   ada [flags] --prompt-file <path> one-shot: read the prompt from a file (or - for stdin)
         [--output-format text|json|stream-json] [--file file ...] [--image file ...]
+  ada export <session> [markdown|json|html]
+  ada --recover -s <session>       continue an interrupted task at a safe boundary
   ada sessions [--live]            list recent or live sessions
   ada log [session]                show a session's event tree (● on head path, ◉ head)
   ada rewind <event> [-s session] [--no-files] [--force]
@@ -66,10 +70,21 @@ flags:
       --sandbox <m>    on|require|off (default off)
       --write-root <d> extra writable root (repeatable)
       --plugin <file>  load a plugin (repeatable); --no-plugins disables all
+      --profile <name> use an agent profile for the task
+      --steer-stdin    read guidance from stdin, one line at a time during -p
+      --schema <json>  require a JSON answer matching this schema
+      --workspace <dir> add another writable workspace (repeatable)
+      --max-tools N    limit tool calls per task
+      --max-steps N    limit model steps per task
+      --token-budget N limit total tokens per task
+      --timeout-ms N   set a task deadline
+      --budget-usd N   limit task cost in USD
       --db <path>      event store (default ~/.local/share/ada/ada.db)
 `
 
 type options struct {
+	steerStdin                              bool
+	recover                                 bool
 	command                                 string
 	args                                    []string
 	session                                 string
@@ -84,6 +99,7 @@ type options struct {
 }
 
 func parse(args []string, c *ada.Config) (options, error) {
+	var task ada.TaskOptions
 	o := options{output: "text", db: ada.DefaultDB(), modelSet: os.Getenv("ADA_MODEL") != ""}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -127,6 +143,49 @@ func parse(args []string, c *ada.Config) (options, error) {
 			}
 		case "--db":
 			o.db, o.dbSet = value(), true
+		case "--steer-stdin":
+			o.steerStdin = true
+		case "--recover":
+			o.recover = true
+		case "--profile":
+			task.Profile = value()
+		case "--schema":
+			task.Schema = json.RawMessage(value())
+		case "--max-tools", "--max-steps", "--token-budget", "--timeout-ms":
+			v, e := strconv.Atoi(value())
+			if e != nil || v <= 0 {
+				return o, fmt.Errorf("%s requires a positive integer", arg)
+			}
+			switch arg {
+			case "--max-tools":
+				task.MaxTools = v
+			case "--max-steps":
+				task.MaxSteps = v
+			case "--token-budget":
+				task.MaxTokens = v
+			case "--timeout-ms":
+				task.TimeoutMS = v
+			}
+		case "--budget-usd":
+			v, e := strconv.ParseFloat(value(), 64)
+			if e != nil || !(v > 0 && v < 1e15) {
+				return o, errors.New("invalid cost budget")
+			}
+			task.BudgetUSD = v
+		case "--workspace":
+			path := value()
+			if path == "" {
+				return o, errors.New("--workspace requires a directory")
+			}
+			absolute, e := filepath.Abs(path)
+			if e != nil {
+				return o, e
+			}
+			info, e := os.Stat(absolute)
+			if e != nil || !info.IsDir() {
+				return o, fmt.Errorf("invalid workspace %q", path)
+			}
+			c.WriteRoots = append(c.WriteRoots, absolute)
 		case "--write-root":
 			c.WriteRoots = append(c.WriteRoots, value())
 		case "--plugin":
@@ -162,6 +221,10 @@ func parse(args []string, c *ada.Config) (options, error) {
 			return o, err
 		}
 	}
+	c.Task = task.WithDefaults(c.Task)
+	if o.steerStdin && !o.promptSet {
+		return o, errors.New("--steer-stdin requires -p")
+	}
 	if o.noSave {
 		if o.continuing {
 			return o, errors.New("--no-save cannot be used with --continue (-c)")
@@ -194,7 +257,7 @@ func parse(args []string, c *ada.Config) (options, error) {
 		o.command = "acp"
 	case "serve":
 		return o, errors.New("use ada acp for editor integration or ada -p for a single prompt")
-	case "", "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "acp", "replay", "models", "update", "mcp", "login", "logout", "usage":
+	case "", "export", "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "acp", "replay", "models", "update", "mcp", "login", "logout", "usage":
 	default:
 		o.prompt = strings.Join(append([]string{o.command}, o.args...), " ")
 		o.command = ""
@@ -257,7 +320,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		return usageError(err)
 	}
 	switch opt.command {
-	case "doctor", "models", "sessions", "log", "mcp":
+	case "export", "doctor", "models", "sessions", "log", "mcp":
 		if opt.command == "mcp" && len(opt.args) > 0 && opt.args[0] != "list" && opt.args[0] != "--json" {
 			break
 		}
@@ -298,7 +361,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		return 0
 	}
 	switch opt.command {
-	case "sessions", "log", "rewind", "checkpoint", "doctor", "models", "replay":
+	case "export", "sessions", "log", "rewind", "checkpoint", "doctor", "models", "replay":
 		checkedOutput = &commandOutput{Writer: out}
 		out = checkedOutput
 		defer func() {
@@ -415,6 +478,20 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		unsubscribe := startPlugins()
 		defer unsubscribe()
 		return finish(k.RPC(ctx, in, out))
+	case "export":
+		if len(opt.args) < 1 || len(opt.args) > 2 {
+			return usageError(errors.New("usage: ada export <session> [markdown|json|html]"))
+		}
+		format := opt.output
+		if len(opt.args) == 2 {
+			format = opt.args[1]
+		}
+		text, err := k.ExportSession(opt.args[0], format)
+		if err != nil {
+			return finish(err)
+		}
+		_, err = fmt.Fprintln(out, text)
+		return finish(err)
 	case "sessions":
 		if len(opt.args) == 1 && opt.args[0] == "--live" {
 			return finish(liveSessions(k, out, opt.output == "json"))
@@ -552,7 +629,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			return finish(err)
 		}
 		id = s.ID
-		if k.Interrupted(id) {
+		if !opt.recover && k.Interrupted(id) {
 			fmt.Fprintln(stderr, "ada: the previous turn was interrupted. Check tool effects before continuing. No actions were retried.")
 		}
 		if !opt.modelSet {
@@ -563,7 +640,10 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
 		}
 	}
-	if opt.prompt != "" {
+	if opt.recover && (id == "" || opt.prompt != "" || len(opt.files)+len(opt.images) > 0) {
+		return usageError(errors.New("--recover requires a saved session without new input"))
+	}
+	if opt.prompt != "" || opt.recover {
 		if id == "" {
 			s, err := k.NewSession("")
 			if err != nil {
@@ -571,7 +651,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			}
 			id = s.ID
 		}
-		p := ada.Prompt{Text: opt.prompt}
+		p := ada.Prompt{Text: opt.prompt, Recover: opt.recover}
 		for _, f := range opt.images {
 			block, err := ada.ImageFile(f)
 			if err != nil {
@@ -582,13 +662,21 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		for _, file := range opt.files {
 			block, err := ada.Attachment(cwd, file)
 			if err != nil {
-				// Oi's file lookup on macOS reports a non-directory path component as missing.
+				// Ada's file lookup on macOS reports a non-directory path component as missing.
 				if runtime.GOOS == "darwin" && errors.Is(err, syscall.ENOTDIR) {
 					err = os.ErrNotExist
 				}
 				return usageError(ada.FileError("attach", file, err))
 			}
 			p.Blocks = append(p.Blocks, block)
+		}
+		if opt.steerStdin {
+			start := sync.OnceFunc(func() { go readSteering(k, id, in, stderr) })
+			p.OnTask = func(phase string) {
+				if phase == "running" {
+					start()
+				}
+			}
 		}
 		return oneShot(ctx, k, id, p, opt.output, opt.noSave, in, out, stderr)
 	}
@@ -656,7 +744,7 @@ func readPromptFile(in io.Reader, path string) (string, error) {
 		defer f.Close()
 		in = f
 		source = "prompt file " + path
-		// Oi's file reader rejects a file right at the limit, while stdin accepts it.
+		// Ada's file reader rejects a file right at the limit, while stdin accepts it.
 		maxBytes--
 	}
 	data, err := io.ReadAll(io.LimitReader(in, int64(maxBytes)+1))
@@ -684,6 +772,20 @@ func printNotice(out io.Writer, u ada.Update) {
 	fmt.Fprintf(out, "[%s]\n", plain(u.Text))
 }
 
+func readSteering(k *ada.Kernel, id string, in io.Reader, stderr io.Writer) {
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(nil, 65538)
+	for scanner.Scan() {
+		if err := k.Steer(id, scanner.Text()); err != nil {
+			fmt.Fprintln(stderr, "ada:", err)
+			return
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		fmt.Fprintln(stderr, "ada:", err)
+	}
+}
+
 func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, format string, ephemeral bool, in *os.File, out, stderr io.Writer) int {
 	// The one-shot summary names the session model even when the command pins a model.
 	model := k.Config.Model
@@ -701,7 +803,7 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, format
 	}
 	var printMu sync.Mutex
 	finished := false
-	if format == "text" {
+	if format == "text" && p.OnTask == nil {
 		p.Approve = cliApproval(in, stderr)
 	}
 	p.Emit = func(u ada.Update) {
@@ -744,8 +846,9 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, format
 	defer printMu.Unlock()
 	finished = true
 	if format != "text" {
-		r.Model = model
-		r.Text = k.LastReport(id)
+		if len(k.Config.Routes.Fallback) == 0 && k.Config.Routes.Vision == "" && k.Config.Task.Profile == "" {
+			r.Model = model
+		}
 		writeErr := emitJSON(struct {
 			ada.Result
 			Cost json.Number `json:"cost_usd"`

@@ -108,7 +108,7 @@ func (r *mcpEventStream) Read(p []byte) (int, error) {
 			return 0, io.EOF
 		}
 		if r.callID.IsValid() {
-			// Oi consumes one POST stream per RPC. Keep the SSE transport
+			// Ada consumes one POST stream per RPC. Keep the SSE transport
 			// event IDs off this stream so the SDK does not resume it with GET.
 			r.writeCallEvent(event.data)
 		} else {

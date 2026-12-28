@@ -9,7 +9,7 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
-func TestGrepMatchesOiPatternsAndLineCounts(t *testing.T) {
+func TestGrepMatchesPatternsAndLineCounts(t *testing.T) {
 	tmp := t.TempDir()
 	dir, err := ResolvePath(tmp, tmp)
 	if err != nil {

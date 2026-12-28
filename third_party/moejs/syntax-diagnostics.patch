@@ -1,4 +1,4 @@
-Subject: Match Oi diagnostics for malformed tokens and identifier escapes
+Subject: Normalize diagnostics for malformed tokens and identifier escapes
 
 diff --git a/syntax/asi_test.go b/syntax/asi_test.go
 --- a/syntax/asi_test.go
@@ -749,7 +749,7 @@ diff --git a/syntax/parser.go b/syntax/parser.go
 +	p.checkParamDuplicates(fn, pos)
 +}
 +
-+// Oi checks duplicates in destructuring or initialized parameters during
++// The parser checks duplicates in destructuring or initialized parameters during
 +// parameter parsing, and checks the remaining names at the body.
 +func (p *parser) checkParamDuplicates(fn *Function, bodyPos int) {
 +	early := bodyPos < 0
@@ -891,7 +891,7 @@ diff --git a/syntax/parser.go b/syntax/parser.go
 +			const invalid = "invalid for in/of left hand-side"
 +			switch x.(type) {
 +			case *BinaryExpr, *LogicalExpr, *CondExpr, *SeqExpr, *AssignExpr:
-+				// Oi reads only the left-hand-side expression in a for-in/of head.
++				// The parser reads only the left-hand-side expression in a for-in/of head.
 +				p.lexer = head
 +				p.toSimpleTarget(p.parseLeftHandSide(), invalid)
 +				p.fail(p.start, "expected 'of' or 'in' in for control expression")
@@ -1065,7 +1065,7 @@ diff --git a/syntax/parser.go b/syntax/parser.go
  		} else {
  			if keyTok != Identifier && (keyTok != KwLet || p.strict) {
 -				p.unexpectedAt(keyTok, prop.Pos, p.src[prop.Pos:p.prevEnd])
-+				// Oi reads the separator before diagnosing an invalid property binding.
++				// The parser reads the separator before diagnosing an invalid property binding.
 +				p.next()
 +				p.fail(p.start, "invalid destructuring target")
  			}
@@ -1611,7 +1611,7 @@ diff --git a/syntax/parser_expr.go b/syntax/parser_expr.go
 +}
 +
 +// A cover grammar pattern is validated after its tokens were consumed.
-+// Rescan the delimiter to report an invalid binding where Oi detects it.
++// Rescan the delimiter to report an invalid binding at the offending token.
 +func (p *parser) failAfterPatternName(id *Ident, message string) {
 +	p.pos = id.End
 +	p.lexer.next()
@@ -1770,7 +1770,7 @@ diff --git a/syntax/parser_expr.go b/syntax/parser_expr.go
  	} else {
 -		fn.ExprBody = p.parseAssign(noIn)
 +		p.checkFunctionBindings(fn, p.start)
-+		// Oi parses a concise body with in enabled even in a for initializer.
++		// The parser parses a concise body with in enabled even in a for initializer.
 +		fn.ExprBody = p.parseAssign(p.ts && noIn)
  	}
  	p.leaveFunction(fn, saved)

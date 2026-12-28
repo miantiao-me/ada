@@ -20,6 +20,8 @@
 }
 
 :root {
+  color-scheme: light dark;
+  --surface: #fff;
   --paper: #faf9f6;
   --ink: #201d27;
   --muted: #5a5563;
@@ -44,7 +46,19 @@
 
 button { cursor: pointer }
 code, pre { font-family: var(--mono) }
-::selection { background: #e1d2fa; color: var(--ink) }
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #211e28;
+    --paper: #17151b;
+    --ink: #f1eef7;
+    --muted: #bdb5cb;
+    --line: #494252;
+    --accent: #c3a1ff;
+    --tint: #37294d;
+    --code: #24202c;
+  }
+}
+::selection { background: color-mix(in srgb, var(--accent) 32%, var(--paper)); color: var(--ink) }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px }
 .wrap { inline-size: var(--content-width); margin-inline: auto }
 .wrap a:hover { color: var(--accent) }
@@ -113,7 +127,7 @@ code, pre { font-family: var(--mono) }
   min-inline-size: 0;
   max-inline-size: 33rem;
   border: 3px double var(--ink);
-  background: #fff;
+  background: var(--surface);
   font: .875rem/1.5 var(--mono);
 }
 .terminal::after {
@@ -141,7 +155,7 @@ code, pre { font-family: var(--mono) }
   border-bottom: 1px solid var(--ink);
 }
 .terminal label:hover { color: var(--accent) }
-.terminal label:has(:checked) { color: white; background: var(--accent) }
+.terminal label:has(:checked) { color: var(--paper); background: var(--accent) }
 .terminal label:has(:focus-visible) { outline: 2px solid currentColor; outline-offset: -5px }
 .terminal label:not(:has(:checked)) + .snippet { display: none }
 .snippet {
@@ -188,7 +202,7 @@ code, pre { font-family: var(--mono) }
   inset: auto 0 calc(100% + .25rem) auto;
   font-size: .8125rem;
   background: var(--ink);
-  color: white;
+  color: var(--paper);
   padding: .25rem .6rem;
 }
 @container (width < 29rem) {

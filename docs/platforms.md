@@ -28,6 +28,5 @@ On Linux and macOS, keychain items use `service=ada` and the credential name as 
 
 ## Compatibility
 
-Ada project directories, environment variables, plugin APIs and ACP extensions use the Ada namespace. Oi v0.1.22 sessions can move between the two tools as [checkpoints](rewind.md#checkpoints).
 
 The [development test commands](development.md#testing) cover providers, shell tools, file rewind, CLI input and ACP clients.

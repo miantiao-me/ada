@@ -64,6 +64,12 @@ type Result struct {
 }
 
 type Prompt struct {
+	Task    TaskOptions  `json:"task,omitzero"`
+	Recover bool         `json:"recover,omitempty"`
+	OnTask  func(string) `json:"-"`
+	host    *hostTools
+	claim   *recoveryClaim
+	run     *taskRun
 	Text    string       `json:"text"`
 	Model   string       `json:"model"`
 	Effort  string       `json:"effort"`
@@ -97,6 +103,7 @@ type turnContext struct {
 
 // Fields are guarded by Kernel.mu. Child work can outlive its turn.
 type sessionActivity struct {
+	task              *taskRun
 	ctx               context.Context
 	cancel            context.CancelCauseFunc
 	idle              chan struct{}
@@ -292,6 +299,14 @@ func (k *Kernel) startConfigured(ctx context.Context, session Session, cfg Confi
 	session.ParentSession, session.Agent = "", ""
 	activity.scope = Scope{Session: session, Config: cfg, Approve: p.Approve, Root: id, activity: activity, replay: k.llm.replay != nil, Emit: emit, livePermissionMode: p.ActivePermissionMode, turnEvents: turnEvents, promptDriver: p.promptDriver}
 	activity.scope.lockReplyCommit = p.lockReplyCommit
+	activity.scope.host = p.host
+	if !reportTurn {
+		activity.task = p.run
+		if activity.task == nil {
+			activity.task = &taskRun{phase: "queued", notify: p.OnTask}
+		}
+		activity.scope.task = activity.task
+	}
 	activity.resume = Prompt{Mode: p.Mode, Done: p.Done}
 	return k.startSessionLocked(ctx, activity, p, reportTurn, nil), nil
 }
@@ -325,6 +340,9 @@ func (k *Kernel) startSessionLocked(ctx context.Context, activity *sessionActivi
 	s := activity.scope
 	id := s.Session.ID
 	if reports := k.deferredReports[id]; len(reports) != 0 {
+		for i := range reports {
+			reports[i].origin = nil
+		}
 		activity.reports = append(reports, activity.reports...)
 		delete(k.deferredReports, id)
 	}
@@ -333,13 +351,21 @@ func (k *Kernel) startSessionLocked(ctx context.Context, activity *sessionActivi
 		if admission == nil {
 			admission = newReportAdmission(false)
 		}
-		reports = &reportDelivery{initial: activity.reports, admit: admission}
+		if len(activity.reports) > 0 {
+			if origin := activity.reports[0].origin; origin != nil && origin.reportScope != nil {
+				s = *origin.reportScope
+				p.Mode = stricterPermissionMode(p.Mode, s.permissionCeiling)
+				if s.profileName != "" {
+					p.Model, p.Effort = s.Config.Model, s.Config.Effort
+				}
+			}
+		}
+		reports = &reportDelivery{initial: activity.takeReports(s.task), admit: admission}
 		if driver := s.promptDriver; driver != nil && driver.ending && driver.session != id {
 			reports.pausedBy = driver
 			reports.firstRequest = make(chan struct{})
 			k.parkedReportStarts = append(k.parkedReportStarts, reports.firstRequest)
 		}
-		activity.reports = nil
 	}
 	s.state = &scopeState{tools: map[string]wire.Tool{}}
 	s.reportTurn = reportTurn
@@ -392,7 +418,7 @@ func (k *Kernel) startSessionLocked(ctx context.Context, activity *sessionActivi
 		events.enqueue(func() {
 			// Admit the first step after the completions already waiting in the queue.
 			k.mu.Lock()
-			reports.firstStep, activity.reports = activity.reports, nil
+			reports.firstStep = activity.takeReports(s.task)
 			k.mu.Unlock()
 			close(begin)
 			<-reports.started
@@ -403,7 +429,23 @@ func (k *Kernel) startSessionLocked(ctx context.Context, activity *sessionActivi
 		if begin != nil {
 			<-begin
 		}
+		if !reportTurn {
+			s.task.transition("running")
+		}
 		r := k.runTurn(ctx, &s, p, reportTurn, reports, nil)
+		if s.Depth == 0 && s.task != nil {
+			s.task.mu.Lock()
+			s.task.last = r
+			s.task.mu.Unlock()
+			k.mu.Lock()
+			more := s.task.background != 0 || slices.ContainsFunc(activity.reports, func(report queuedAgentReport) bool {
+				return report.origin == nil || report.origin == s.task
+			})
+			k.mu.Unlock()
+			if !more || r.Stop != "end_turn" || r.IsError {
+				s.task.finish(r)
+			}
+		}
 		k.finishActivity(id)
 		cancel(errTurnFinished)
 		s.completeTurn(&r, func() {
@@ -625,6 +667,7 @@ func (k *Kernel) Prompt(ctx context.Context, id string, p Prompt) (Result, error
 			k.mu.Unlock()
 		}()
 	}
+	p.run = &taskRun{phase: "queued", notify: p.OnTask}
 	results, err := k.Start(ctx, id, p)
 	if err != nil {
 		return Result{}, err
@@ -645,8 +688,15 @@ func (k *Kernel) Prompt(ctx context.Context, id string, p Prompt) (Result, error
 	} else {
 		k.waitIdle(ctx, result.Session)
 	}
-	if text := k.LastReport(result.Session); text != "" {
-		result.Text = text
+	// Only this request's final reply can replace the initial turn or a terminal stall.
+	p.run.mu.Lock()
+	last := p.run.last
+	p.run.mu.Unlock()
+	if last.Type != "" {
+		result.Text = last.Text
+		if last.BackgroundReport && !result.IsError && result.Stop == "end_turn" {
+			result.Stop, result.Error, result.IsError = last.Stop, last.Error, last.IsError
+		}
 	}
 	if result.IsError {
 		return result, errors.New(result.Error)
@@ -666,6 +716,9 @@ func (s *Store) lastModel(id string) string {
 	var payload wire.Object
 	if !decodeStoredEvent(event.Payload, &payload) {
 		return ""
+	}
+	if ref := wire.Str(payload["session_model"]); ref != "" {
+		return ref
 	}
 	src := wire.Str(payload["src"])
 	_, ref, _ := strings.Cut(src, "|")

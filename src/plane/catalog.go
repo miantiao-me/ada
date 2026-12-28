@@ -151,7 +151,7 @@ func normalizeMCPCatalogList(raw json.RawMessage, key string) json.RawMessage {
 				// The SDK skips entries with no tool definition.
 				return json.RawMessage(`null`)
 			}
-			// Oi displays empty fields for a non-object entry without dropping the row.
+			// Ada displays empty fields for a non-object entry without dropping the row.
 			return json.RawMessage(`{}`)
 		}
 		changed := dropMCPNonStrings(row, "name", "description", "title")

@@ -19,6 +19,7 @@ import (
 )
 
 type queuedAgentReport struct {
+	origin     *taskRun
 	ticket     string
 	spawnEvent string
 	payload    wire.Object
@@ -389,6 +390,10 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 		if override, ok := input["background"]; ok {
 			background = override == true
 		}
+		// Structured tasks publish one answer after all delegated results are available.
+		if s.task != nil && len(s.task.options.Schema) != 0 {
+			background = false
+		}
 		if schema, ok := input["output_schema"]; ok {
 			reportInstruction = "Your final message must be a single JSON value (no prose around it) matching this JSON Schema:\n" + wire.JSON(schema)
 			if instructions != "" {
@@ -467,7 +472,7 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 		limits = append(slices.Clone(limits), s.AllowedTools)
 	}
 	childScope := Scope{
-		Session: child, Config: cfg, Approve: s.Approve, Emit: s.Emit, Root: s.Root,
+		Session: child, Config: cfg, task: s.task, Approve: s.Approve, Emit: s.Emit, Root: s.Root,
 		Depth: s.Depth + 1, ParentTool: parentTool, turnRoot: s.turnRoot, AllowedTools: spec.Tools, toolLimits: limits,
 		turnEvents: s.turnEvents, livePlugins: s.livePlugins, promptDriver: s.promptDriver,
 		lockReplyCommit: s.lockReplyCommit,
@@ -536,6 +541,9 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 			replayDelivery, replayReportDue = k.llm.replay.scheduleAgentReport(s.Session.ID, recordedChild)
 		}
 		s.activity.pending++
+		if s.Depth == 0 && s.task != nil {
+			s.task.background++
+		}
 		k.wg.Add(1)
 	}
 	k.mu.Unlock()
@@ -726,6 +734,10 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 			k.mu.Lock()
 			defer k.mu.Unlock()
 			s.activity.pending--
+			if s.Depth == 0 && s.task != nil {
+				s.task.background--
+				report.origin = s.task
+			}
 			switch {
 			case replayDelivery != nil:
 				replayDelivery.report = report
@@ -832,10 +844,35 @@ func validAgentReportJSON(text string) bool {
 	return ValidJSONDocument([]byte(text))
 }
 
+// An interactive session can have outstanding reports from several prompts.
+func (a *sessionActivity) takeReports(task *taskRun) []queuedAgentReport {
+	var ready, later []queuedAgentReport
+	for _, report := range a.reports {
+		if report.origin == nil || report.origin == task {
+			ready = append(ready, report)
+		} else {
+			later = append(later, report)
+		}
+	}
+	a.reports = later
+	return ready
+}
+
 func (k *Kernel) deliverAgentReports(ctx context.Context, s Scope) error {
 	k.mu.Lock()
-	reports := s.activity.reports
-	s.activity.reports = nil
+	var reports []queuedAgentReport
+	var completed []*taskRun
+	if s.reportTurn {
+		reports = s.activity.takeReports(s.task)
+	} else {
+		// An explicit follow-up can consume earlier reports without an automatic model turn.
+		reports, s.activity.reports = s.activity.reports, nil
+		for _, report := range reports {
+			if t := report.origin; t != nil && t != s.task && t.background == 0 {
+				completed = append(completed, t)
+			}
+		}
+	}
 	k.mu.Unlock()
 	sortAgentReports(reports)
 	if s.replay {
@@ -850,7 +887,11 @@ func (k *Kernel) deliverAgentReports(ctx context.Context, s Scope) error {
 			reports = append(reports, report.delivery.report)
 		}
 	}
-	return k.appendAgentReports(ctx, s.Session.ID, reports)
+	err := k.appendAgentReports(ctx, s.Session.ID, reports)
+	for _, t := range completed {
+		t.finish(Result{IsError: err != nil})
+	}
+	return err
 }
 
 func sortAgentReports(reports []queuedAgentReport) {

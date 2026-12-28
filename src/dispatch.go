@@ -327,6 +327,9 @@ func (k *Kernel) coerceToolCall(s Scope, call wire.Block) wire.Block {
 }
 
 func (k *Kernel) toolInputSchema(s Scope, name string) wire.Object {
+	if s.host != nil && s.host.defs[name].Name != "" {
+		return s.host.defs[name].Schema
+	}
 	if isMCPResourceTool(name) {
 		if p := k.plugin(s, name); p != nil {
 			tool, _ := p.Tool(name)
@@ -389,6 +392,9 @@ func (k *Kernel) executeTool(ctx context.Context, s Scope, b *wire.Block, input 
 	if s.replay {
 		result = k.replayTool(ctx, s, *b, result, blocked)
 	} else if !blocked {
+		if !s.reserveTool() {
+			return toolRejected("task tool budget exhausted")
+		}
 		result = k.dispatch(ctx, s, *b)
 	}
 	if admitted && s.hasHook("after_tool") {

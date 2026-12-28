@@ -79,7 +79,7 @@ func searchError(tool string, input wire.Object, err error) ToolResult {
 	}
 	switch {
 	case errors.Is(err, syscall.ENOTDIR):
-		// Windows uses ERROR_PATH_NOT_FOUND. Oi's macOS grep stat also reports a missing path here.
+		// Windows uses ERROR_PATH_NOT_FOUND. Ada's macOS grep stat also reports a missing path here.
 		if runtime.GOOS == "windows" || (runtime.GOOS == "darwin" && tool == "grep") {
 			err = errors.New("FileNotFound")
 		} else {

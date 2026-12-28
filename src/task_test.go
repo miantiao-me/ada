@@ -1,0 +1,381 @@
+package ada
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/miantiao-me/ada/src/wire"
+)
+
+func TestTaskPromptJSON(t *testing.T) {
+	p := Prompt{Text: "review", Task: TaskOptions{MaxSteps: 3}, OnTask: func(string) {}}
+	data, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved Prompt
+	if err := json.Unmarshal(data, &saved); err != nil || saved.Task.MaxSteps != 3 || saved.Text != p.Text {
+		t.Fatal(saved, err)
+	}
+}
+
+func TestTaskBudgets(t *testing.T) {
+	for _, test := range []struct {
+		name, script string
+		task         TaskOptions
+	}{
+		{"token limit blocks side effects", "{\"tool\":\"write\",\"input\":{\"path\":\"bad\",\"content\":\"bad\"}}", TaskOptions{MaxTokens: 1}},
+		{"tool limit", "{\"tool\":\"read\",\"input\":{\"path\":\"model.jsonl\"}}\n{\"tool\":\"write\",\"input\":{\"path\":\"bad\",\"content\":\"bad\"}}", TaskOptions{MaxTools: 1}},
+		{"deadline", "{\"text\":\"late\",\"delay_ms\":500}", TaskOptions{TimeoutMS: 50}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			k, dir := mockKernel(t, test.script)
+			s, err := k.NewSession(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := k.Prompt(t.Context(), s.ID, Prompt{Text: "task", Task: test.task, Mode: "yolo"})
+			if err == nil || r.Stop != "budget" {
+				t.Fatal(r, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "bad")); !os.IsNotExist(err) {
+				t.Fatal("unexpected write", err)
+			}
+		})
+	}
+}
+
+func TestToolBudgetAllowsFinalAnswer(t *testing.T) {
+	k, dir := mockKernel(t, "{\"tool\":\"read\",\"input\":{\"path\":\"model.jsonl\"}}\n{\"text\":\"done\"}")
+	s, _ := k.NewSession(dir)
+	r, err := k.Prompt(t.Context(), s.ID, Prompt{Text: "read once", Task: TaskOptions{MaxTools: 1}})
+	if err != nil || r.Text != "done" {
+		t.Fatal(r, err)
+	}
+}
+
+func TestFallbackRequiresModelList(t *testing.T) {
+	for _, raw := range []string{`"openai/model"`, `[""]`, `[null]`} {
+		var cfg Config
+		if cfg.ApplyOptions([]byte(`{"model_routes":{"fallback":`+raw+`}}`)) == nil {
+			t.Fatalf("accepted invalid fallback %s", raw)
+		}
+	}
+}
+
+func TestRoutesAndFailurePolicy(t *testing.T) {
+	for _, status := range []string{"401", "503"} {
+		t.Run(status, func(t *testing.T) {
+			k, dir := mockKernel(t, "{\"status\":"+status+",\"error\":\"provider error\"}\n{\"text\":\"ok\"}", func(c *Config) {
+				if err := c.ApplyOptions([]byte("{\"model_routes\":{\"main\":\"deepseek/deepseek-flash\",\"auxiliary\":\"aux\",\"decision\":\"review\",\"vision\":\"vision\",\"fallback\":[\"openai/gpt-6.2-sol\"]}}")); err != nil {
+					t.Fatal(err)
+				}
+			})
+			s, _ := k.NewSession(dir)
+			r, err := k.Prompt(t.Context(), s.ID, Prompt{Text: "task"})
+			if status == "401" {
+				if err == nil || r.Model != k.Config.Model {
+					t.Fatal(r, err)
+				}
+			} else if err != nil || r.Text != "ok" || r.Model != k.Config.Routes.Fallback[0] {
+				t.Fatal(r, err)
+			}
+			if status == "503" && k.LastModel(s.ID) != k.Config.Model {
+				t.Fatalf("fallback replaced session model with %q", k.LastModel(s.ID))
+			}
+			if smallModel(k.Config, k.Config.Model) != "aux" || k.Config.Routes.Decision != "review" {
+				t.Fatal(k.Config.Routes)
+			}
+		})
+	}
+}
+
+func TestTaskProfileAndHistory(t *testing.T) {
+	k, dir := mockKernel(t, "{\"tool\":\"write\",\"input\":{\"path\":\"bad\",\"content\":\"bad\"}}\n{\"text\":\"final\"}")
+	writeConfigFixture(t, filepath.Join(dir, ".ada", "agents", "research.md"), "---\ndescription: Research questions\ntools: [read, history_search]\nmode: read-only\n---\nFind sources.")
+	s, _ := k.NewSession(dir)
+	r, err := k.Prompt(t.Context(), s.ID, Prompt{Text: "gather sources", Task: TaskOptions{Profile: "research"}, Mode: "yolo"})
+	if err != nil || r.Text != "final" {
+		t.Fatal(r, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bad")); !os.IsNotExist(err) {
+		t.Fatal("profile allowed write")
+	}
+	e, err := k.Store.Append(t.Context(), s.ID, "user", wire.Object{"text": "first target"}, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Store.Append(t.Context(), s.ID, "user", wire.Object{"text": "discarded target"}, 0, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Store.MoveHead(s.ID, e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Store.Append(t.Context(), s.ID, "compaction", wire.Object{"summary": "condensed"}, 0, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	found := k.searchHistory(Scope{Session: s, Config: k.Config}, wire.Object{"query": "TARGET"})
+	if !strings.Contains(found.Content, "first target") || strings.Contains(found.Content, "discarded") {
+		t.Fatal(found)
+	}
+}
+
+func TestReadCacheTracksFileIdentity(t *testing.T) {
+	k, dir := mockKernel(t, "")
+	s, _ := k.NewSession(dir)
+	scope := Scope{Config: k.Config, Session: s, state: &scopeState{}}
+	scope.Config.CacheReads = true
+	path := filepath.Join(dir, "data.txt")
+	for _, text := range []string{"one", "two"} {
+		next := path + ".tmp"
+		writeConfigFixture(t, next, text)
+		if err := os.Rename(next, path); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if r := scope.readFile(path, "data.txt", nil); !strings.Contains(r.Content, text) {
+				t.Fatal(r)
+			}
+		}
+	}
+}
+
+func TestRecoverInterruptedPrompt(t *testing.T) {
+	for _, unsettled := range []bool{false, true} {
+		k, dir := mockKernel(t, "{\"text\":\"safe\"}")
+		s, _ := k.NewSession(dir)
+		e, err := k.Store.Append(t.Context(), s.ID, "user", wire.Object{"text": "start", "task_policy": taskPolicy{Sandbox: "off", Network: true}}, 0, 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = k.Store.Append(t.Context(), s.ID, "assistant", wire.Object{"content": []wire.Block{{Type: "tool_use", Name: "write", ID: "call", Input: wire.Object{}}}}, 0, 0, false); err != nil {
+			t.Fatal(err)
+		}
+		if !unsettled {
+			if _, err := k.Store.Append(t.Context(), s.ID, "tool_result", wire.Object{"tool_use_id": "call", "content": "done"}, 0, 0, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err = k.Store.db.Exec("INSERT INTO ada_activity(owner,pid,session,parent,state,anchor) VALUES(?,1,?,'','running',?)", NewID("run"), s.ID, e.ID); err != nil {
+			t.Fatal(err)
+		}
+		r, err := k.Prompt(t.Context(), s.ID, Prompt{Recover: true})
+		if unsettled {
+			if err == nil || !strings.Contains(err.Error(), "unknown") || !k.Interrupted(s.ID) {
+				t.Fatal(r, err)
+			}
+		} else {
+			if err != nil || r.Text != "safe" || k.Interrupted(s.ID) {
+				t.Fatal(r, err)
+			}
+			if _, err = k.Prompt(t.Context(), s.ID, Prompt{Recover: true}); err == nil {
+				t.Fatal("recovered twice")
+			}
+		}
+	}
+}
+
+func TestImportOnlyCurrentCheckpointFormat(t *testing.T) {
+	for _, raw := range []string{
+		`{"format":"foreign-checkpoint","version":2,"session":{"id":"s"}}`,
+		`{"format":"ada-checkpoint","version":3,"session":{"id":"s"}}`,
+		`{"format":"ada-checkpoint","version":4,"session":{"id":"s"}}`,
+		`{"format":"ada-checkpoint","version":2,"session":{"session":{"id":"s"}}}`,
+		`{"format":"ada-checkpoint","session":{"id":"s"}}`,
+	} {
+		var cp Checkpoint
+		if err := json.Unmarshal([]byte(raw), &cp); err == nil {
+			t.Fatal("accepted unsupported archive", raw)
+		}
+	}
+}
+
+func TestTaskTreeLimits(t *testing.T) {
+	const script = `{"tool":"agent","input":{"task":"Research","background":true}}
+{"text":"Starting"}
+{"agent":"general","text":"Result","delay_ms":300}
+{"tool":"write","input":{"path":"unexpected","content":"bad"}}
+{"text":"Done"}`
+	for _, tc := range []struct {
+		name    string
+		options TaskOptions
+		state   string
+	}{
+		{"profile", TaskOptions{Profile: "research"}, "completed"},
+		{"tools", TaskOptions{MaxTools: 1}, "budget"},
+		{"deadline", TaskOptions{TimeoutMS: 150}, "budget"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k, dir := mockKernel(t, script)
+			writeConfigFixture(t, filepath.Join(dir, ".ada", "agents", "research.md"), "---\ndescription: Research\nmode: read-only\ntools: [agent, read]\nspawn: true\n---\nResearch only.")
+			session, err := k.NewSession(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var states []string
+			result, err := k.Prompt(t.Context(), session.ID, Prompt{Text: "research", Mode: "yolo", Task: tc.options, OnTask: func(state string) { states = append(states, state) }})
+			if (err != nil) != (tc.state == "budget") || strings.Join(states, ",") != "running,"+tc.state {
+				t.Fatal(result, states, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "unexpected")); !os.IsNotExist(err) {
+				t.Fatal("background report wrote a file", err)
+			}
+		})
+	}
+}
+
+func TestTaskChildTokenLimit(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"task":"Read something"}}
+{"agent":"general","tool":"read","input":{"path":"large.txt"}}
+{"agent":"general","tool":"write","input":{"path":"unexpected","content":"bad"}}
+{"agent":"general","text":"finished"}
+{"text":"finished"}`)
+	writeConfigFixture(t, filepath.Join(dir, "large.txt"), strings.Repeat("evidence from the fixture.\n", 600))
+	s, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := k.Prompt(t.Context(), s.ID, Prompt{Text: "delegate", Mode: "yolo", Task: TaskOptions{MaxTokens: 6000}})
+	if err == nil || r.Stop != "budget" || r.Usage.Input < 6000 {
+		t.Fatal(r, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "unexpected")); !os.IsNotExist(err) {
+		t.Fatal("child exceeded token budget", err)
+	}
+}
+
+func TestTaskSchemaNumbers(t *testing.T) {
+	for _, constraint := range []string{
+		`{"const":9007199254740992}`, `{"enum":[9007199254740992]}`,
+		`{"maximum":9007199254740992}`, `{"exclusiveMaximum":9007199254740993}`,
+		`{"$defs":{"n":{"type":"integer","maximum":9007199254740992}},"$ref":"#/$defs/n"}`,
+	} {
+		schema, err := (TaskOptions{Schema: json.RawMessage(constraint)}).validate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkOutput(schema, "9007199254740992"); err != nil {
+			t.Fatal(constraint, err)
+		}
+		if err := checkOutput(schema, "9007199254740993"); err == nil {
+			t.Fatal("rounded input", constraint)
+		}
+	}
+	if _, err := (TaskOptions{Schema: json.RawMessage(`{"$ref":"file:///schema.json"}`)}).validate(); err == nil {
+		t.Fatal("accepted external reference")
+	}
+}
+
+func TestRecoveryAfterMovingHead(t *testing.T) {
+	k, dir := mockKernel(t, `{"text":"unexpected"}`)
+	s, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor, err := k.Store.Append(t.Context(), s.ID, "user", wire.Object{"text": "do work", "task_policy": taskPolicy{Sandbox: "off", Network: true}}, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := k.Store.Append(t.Context(), s.ID, "assistant", wire.Object{"content": []wire.Block{{Type: "text", Text: "already done"}}}, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Store.db.Exec("INSERT INTO ada_activity(owner,pid,session,parent,state,anchor) VALUES(?,1,?,'','running',?)", NewID("run"), s.ID, anchor.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Store.MoveHead(s.ID, head.ID); err != nil || !k.Interrupted(s.ID) {
+		t.Fatal("lost unchanged recovery point", err)
+	}
+	if _, err := k.Rewind(s.ID, anchor.ID, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Prompt(t.Context(), s.ID, Prompt{Recover: true}); err == nil || k.Interrupted(s.ID) {
+		t.Fatal("rewound task resumed", err)
+	}
+}
+
+func TestSteeringPromptHook(t *testing.T) {
+	for _, note := range []string{"allowed", "blocked"} {
+		t.Run(note, func(t *testing.T) {
+			k, dir := mockKernel(t, `{"text":"first"}
+{"text":"next"}`, func(c *Config) { c.Titles = false })
+			plugin := filepath.Join(dir, "hooks.js")
+			writeConfigFixture(t, plugin, `ada.on("user_prompt",({text})=>text==="blocked"?{block:"declined"}:{context:"context-"+text});`)
+			k.PluginPaths = []string{plugin}
+			k.llm.record = filepath.Join(dir, "calls")
+			session, err := k.NewSession("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := k.Prompt(t.Context(), session.ID, Prompt{Text: "first", Emit: func(u Update) {
+				if u.Kind == "text" && u.Text == "first" {
+					if err := k.Steer(session.ID, note); err != nil {
+						t.Error(err)
+					}
+				}
+			}})
+			data, readErr := os.ReadFile(k.llm.record)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if note == "blocked" {
+				if err == nil || !strings.Contains(r.Error, "declined") || strings.Count(string(data), "\n") != 1 {
+					t.Fatal(r, err)
+				}
+			} else if err != nil || !strings.Contains(string(data), "context-allowed") {
+				t.Fatal(r, err)
+			}
+		})
+	}
+}
+
+func TestReportKeepsOriginatingProfileAcrossPrompts(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"task":"Read","background":true}}
+{"text":"started"}
+{"agent":"general","text":"child"}
+{"text":"unrelated"}
+{"tool":"write","input":{"path":"unexpected","content":"bad"}}
+{"text":"done"}`)
+	writeConfigFixture(t, filepath.Join(dir, ".ada", "agents", "research.md"), "---\ndescription: Research\nmode: read-only\ntools: [agent, read]\nspawn: true\n---\nResearch.")
+	session, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	release := make(chan struct{})
+	first, err := k.Start(ctx, session.ID, Prompt{Text: "research", Mode: "yolo", Task: TaskOptions{Profile: "research"}, Emit: func(u Update) {
+		if u.Kind == "text" && u.Text == "child" {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := <-first; r.Text != "started" {
+		t.Fatal(r)
+	}
+	second, err := k.Start(ctx, session.ID, Prompt{Text: "new request", Mode: "yolo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := <-second; r.Text != "unrelated" {
+		t.Fatal(r)
+	}
+	close(release)
+	k.waitIdle(ctx, session.ID)
+	if ctx.Err() != nil || k.LastReport(session.ID) != "done" {
+		t.Fatal("missing automatic report", ctx.Err())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "unexpected")); !os.IsNotExist(err) {
+		t.Fatal("later prompt changed the report's privileges", err)
+	}
+}

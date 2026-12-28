@@ -137,12 +137,6 @@ func storedToolActivations(raw []byte) []string {
 		return nil
 	}
 	items := wire.Arr(payload["names"])
-	if len(items) == 0 {
-		// Older Ada sessions stored a single tool definition.
-		if name := wire.Str(payload["name"]); name != "" {
-			return []string{name}
-		}
-	}
 	var names []string
 	for _, item := range items {
 		if name := wire.Str(item); name != "" {

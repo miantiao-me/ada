@@ -37,7 +37,7 @@ func matchesMCPSubscription(req *jsonrpc.Request, id jsonrpc.ID) bool {
 	if n, err := strconv.ParseInt(wireID, 10, 64); err == nil {
 		return n == expected
 	}
-	// Oi truncates JSON numbers with a fractional or exponent component.
+	// Ada truncates JSON numbers with a fractional or exponent component.
 	if strings.ContainsAny(wireID, ".eE") {
 		n, err := strconv.ParseFloat(wireID, 64)
 		return err == nil && math.Trunc(n) == float64(expected)

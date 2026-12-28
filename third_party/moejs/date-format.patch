@@ -1,4 +1,4 @@
-Subject: Match Oi local Date string formatting
+Subject: Normalize local Date string formatting
 
 diff --git a/engine/date_format.go b/engine/date_format.go
 --- a/engine/date_format.go
@@ -20,7 +20,7 @@ diff --git a/engine/date_format.go b/engine/date_format.go
 -// "+1030", "LMT"); V8 prints ICU's long name ("Eastern Standard Time"),
 -// which needs CLDR data moejs does not carry. The toLocale* forms are
 -// Intl.DateTimeFormat's (intl_tolocale.go).
-+// Date string forms used by Oi omit the time zone abbreviation.
++// Date string forms used by local plugins omit the time zone abbreviation.
 +// Local times use the zone's offset truncated to whole minutes.
  
  var (

@@ -15,7 +15,7 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
-func TestCustomToolPreviewMatchesOiJSON(t *testing.T) {
+func TestCustomToolPreviewJSON(t *testing.T) {
 	input := wire.ParseExact([]byte(`{"values":[1e-7,{"amount":1.25e-9},9007199254740993],"text":"\b\f\u007f<ok>"}`))
 	original := wire.JSON(input)
 	tool := wire.Block{Name: "custom", Input: input}
@@ -152,10 +152,10 @@ func TestRewindKeepsHardLinkChangesIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.Store.Append(t.Context(), s.ID, "tool_result", wire.Object{"files": []Change{
-		{Path: file, Before: []byte("original"), After: []byte("edited"), Existed: true},
-		{Path: alias, After: []byte("edited")},
-	}}, 0, 0, false); err != nil {
+	if _, err := k.Store.Append(t.Context(), s.ID, "tool_result", wire.Object{"files": storedFilesFixture(t, k.Store, dir,
+		Change{Path: file, Before: []byte("original"), After: []byte("edited"), Existed: true},
+		Change{Path: alias, After: []byte("edited")},
+	)}, 0, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	result, err := k.Rewind(s.ID, start.ID, true, false)

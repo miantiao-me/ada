@@ -859,7 +859,7 @@ func writeHTMLNumericReference(out *bytes.Buffer, source []byte) int {
 	if end < len(source) && source[end] == ';' {
 		end++
 	}
-	// Oi treats undefined Windows-1252 bytes as replacement characters.
+	// Ada treats undefined Windows-1252 bytes as replacement characters.
 	switch {
 	case n > 0x10ffff, n == 0x81, n == 0x8d, n == 0x8f, n == 0x90, n == 0x9d:
 		n = 0xfffd

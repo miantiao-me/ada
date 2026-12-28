@@ -17,7 +17,7 @@ type generatedTitle struct {
 	text        string
 }
 
-const titleSystemPrompt = `You name conversations between a user and a coding agent, so the user can find them again later. You get the first message of a conversation. Reply with a title for it and nothing else.
+const titleSystemPrompt = `You name conversations between a user and an agent, so the user can find them again later. You get the first message of a conversation. Reply with a title for it and nothing else.
 
 Rules:
 - One line of three to six words, at most 50 characters.
@@ -29,8 +29,8 @@ Rules:
 
 Examples:
 - "why does ` + "`zig build test`" + ` fail on macOS with a linker error?" -> Fix zig build test linker error on macOS
-- "add a --json flag to the sessions command" -> Add --json flag to sessions command
-- "can you explain how src/Turn.zig schedules tool calls" -> How Turn.zig schedules tool calls
+- "compare the two vendor proposals for support coverage" -> Vendor support coverage comparison
+- "summarize the open decisions in notes.md" -> Open decisions in notes.md
 - "PROJ-412: the login page crashes when the email is empty" -> PROJ-412 login crash on empty email`
 
 // nameSession announces the placeholder and returns the work to start after turn_start.
@@ -193,6 +193,9 @@ func cleanTitle(answer string) string {
 }
 
 func smallModel(cfg Config, ref string) string {
+	if cfg.Routes.Auxiliary != "" {
+		return cfg.Routes.Auxiliary
+	}
 	provider, _ := SplitModel(canonicalModelRef(cfg, ref))
 	preferred := map[string][]string{
 		"anthropic":  {"claude-haiku-5-5"},

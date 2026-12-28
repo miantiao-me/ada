@@ -1,6 +1,6 @@
 <img src="assets/icon.svg" width="64" height="64" alt="ada">
 
-Ada is a headless coding agent. Launch it from an ADE over ACP, run a task from your shell, or stream JSON events to a CI job. One Go binary handles sessions, tools and permissions. It includes MoeJS for JavaScript plugins and Codemode.
+Ada is a headless agent. Research a question, organize files or edit code from a shell, an ACP client or an application. One Go binary handles sessions, tools and permissions. It includes MoeJS for JavaScript plugins and Codemode.
 
 ## Install
 
@@ -47,7 +47,7 @@ Run `ada update` to see the upgrade command for your package manager. Standalone
 ada                              # chat one line at a time
 ada login codex                  # sign in with a ChatGPT subscription
 ada login grok                   # sign in with a Grok subscription
-ada -p "fix the failing test"    # one-shot; answer on stdout
+ada -p "Summarize the meeting notes"    # one-shot; answer on stdout
 ada -c                           # continue the latest session in this directory
 ada -m openai/gpt-6.2-sol        # any provider/model
 ada --prompt-file - --output-format json < prompt.txt
@@ -69,6 +69,17 @@ After signing in, pass a listed `codex/` or `grok/` model to `-m provider/model`
 - **Extensible.** MCP servers, skills, custom commands, hooks and JavaScript plugins.
 - **Automation.** Read a prompt from stdin, stream JSON events or connect an editor over ACP v1 or v2.
 
+## Use Ada from an application
+
+[Node.js, Python and Go](docs/integrations.md) clients can run a task, subscribe to updates, register tools and guide an active session. Each client launches a local Ada process over stdio.
+
+Use a [task profile](docs/tasks.md) to give a research assistant access to specific tools, set a deadline or require a machine-readable answer.
+
+```sh
+ada --read-only --timeout-ms 60000 -p "Summarize the sources in notes.md"
+ada --schema '{"type":"array","items":{"type":"string"}}' -p "List the action items in notes.md"
+```
+
 ## Documentation
 
 - [Getting started](docs/getting-started.md) · Installation, CLI and scripting
@@ -88,7 +99,3 @@ make build              # Go 1.26, build/ada
 ## License
 
 [MIT](LICENSE)
-
----
-
-Inspired by [oi](https://github.com/egoist/oi).

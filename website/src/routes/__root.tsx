@@ -12,7 +12,6 @@ export const Route = createRootRoute({
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: site.title },
       { name: "description", content: site.description },
-      { name: "theme-color", content: "#faf9f6" },
       { property: "og:type", content: "website" },
       { property: "og:site_name", content: site.name },
       { property: "og:title", content: site.title },
@@ -42,7 +41,11 @@ export const Route = createRootRoute({
 function Root() {
   const static404 = useRouterState({ select: s => s.location.pathname === "/404" })
   return <html lang="en">
-    <head><HeadContent /></head>
+    <head>
+      <HeadContent />
+      <meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)" />
+      <meta name="theme-color" content="#17151b" media="(prefers-color-scheme: dark)" />
+    </head>
     <body>
       <Outlet />
       {!static404 && <Scripts />}

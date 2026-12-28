@@ -1,5 +1,5 @@
 const order = [
-  "getting-started", "configuration", "providers", "permissions", "prompts", "tools",
+  "getting-started", "tasks", "configuration", "providers", "permissions", "prompts", "tools",
   "rewind", "subagents", "codemode", "mcp", "hooks", "plugins", "integrations",
   "security", "architecture", "platforms",
 ]

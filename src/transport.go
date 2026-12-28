@@ -223,6 +223,14 @@ func readModelResponse(res *http.Response, kind, provider, key string, subscribe
 		return wire.Response{}, true, fmt.Errorf("network error: %w", err)
 	}
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		if kind == "decisions" || kind == "typesafe-system-one" {
+			data, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
+			if err != nil || len(data) > 1<<20 {
+				return wire.Response{}, false, errors.New("unreadable decision response")
+			}
+			answer, err := decodeDecision(data)
+			return answer, false, err
+		}
 		var body io.Reader = res.Body
 		contentType, _, _ := strings.Cut(res.Header.Get("Content-Type"), ";")
 		stream := strings.EqualFold(strings.TrimSpace(contentType), "text/event-stream")

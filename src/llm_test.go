@@ -56,6 +56,74 @@ func TestReviewerUsesDefaultFastMode(t *testing.T) {
 	}
 }
 
+func TestPermissionReviewProtocols(t *testing.T) {
+	for _, tc := range []struct {
+		name, ref, api, path, model, verdict string
+		want                                 reviewOutcome
+		calls                                int
+	}{
+		{"direct allow", "typesafeai/jev", "", "/v1/systemone", "jev-latest", "allow", reviewAllowed, 1},
+		{"router deny", "openrouter/typesafe/jev-1.14", "openai-completions", "/v1/decisions", "typesafe/jev-1.14", "deny", reviewDenied, 1},
+		{"custom undecided", "agent/rater", "decisions", "/v1/decisions", "rater", "ask", reviewUnavailable, 1},
+		{"unknown choice", "agent/rater", "decisions", "/v1/decisions", "rater", "unrecognized", reviewUnavailable, 1},
+		{"malformed response", "typesafeai/jev", "", "/v1/systemone", "jev-latest", "malformed", reviewUnavailable, 1},
+		{"reasoning allow", "agent/general", "anthropic-messages", "/v1/messages", "general", "allow", reviewAllowed, 1},
+		{"reasoning deny", "agent/general", "anthropic-messages", "/v1/messages", "general", "deny", reviewDenied, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := make(chan struct{}, 4)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls <- struct{}{}
+				var body wire.Object
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.Method != "POST" || r.URL.Path != tc.path || body["model"] != tc.model {
+					t.Errorf("unexpected request to %s for %v: %v", r.URL.Path, body["model"], err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if tc.api == "anthropic-messages" {
+					if body["messages"] == nil || body["questions"] != nil {
+						t.Error("expected a chat request")
+					}
+					block := map[string]string{"allow": "no", "deny": "yes"}[tc.verdict]
+					fmt.Fprintf(w, `{"stop_reason":"end_turn","content":[{"type":"text","text":"<block>%s</block>"}],"usage":{"input_tokens":3}}`, block)
+					return
+				}
+				q := wire.Obj(wire.Obj(body["questions"])["permission"])
+				state := wire.Str(wire.Obj(body["state"])["transcript"])
+				if r.Header.Get("Authorization") != "Bearer local-test-key" || r.Header.Get("Accept") == "text/event-stream" ||
+					q["type"] != "choice" || len(wire.Obj(q["criteria"])) != 3 || !strings.Contains(state, "printf fixture") ||
+					strings.Contains(wire.Str(q["instructions"]), "<block>") || body["messages"] != nil || body["stream"] != nil {
+					t.Error("invalid decision request")
+				}
+				if tc.verdict == "malformed" {
+					fmt.Fprint(w, `{"answers":{"permission":{"choice":"allow"}}}`)
+					return
+				}
+				fmt.Fprintf(w, `{"answers":{"permission":{"type":"choice","choice":%q}},"usage":{"input_tokens":3,"output_tokens":2,"cost":0.01}}`, tc.verdict)
+			}))
+			defer server.Close()
+			provider, _ := SplitModel(tc.ref)
+			cfg := Config{Model: "anthropic/claude-opus-5-5", Routes: ModelRoutes{Decision: tc.ref, Fallback: []string{"other/task"}}, Providers: map[string]Provider{provider: {API: tc.api, BaseURL: server.URL + "/v1", APIKey: "local-test-key"}}}
+			k, err := openKernel(t.TempDir(), ":memory:", cfg, &LLM{client: server.Client()}, OpenOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer k.Close()
+			session, err := k.NewSession("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := Scope{Session: session, Config: cfg, state: &scopeState{}}
+			result := k.review(t.Context(), scope, wire.Block{Type: "tool_use", Name: "bash", Input: wire.Object{"command": "printf fixture"}})
+			if result.outcome != tc.want || len(calls) != tc.calls {
+				t.Fatalf("review: %+v in %d calls", result, len(calls))
+			}
+			if tc.api != "anthropic-messages" && tc.verdict != "malformed" && (scope.state.usage.Input != 3 || scope.state.usage.Output != 2 || scope.state.cost != 0.01) {
+				t.Fatalf("usage: %+v, cost %g", scope.state.usage, scope.state.cost)
+			}
+		})
+	}
+}
+
 func TestMockScriptReadsLongLines(t *testing.T) {
 	fixture := `{"text":"Loaded the long fixture.","padding":"` + strings.Repeat("x", 8<<20) + "\"}\n"
 	k, _ := mockKernel(t, fixture, func(cfg *Config) { cfg.Titles = false })
@@ -246,7 +314,7 @@ func TestMockReportsInvalidInputAndKeepsRecordedArguments(t *testing.T) {
 	t.Fatal("session is missing the first model response")
 }
 
-func TestModelRequestsUseOiControlEscapes(t *testing.T) {
+func TestModelRequestsUseAdaControlEscapes(t *testing.T) {
 	const (
 		prompt  = "Check \b\f\x7f and literal \\b\\f."
 		escaped = `"Check \u0008\u000c\u007f and literal \\b\\f."`

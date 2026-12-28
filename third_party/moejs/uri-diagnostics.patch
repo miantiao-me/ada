@@ -1,4 +1,4 @@
-Subject: Match Oi URI encoding and decoding errors
+Subject: Normalize URI encoding and decoding errors
 
 diff --git a/engine/builtin_uri.go b/engine/builtin_uri.go
 --- a/engine/builtin_uri.go

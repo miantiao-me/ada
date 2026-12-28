@@ -31,13 +31,11 @@ go build -modfile=build/ada.mod -trimpath -o build/ada.exe ./cmd/ada
 
 Set `VERSION` on the Make command line to stamp a build. Run `make prepare` to generate `build/ada.mod` with the patched MoeJS dependency. For cross-compilation, set `GOOS` and `GOARCH`, then run `CGO_ENABLED=0 go build -modfile=build/ada.mod ./cmd/ada`. See [Platforms](platforms.md) for the release targets.
 
-## Performance and compatibility
+## Performance
 
 `make bench-startup` times local startup and ACP initialization. `make bench` also measures file tools, session lists, history loading and continuation with a scripted model. Results go to `build/bench.json` and `build/bench-go.txt`. The initial prompt estimate uses one token per four UTF-8 bytes of system and tool definitions. CI publishes results for review.
 
 Run `make bench-check BASELINE=path/to/previous.json` on the same host and build settings. The comparison allows 20% for median time, 15% for peak resident memory, 5% for binary size and 10% for estimated initial tokens.
-
-Run `python3 tests/compat.py build/ada /path/to/previous/ada` to check upgrade and rollback using isolated databases, branched conversations, sub-agents, summaries and portable checkpoints.
 
 ## Website and documentation
 
@@ -86,3 +84,15 @@ The archives and manifest live in `build/npm/`. The smoke test serves them from 
 The `npm` job uses npm trusted publishing. Configure each package for GitHub Actions, repository `miantiao-me/ada`, workflow `release.yml`. For a new platform package, first publish its tested prerelease archive with `npm publish <archive> --access public --tag next` using an authorized npm session. Configure trust just before the first automated publish. Reuse the same workflow artifacts on retry.
 
 The workflow publishes the five `@agili/ada-*` packages before `ada`. It checks each archive against the registry and stops on a conflicting version. Prereleases use `next` and stable releases use `latest`. The 1.x line belongs to the previous frontend build tool.
+
+## SDK checks
+
+Build the executable, then use it for all three client suites.
+
+```sh
+make build
+export ADA_SDK_TEST_BINARY="$PWD/build/ada"
+node --test npm/sdk.test.js
+PYTHONPATH=python python3 -m unittest discover -s python
+go test -race ./sdk
+```

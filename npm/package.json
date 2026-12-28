@@ -1,7 +1,7 @@
 {
   "name": "ada",
   "private": true,
-  "description": "A headless coding agent for ADEs, shells and CI.",
+  "description": "A headless agent for ADEs, shells and CI.",
   "license": "MIT",
   "homepage": "https://ada.agi.li",
   "repository": {

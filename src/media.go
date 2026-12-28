@@ -536,7 +536,7 @@ func readMedia(r *bufio.Reader, size int64, label string) (ToolResult, bool) {
 		maxBytes = maxImageBytes
 	}
 	if size > int64(maxBytes) {
-		// The Oi read tool uses the same diagnostic for all oversized media.
+		// The Ada read tool uses the same diagnostic for all oversized media.
 		return failure(fmt.Errorf("cannot show %s: %w", label, errImageTooLarge)), true
 	}
 	if size == int64(maxBytes) {

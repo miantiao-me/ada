@@ -556,7 +556,7 @@ gemini_media_run() { (cd "$GM" && ADA_DB="$T/gemini-tool-media.db" timeout 60 "$
 out=$(gemini_media_run -p "Read guide.pdf." 2>&1); rc=$?
 again=$(gemini_media_run -c -p "Continue with the attachment." 2>&1); rc2=$?
 check "Gemini receives tool media while running and on resume" '[ $rc -eq 0 ] && [ $rc2 -eq 0 ] && grep -Fq "Gemini handled the tool response." <<<"$out" && grep -Fq "Gemini handled the tool response." <<<"$again"' "$out"$'\n'"$again"
-python3 - "$T/gemini-tool-media.db" <<'PY' && ok "tool events store attachment fields in the Oi format" || bad "stored tool attachment format"
+python3 - "$T/gemini-tool-media.db" <<'PY' && ok "tool events store attachment fields in the format" || bad "stored tool attachment format"
 import json, sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
     event, raw = db.execute("SELECT id, payload FROM events WHERE kind='tool_result'").fetchone()
@@ -564,17 +564,12 @@ with sqlite3.connect(sys.argv[1]) as db:
     [attachment] = payload.pop("attachments")
     assert attachment["name"] == "guide.pdf" and attachment["media_type"] == "application/pdf", attachment
     assert isinstance(payload["content"], str) and "media" not in payload, payload
-    payload["media"] = [{"type": "document", "title": attachment["name"],
-                         "source": {"type": "base64", "media_type": attachment["media_type"], "data": attachment["data"]}}]
-    db.execute("UPDATE events SET payload=? WHERE id=?", (json.dumps(payload).encode(), event))
 PY
-legacy=$(gemini_media_run -c -p "Continue from the older attachment format." 2>&1); rc=$?
-check "resuming older Ada tool events preserves their media" '[ $rc -eq 0 ] && grep -Fq "Gemini handled the tool response." <<<"$legacy"' "$legacy"
 python3 - "$T/fake.log" <<'PY' && ok "before_model receives the PDF and adds an image without losing the Gemini call ID or signature" || bad "Gemini tool media round trip"
 import json, sys
 rows = [record["body"]["contents"] for record in map(json.loads, open(sys.argv[1]))
         if record["path"].startswith("/gemini-tool-media/")]
-assert len(rows) == 4, rows
+assert len(rows) == 3, rows
 for contents in rows[1:]:
     parts = [part for message in contents for part in message["parts"]]
     assert any(part.get("text") == "Hook received the PDF attachment." for part in parts), parts
@@ -797,9 +792,12 @@ check "checkpoint import identifies an invalid checkpoint document" '[ $rc -eq 1
 printf '%s\n' '[]' > "$T/invalid-checkpoint.json"
 out=$(cd "$W" && "$ADA" checkpoint import "$T/invalid-checkpoint.json" 2>&1); rc=$?
 check "checkpoint import rejects JSON without the checkpoint envelope" '[ $rc -eq 1 ] && [ "$out" = "ada: not an ada checkpoint" ]' "$out"
-printf '%s\n' '{"format":"oi-checkpoint","session":{"id":1}}' > "$T/invalid-checkpoint.json"
+printf '%s\n' '{"format":"ada-checkpoint","session":{"id":1}}' > "$T/invalid-checkpoint.json"
 out=$(cd "$W" && "$ADA" checkpoint import "$T/invalid-checkpoint.json" 2>&1); rc=$?
 check "checkpoint import identifies a missing or invalid session ID" '[ $rc -eq 1 ] && [ "$out" = "ada: NoSessionId" ]' "$out"
+printf '%s\n' '{"format":"ada-checkpoint","version":4,"session":{"id":"s_other_version"},"events":[]}' > "$T/invalid-checkpoint.json"
+out=$(cd "$W" && "$ADA" checkpoint import "$T/invalid-checkpoint.json" 2>&1); rc=$?
+check "checkpoint import rejects a v4 archive" '[ $rc -eq 1 ] && [ "$out" = "ada: not an ada checkpoint" ]' "$out"
 check "checkpoint has no secrets" '! grep -q "supersecret-e2e-value" "$T/cp.json"'
 imported_db="$T/other user's sessions.db"
 out=$(cd "$T" && "$ADA" --db "${imported_db##*/}" checkpoint import "$T/cp.json")
@@ -2223,7 +2221,7 @@ psid=$(sq "select id from sessions where parent_session is null and title='deleg
 out=$(cd "$W" && "$ADA" log "$psid" 2>&1)
 check "ada log lists the sub-agents and their spawns" 'grep -q "agent_spawn *explore · slow survey → s_" <<<"$out" && grep -q "sub-agents (ada log <id>):" <<<"$out"' "$out"
 (cd "$W" && "$ADA" checkpoint export "$psid" "$T/sa.json" >/dev/null 2>&1)
-check "checkpoints carry the sub-agent sessions" 'python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"version\"]==3 and len(d[\"children\"])==2 and all(c[\"session\"][\"parent_session\"] for c in d[\"children\"])" "$T/sa.json"'
+check "checkpoints carry the sub-agent sessions" 'python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"format\"]==\"ada-checkpoint\" and d[\"version\"]==2 and len(d[\"children\"])==2 and all(c[\"session\"][\"parent_session\"] for c in d[\"children\"])" "$T/sa.json"'
 out=$(cd "$W" && ADA_DB="$T/import.db" "$ADA" checkpoint import "$T/sa.json" 2>&1)
 check "checkpoint import restores them" '[ "$(python3 -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute(\"select count(*) from sessions where parent_session=?\", (sys.argv[2],)).fetchone()[0])" "$T/import.db" "$psid")" = 2 ]' "$out"
 mkdir -p "$W/.ada/plugins"
@@ -3432,7 +3430,7 @@ EOF
 SCRIPT=stream_layout; out=$(run "$W" --yolo -p "hi" --output-format stream-json 2>/dev/null)
 sid=$(tail -n 1 <<<"$out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
 (cd "$W" && "$ADA" checkpoint export "$sid" > "$T/stream-checkpoint.json")
-python3 - "$out" "$T/stream-checkpoint.json" <<'PY' && ok "stream-json keeps Oi field order and shares time-ordered message IDs with checkpoints" || bad "stream-json layout and message IDs" "$out"
+python3 - "$out" "$T/stream-checkpoint.json" <<'PY' && ok "stream-json keeps Ada field order and shares time-ordered message IDs with checkpoints" || bad "stream-json layout and message IDs" "$out"
 import json, sys
 from pathlib import Path
 
@@ -3661,7 +3659,7 @@ mock hook_inputs <<'EOF'
 {"text":"Finished."}
 EOF
 out=$(SCRIPT=hook_inputs XDG_CONFIG_HOME="$T/config-hooks" run "$W" --output-format json -p "Read the fixture" 2>&1)
-python3 - "$W/hook-inputs.jsonl" "$out" <<'PY' && ok "hooks match Oi word boundaries and receive event-specific inputs" || bad "hook matcher or hook inputs" "$out"
+python3 - "$W/hook-inputs.jsonl" "$out" <<'PY' && ok "hooks match Ada word boundaries and receive event-specific inputs" || bad "hook matcher or hook inputs" "$out"
 import json, sys
 
 result = json.loads(sys.argv[2])
@@ -3930,7 +3928,7 @@ check "bash_output and bash_kill become callable" 'sed -n 3p "$T/b1.rec" | grep 
 check "bash_output filters unread lines and includes the exit status" 'sed -n 4p "$T/b1.rec" | grep -q "bg-done.*sh_1 exited with code 0"'
 check "bash_output consumes unread lines" 'sed -n 5p "$T/b1.rec" | grep -q "no new output"'
 check "bash_kill on a finished shell reports it" 'sed -n 6p "$T/b1.rec" | grep -q "sh_1 is not running"'
-check "bash_output rejects filter syntax outside Oi's regex dialect" 'sed -n 7p "$T/b1.rec" | grep -q "invalid filter regular expression"'
+check "bash_output rejects filter syntax outside Ada's regex dialect" 'sed -n 7p "$T/b1.rec" | grep -q "invalid filter regular expression"'
 bsid=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.readlines()[-1])["session_id"])' <<<"$out")
 mock bresume <<'EOF'
 {"text":"resumed"}
@@ -4120,7 +4118,7 @@ mock pf3 <<EOF
 EOF
 echo '{"plugins":{"net":{"net":["127.0.0.1"],"secrets":{"value":{"env":"E2E_FETCH_VALUE"}}}}}' > "$T/config-net/ada/config.json"
 SCRIPT=pf3; out=$(E2E_FETCH_VALUE=fixture-fetch-value XDG_CONFIG_HOME="$T/config-net" run "$W" --yolo --plugin "$W/plug/net.js" -p "fetch" 2>&1)
-python3 - "$T/pf3.rec" <<'EOF' && ok "ada.fetch preserves the Oi response, request and timeout contract" || bad "ada.fetch preserves the Oi response, request and timeout contract" "$out"
+python3 - "$T/pf3.rec" <<'EOF' && ok "ada.fetch preserves the response, request and timeout contract" || bad "ada.fetch preserves the response, request and timeout contract" "$out"
 import base64,json,sys
 m=json.loads(open(sys.argv[1]).read().splitlines()[1])["messages"][-1]
 r=json.loads(m["content"][0]["content"].splitlines()[1])
@@ -4408,5 +4406,6 @@ with open(sys.argv[1]) as f:
 assert [(r['model'], r['max_tokens']) for r in requests] == [('preview', 16384), ('listed', 16384), ('explicit-zero', 64000)]
 PY
 
+out=$(timeout 30 python3 "$ROOT/tests/tasks.py" "$ADA" 2>&1) && ok "task routing, structured results, exports and crash recovery" || bad "task lifecycle" "$out"
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ $fail -eq 0 ]

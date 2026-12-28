@@ -105,7 +105,7 @@ for mode, expected in (("saved", saved_project), ("relocated", relocated_project
     digest = hashlib.sha256(content).hexdigest()
     recorded = saved_project / "value.txt"
     checkpoint = {
-        "format": "oi-checkpoint", "version": 3, "children": [],
+        "format": "ada-checkpoint", "version": 2, "children": [],
         "session": {"id": sid, "cwd": str(saved_project), "title": mode, "head": assistant_id},
         "blobs": {digest: base64.b64encode(content).decode()},
         "events": [{"id": start_id, "ts_ns": stamp - 1, "kind": "user", "payload": {"text": "Create a file."}},
@@ -121,6 +121,7 @@ for mode, expected in (("saved", saved_project), ("relocated", relocated_project
     response = call("_ada/checkpoint/import", params)
     assert response.get("result", {}).get("sessionId") == sid, response
     exported = call("_ada/checkpoint/export", {"sessionId": sid})
+    assert exported["result"]["format"] == "ada-checkpoint" and exported["result"]["version"] == 2, exported
     assert exported["result"]["session"]["cwd"] == str(expected), exported
     event = next(event for event in exported["result"]["events"] if event["id"] == event_id)
     assert event["ts_ns"] == stamp and event["payload"]["counter"] == counter, event

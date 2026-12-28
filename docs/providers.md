@@ -2,7 +2,7 @@
 
 Models are named `provider/model`, such as `anthropic/claude-opus-5-5` or `openai/gpt-6.2-sol`. A bare model id resolves to its first-party provider. Run `ada models` to see the current provider and other providers you can use. Add a query to search the catalog or use `ada models --all` to list every model.
 
-Anthropic, OpenAI, Google, DeepSeek, OpenCode Zen, OpenRouter, Ollama and LM Studio are built in and work offline. The [Ada model catalog](https://ada.agi.li/v1/models.json) adds providers and models from [models.dev](https://models.dev), along with their supported APIs and fast tiers. Ada falls back to the [Oi model catalog](https://oi.egoist.dev/v1/models.json) when the Ada catalog is missing, blocked, rate-limited, or temporarily unavailable.
+Anthropic, OpenAI, Google, DeepSeek, OpenCode Zen, OpenRouter, Ollama and LM Studio are built in and work offline. The [Ada model catalog](https://ada.agi.li/v1/models.json) adds providers and models from [models.dev](https://models.dev), along with their supported APIs and fast tiers.
 
 Ada checks the catalog in the background at launch and when you open a model list. It checks again after an hour, or retries after five minutes if the download fails. Run `ada models --refresh` to fetch it immediately, set `ADA_MODELS_URL` to use another catalog, or set `ADA_OFFLINE=1` to disable fetching. Add providers that require an account-specific URL, such as Azure, Bedrock, Vertex and Cloudflare, in your config.
 

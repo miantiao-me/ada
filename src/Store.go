@@ -24,17 +24,12 @@ import (
 )
 
 type Store struct {
-	activityDir     string
-	db              *sql.DB
-	uri             string
-	ephemeral       bool
-	readOnly        bool
-	mcpCatalog      string
-	hasSnapshotRefs bool
-	secrets         *trackedSecrets
-	nullable        struct {
-		head, parentSession, spawnEvent, agent, parentEvent, pluginID bool
-	}
+	activityDir string
+	db          *sql.DB
+	uri         string
+	ephemeral   bool
+	readOnly    bool
+	secrets     *trackedSecrets
 }
 
 type storeReader interface {
@@ -89,9 +84,6 @@ type Event struct {
 	TokensOut int             `json:"tokens_out"`
 	Tainted   bool            `json:"tainted"`
 	Payload   json.RawMessage `json:"payload"`
-
-	// A portable archive may use legacy inline field names as annotations.
-	snapshotReferences bool
 }
 
 var ErrNotFound = errors.New("not found")
@@ -103,7 +95,6 @@ const mcpCatalogSchema = `(
 	PRIMARY KEY(scope_key,name)
 )`
 
-// The session tables follow Oi v0.1.22's schema so both CLIs can write the same sessions.
 const storeSchema = `
 	CREATE TABLE IF NOT EXISTS sessions (
 		id TEXT PRIMARY KEY, created_ns INTEGER NOT NULL, head TEXT,
@@ -113,9 +104,9 @@ const storeSchema = `
 	CREATE TABLE IF NOT EXISTS events (
 		id TEXT PRIMARY KEY, parent_id TEXT REFERENCES events(id), session_id TEXT NOT NULL,
 		ts_ns INTEGER NOT NULL, kind TEXT NOT NULL, plugin_id TEXT, tokens_in INTEGER DEFAULT 0,
-		tokens_out INTEGER DEFAULT 0, tainted INTEGER DEFAULT 0, payload BLOB NOT NULL,
-		snapshot_references INTEGER NOT NULL DEFAULT 1
+		tokens_out INTEGER DEFAULT 0, tainted INTEGER DEFAULT 0, payload BLOB NOT NULL
 	);
+	CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session);
 	CREATE INDEX IF NOT EXISTS idx_session_parent ON events(session_id,parent_id);
 	CREATE TABLE IF NOT EXISTS ada_activity (
         owner TEXT NOT NULL, pid INTEGER NOT NULL, session TEXT NOT NULL, parent TEXT NOT NULL,
@@ -132,11 +123,7 @@ const storeSchema = `
 	CREATE TABLE IF NOT EXISTS projects (
 		path TEXT PRIMARY KEY, added_ns INTEGER NOT NULL, removed INTEGER NOT NULL DEFAULT 0
 	);
-	CREATE TABLE IF NOT EXISTS mcp_catalog (
-		server TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, schema TEXT NOT NULL,
-		fetched_ns INTEGER NOT NULL, expires_ns INTEGER NOT NULL DEFAULT 0,
-		cache_scope TEXT NOT NULL DEFAULT '', auth_hash TEXT NOT NULL DEFAULT '', PRIMARY KEY(server,name)
-	);
+	CREATE TABLE IF NOT EXISTS ada_mcp_catalog ` + mcpCatalogSchema + `;
 `
 
 func NewID(prefix string) string {
@@ -248,10 +235,8 @@ func (s *Store) openReadOnlyStore(cause error) (*Store, error) {
 	}
 	// The database must already have the schema needed to read the session tree.
 	if _, err := scanSession(reader.db.QueryRow("SELECT " + sessionColumns + " FROM sessions LIMIT 0")); errors.Is(err, ErrNotFound) {
-		if _, _, err := reader.readSchema(reader.db); err == nil {
-			reader.readOnly = true
-			return reader, nil
-		}
+		reader.readOnly = true
+		return reader, nil
 	}
 	reader.Close()
 	return nil, cause
@@ -298,91 +283,8 @@ func (s *Store) initSchema() error {
 	if _, err := tx.Exec(storeSchema); err != nil {
 		return storeSetupError{"schema", err}
 	}
-	if err := s.migrateSchema(tx); err != nil {
-		return storeSetupError{"migration", err}
-	}
 	if err := tx.Commit(); err != nil {
-		return storeSetupError{"migration", err}
-	}
-	return nil
-}
-
-func (s *Store) readSchema(db interface{ QueryRow(string, ...any) *sql.Row }) (int, bool, error) {
-	var version int
-	var oiProjects, oiCatalog bool
-	// Defaults for absent columns match the declarations added by migrateSchema.
-	err := db.QueryRow(`SELECT user_version,
-		(SELECT "notnull"=0 FROM pragma_table_info('sessions') WHERE name='head'),
-		COALESCE((SELECT "notnull"=0 FROM pragma_table_info('sessions') WHERE name='parent_session'),1),
-		COALESCE((SELECT "notnull"=0 FROM pragma_table_info('sessions') WHERE name='spawn_event'),1),
-		COALESCE((SELECT "notnull"=0 FROM pragma_table_info('sessions') WHERE name='agent'),1),
-		(SELECT "notnull"=0 FROM pragma_table_info('events') WHERE name='parent_id'),
-		COALESCE((SELECT "notnull"=0 FROM pragma_table_info('events') WHERE name='plugin_id'),0),
-		EXISTS (SELECT 1 FROM pragma_table_info('projects') WHERE name='added_ns'),
-		NOT EXISTS (SELECT 1 FROM pragma_table_info('mcp_catalog') WHERE name='scope_key'),
-		EXISTS (SELECT 1 FROM pragma_table_info('events') WHERE name='snapshot_references')
-		FROM pragma_user_version`).Scan(&version, &s.nullable.head, &s.nullable.parentSession, &s.nullable.spawnEvent,
-		&s.nullable.agent, &s.nullable.parentEvent, &s.nullable.pluginID, &oiProjects, &oiCatalog, &s.hasSnapshotRefs)
-	s.mcpCatalog = "mcp_catalog"
-	if oiCatalog {
-		s.mcpCatalog = "ada_mcp_catalog"
-	}
-	return version, oiProjects, err
-}
-
-func (s *Store) migrateSchema(tx *sql.Tx) error {
-	version, oiProjects, err := s.readSchema(tx)
-	if err != nil {
-		return err
-	}
-	oiCatalog := s.mcpCatalog == "ada_mcp_catalog"
-	type columnMigration struct{ table, column, declaration string }
-	migrations := []columnMigration{
-		{"sessions", "parent_session", "TEXT"},
-		{"sessions", "spawn_event", "TEXT"},
-		{"sessions", "agent", "TEXT"},
-		{"events", "plugin_id", "TEXT NOT NULL DEFAULT ''"},
-		{"events", "snapshot_references", "INTEGER NOT NULL DEFAULT 1"},
-		{"projects", "removed", "INTEGER NOT NULL DEFAULT 0"},
-	}
-	if oiCatalog && version < 4 {
-		migrations = append(migrations,
-			columnMigration{"mcp_catalog", "expires_ns", "INTEGER NOT NULL DEFAULT 0"},
-			columnMigration{"mcp_catalog", "cache_scope", "TEXT NOT NULL DEFAULT ''"},
-			columnMigration{"mcp_catalog", "auth_hash", "TEXT NOT NULL DEFAULT ''"},
-		)
-	}
-	for _, m := range migrations {
-		var present bool
-		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name=?)", m.table, m.column).Scan(&present); err != nil {
-			return err
-		}
-		if !present {
-			if _, err := tx.Exec("ALTER TABLE " + m.table + " ADD COLUMN " + m.column + " " + m.declaration); err != nil {
-				return err
-			}
-		}
-	}
-	if !s.hasSnapshotRefs {
-		if _, err := tx.Exec("UPDATE events AS e SET snapshot_references=0 WHERE " + inlineSnapshotEvent); err != nil {
-			return err
-		}
-	}
-	s.hasSnapshotRefs = true
-	if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session)"); err != nil {
-		return err
-	}
-	if oiCatalog {
-		// Ada and Oi cache MCP schemas under different authorization scopes.
-		if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS ada_mcp_catalog " + mcpCatalogSchema); err != nil {
-			return err
-		}
-		// Oi reads this version before deciding whether to run its own migrations.
-		if version < 4 && s.nullable.parentSession && s.nullable.parentEvent && oiProjects {
-			if _, err := tx.Exec("PRAGMA user_version=4"); err != nil {
-				return err
-			}
-		}
+		return storeSetupError{"schema", err}
 	}
 	return nil
 }
@@ -420,9 +322,9 @@ func (s *Store) insertSession(ctx context.Context, db interface {
 	if keepExisting {
 		query += " ON CONFLICT(id) DO NOTHING"
 	}
-	result, err := db.ExecContext(ctx, query, v.ID, v.workspacePath(), v.Title, optionalStoreText(v.Head, s.nullable.head), v.Created,
-		optionalStoreText(v.ParentSession, s.nullable.parentSession), optionalStoreText(v.SpawnEvent, s.nullable.spawnEvent),
-		optionalStoreText(v.Agent, s.nullable.agent))
+	result, err := db.ExecContext(ctx, query, v.ID, v.workspacePath(), v.Title, optionalStoreText(v.Head), v.Created,
+		optionalStoreText(v.ParentSession), optionalStoreText(v.SpawnEvent),
+		optionalStoreText(v.Agent))
 	if err != nil || !keepExisting {
 		return err == nil, err
 	}
@@ -458,8 +360,8 @@ func (s *Store) spawnChild(ctx context.Context, child Session, payload any, init
 	return child, tx.Commit()
 }
 
-func optionalStoreText(value string, nullable bool) any {
-	if value == "" && nullable {
+func optionalStoreText(value string) any {
+	if value == "" {
 		return nil
 	}
 	return value
@@ -560,12 +462,15 @@ func (s *Store) replaceTitle(id, previous, title string) (bool, error) {
 }
 
 func (s *Store) Append(ctx context.Context, sid, kind string, payload any, in, out int, tainted bool) (Event, error) {
+	return s.appendChecked(ctx, sid, kind, payload, in, out, tainted, nil, "")
+}
+func (s *Store) appendChecked(ctx context.Context, sid, kind string, payload any, in, out int, tainted bool, claim *recoveryClaim, owner string) (Event, error) {
 	encoded, err := wire.EncodeJSON(payload)
 	if err != nil {
 		return Event{}, err
 	}
 	if kind == "user" || kind == "assistant" {
-		// Oi stores message blocks with sorted keys, including attachments and provider metadata.
+		// Ada stores message blocks with sorted keys, including attachments and provider metadata.
 		encoded, err = canonicalJSONPayload(encoded)
 		if err != nil {
 			return Event{}, err
@@ -584,6 +489,21 @@ func (s *Store) Append(ctx context.Context, sid, kind string, payload any, in, o
 	}
 	if err = s.appendEvent(ctx, tx, &e); err != nil {
 		return Event{}, err
+	}
+	if claim != nil {
+		if e.Parent != claim.head {
+			return Event{}, errors.New("session changed during recovery")
+		}
+		result, err := tx.ExecContext(ctx, "DELETE FROM ada_activity WHERE owner=? AND session=? AND anchor=?", claim.owner, sid, claim.anchor)
+		if err != nil {
+			return Event{}, err
+		}
+		if n, _ := result.RowsAffected(); n != 1 {
+			return Event{}, errors.New("interrupted task already resumed")
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO ada_activity(owner,pid,session,parent,state,anchor) VALUES(?,?,?,'','running',?)", owner, os.Getpid(), sid, e.ID); err != nil {
+			return Event{}, err
+		}
 	}
 	return e, tx.Commit()
 }
@@ -604,7 +524,7 @@ func (s *Store) abandonPrompt(ctx context.Context, prompt Event) error {
 		SELECT head FROM sessions WHERE id=?
 		UNION ALL SELECT e.parent_id FROM events e JOIN branch b ON e.id=b.id WHERE e.parent_id<>''
 	) UPDATE sessions SET head=? WHERE id=? AND ? IN (SELECT id FROM branch)`,
-		prompt.Session, optionalStoreText(prompt.Parent, s.nullable.head), prompt.Session, prompt.ID)
+		prompt.Session, optionalStoreText(prompt.Parent), prompt.Session, prompt.ID)
 	return err
 }
 
@@ -707,22 +627,13 @@ func readSnapshot(db storeReader, hash string) ([]byte, error) {
 	return data, err
 }
 
-func fileChanges(raw json.RawMessage, snapshotReferences bool) ([]Change, error) {
+func fileChanges(raw json.RawMessage) []Change {
 	files := configArray(raw)
 	changes := make([]Change, 0, len(files))
 	for _, item := range files {
 		fields := configObject(item)
 		path, rel := configString(fields["path"]), configString(fields["rel"])
 		if path == "" && rel == "" {
-			continue
-		}
-		// Older Ada databases recorded the bytes directly on each event.
-		if !snapshotReferences && legacySnapshot(fields) {
-			var change Change
-			if err := json.Unmarshal(item, &change); err != nil {
-				return nil, err
-			}
-			changes = append(changes, change)
 			continue
 		}
 		before, beforeOK := snapshotField(fields["before"])
@@ -733,7 +644,7 @@ func fileChanges(raw json.RawMessage, snapshotReferences bool) ([]Change, error)
 		}
 		changes = append(changes, checkpointChange{Path: path, Rel: rel, Before: before, After: after}.change())
 	}
-	return changes, nil
+	return changes
 }
 
 func snapshotField(raw json.RawMessage) (*string, bool) {
@@ -742,13 +653,6 @@ func snapshotField(raw json.RawMessage) (*string, bool) {
 		return nil, false
 	}
 	return hash, hash == nil || *hash != ""
-}
-
-func legacySnapshot(fields map[string]json.RawMessage) bool {
-	// Old Ada always serialized mode and both contents, even for a created or deleted file.
-	existed := string(fields["existed"])
-	return (existed == "true" || existed == "false") && configInt(fields["mode"], -1) >= 0 &&
-		len(fields["before"]) > 0 && len(fields["after"]) > 0
 }
 
 func (s *Store) appendEvent(ctx context.Context, tx *sql.Tx, e *Event) error {
@@ -763,13 +667,13 @@ func (s *Store) appendEvent(ctx context.Context, tx *sql.Tx, e *Event) error {
 }
 
 func (s *Store) insertEvent(ctx context.Context, tx *sql.Tx, e Event, keepExisting bool) (bool, error) {
-	query := `INSERT INTO events (id,parent_id,session_id,ts_ns,kind,tokens_in,tokens_out,tainted,payload,plugin_id,snapshot_references)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+	query := `INSERT INTO events (id,parent_id,session_id,ts_ns,kind,tokens_in,tokens_out,tainted,payload,plugin_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`
 	if keepExisting {
 		query += " ON CONFLICT(id) DO NOTHING"
 	}
-	result, err := tx.ExecContext(ctx, query, e.ID, optionalStoreText(e.Parent, s.nullable.parentEvent), e.Session, e.Time, e.Kind,
-		e.TokensIn, e.TokensOut, e.Tainted, []byte(e.Payload), optionalStoreText(e.PluginID, s.nullable.pluginID), e.snapshotReferences)
+	result, err := tx.ExecContext(ctx, query, e.ID, optionalStoreText(e.Parent), e.Session, e.Time, e.Kind,
+		e.TokensIn, e.TokensOut, e.Tainted, []byte(e.Payload), optionalStoreText(e.PluginID))
 	if err != nil || !keepExisting {
 		return err == nil, err
 	}
@@ -779,22 +683,6 @@ func (s *Store) insertEvent(ctx context.Context, tx *sql.Tx, e Event, keepExisti
 
 const eventColumns = `e.id,COALESCE(e.parent_id,''),e.session_id,e.ts_ns,e.kind,
 	COALESCE(e.tokens_in,0),COALESCE(e.tokens_out,0),COALESCE(e.tainted,0),e.payload,COALESCE(e.plugin_id,'')`
-
-// Old Ada wrote the Change struct's field order. Oi stores sorted JSON keys.
-const inlineSnapshotEvent = `e.kind IN ('tool_result','inner_tool_call','agent_report')
-	AND instr(e.payload, '"existed"')>0 AND EXISTS (
-		SELECT 1 FROM json_each(
-			CASE WHEN json_valid(CAST(e.payload AS TEXT)) THEN CAST(e.payload AS TEXT) ELSE '{}' END, '$.files'
-		) f WHERE f.type='object' AND f.value GLOB '{"path":*"before":*"after":*"existed":*"mode":*'
-	)`
-
-func (s *Store) eventColumns() string {
-	if s.hasSnapshotRefs {
-		return eventColumns + ",e.snapshot_references"
-	}
-	// An unmodified store can still be opened in read-only mode.
-	return eventColumns + ",NOT (" + inlineSnapshotEvent + ")"
-}
 
 func (s *Store) Events(sid string, branch bool) ([]Event, error) {
 	if branch {
@@ -808,7 +696,7 @@ func (s *Store) headPath(sid string, previous []Event) ([]Event, error) {
 }
 
 func (s *Store) sessionEvents(db storeReader, sid string) ([]Event, error) {
-	return queryEvents(db, "SELECT "+s.eventColumns()+" FROM events e WHERE session_id=? ORDER BY id", sid)
+	return queryEvents(db, "SELECT "+eventColumns+" FROM events e WHERE session_id=? ORDER BY id", sid)
 }
 
 func (s *Store) eventPath(head string) ([]Event, error) {
@@ -840,7 +728,7 @@ func (s *Store) latestEventOnHeadPath(sid, kind string) (Event, error) {
 		SELECT head,0 FROM sessions WHERE id=?
 		UNION ALL SELECT e.parent_id,b.depth+1 FROM events e JOIN branch b ON e.id=b.id
 		WHERE e.parent_id<>''
-	) SELECT `+s.eventColumns()+`
+	) SELECT `+eventColumns+`
 		FROM branch b JOIN events e ON b.id=e.id
 		WHERE e.kind=? ORDER BY b.depth LIMIT 1`, sid, kind))
 }
@@ -853,7 +741,7 @@ func (s *Store) eventBranch(anchor, id string, previous []Event) ([]Event, error
 	path, err := queryEvents(s.db, `WITH RECURSIVE branch(id,depth) AS (`+anchor+`
 		UNION ALL SELECT e.parent_id,b.depth+1 FROM events e JOIN branch b ON e.id=b.id
 		WHERE e.parent_id<>'' AND b.id IS NOT ?
-	) SELECT `+s.eventColumns()+`
+	) SELECT `+eventColumns+`
 		FROM branch b JOIN events e ON b.id=e.id ORDER BY b.depth DESC`, id, previousHead)
 	if err == nil && len(path) != 0 && path[0].ID == previousHead {
 		// Reuse the prefix only if the current head descends from it.
@@ -886,8 +774,25 @@ func (s *Store) MoveHead(sid, id string) error {
 			return ErrNotFound
 		}
 	}
-	_, err := s.db.Exec("UPDATE sessions SET head=? WHERE id=?", optionalStoreText(id, s.nullable.head), sid)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	head := optionalStoreText(id)
+	changed, err := tx.Exec("UPDATE sessions SET head=? WHERE id=? AND head IS NOT ?", head, sid, head)
+	if err != nil {
+		return err
+	}
+	if n, err := changed.RowsAffected(); err != nil {
+		return err
+	} else if n > 0 {
+		// Moving the branch can hide completed actions even if the prompt stays reachable.
+		if _, err := tx.Exec("UPDATE ada_activity SET anchor='' WHERE session=? AND anchor<>''", sid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ResolveEvent accepts a full identifier, a prefix or the suffix printed by log.
@@ -895,7 +800,7 @@ func (s *Store) ResolveEvent(id string) (Event, error) {
 	if len(id) < 4 {
 		return Event{}, ErrNotFound
 	}
-	query := "SELECT " + s.eventColumns() + " FROM events e WHERE "
+	query := "SELECT " + eventColumns + " FROM events e WHERE "
 	event, err := scanEvent(s.db.QueryRow(query+"id=?", id))
 	if !errors.Is(err, ErrNotFound) {
 		return event, err
@@ -906,7 +811,7 @@ func (s *Store) ResolveEvent(id string) (Event, error) {
 func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 	var e Event
 	var payload string
-	err := row.Scan(&e.ID, &e.Parent, &e.Session, &e.Time, &e.Kind, &e.TokensIn, &e.TokensOut, &e.Tainted, &payload, &e.PluginID, &e.snapshotReferences)
+	err := row.Scan(&e.ID, &e.Parent, &e.Session, &e.Time, &e.Kind, &e.TokensIn, &e.TokensOut, &e.Tainted, &payload, &e.PluginID)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -936,17 +841,13 @@ func mcpCatalogRange(key string) (first, end string) {
 	return key, key + "\x00"
 }
 
-func (s *Store) latestMCPCatalog() string {
-	// Earlier Ada builds kept one batch per credential. Select the newest
-	// batch before checking its scope so old public rows cannot resurface.
-	return " FROM " + s.mcpCatalog + ` WHERE scope_key=(
-		SELECT scope_key FROM ` + s.mcpCatalog + ` WHERE scope_key>=? AND scope_key<?
+const latestMCPCatalog = ` FROM ada_mcp_catalog WHERE scope_key=(
+		SELECT scope_key FROM ada_mcp_catalog WHERE scope_key>=? AND scope_key<?
 		ORDER BY fetched_ns DESC, scope_key LIMIT 1)`
-}
 
 func (s *Store) mcpTools(key string, includeExpired bool) ([]wire.Tool, error) {
 	first, end := mcpCatalogRange(key)
-	rows, err := s.db.Query("SELECT name,description,schema"+s.latestMCPCatalog()+`
+	rows, err := s.db.Query("SELECT name,description,schema"+latestMCPCatalog+`
 		AND (scope_key=? OR cache_scope='public') AND (? OR expires_ns=0 OR expires_ns>?) ORDER BY name`,
 		first, end, key, includeExpired, time.Now().UnixNano())
 	if err != nil {
@@ -970,20 +871,20 @@ func (s *Store) mcpToolSchema(ctx context.Context, key, name string) wire.Object
 	// Expiry controls discovery. A known tool can still use its cached routing schema.
 	first, end := mcpCatalogRange(key)
 	var schema string
-	_ = s.db.QueryRowContext(ctx, "SELECT schema"+s.latestMCPCatalog()+" AND (scope_key=? OR cache_scope='public') AND name=?",
+	_ = s.db.QueryRowContext(ctx, "SELECT schema"+latestMCPCatalog+" AND (scope_key=? OR cache_scope='public') AND name=?",
 		first, end, key, name).Scan(&schema)
 	return wire.ParseExact([]byte(schema))
 }
 
 func (s *Store) DropMCPCatalog(key string) error {
 	first, end := mcpCatalogRange(key)
-	_, err := s.db.Exec("DELETE FROM "+s.mcpCatalog+" WHERE scope_key>=? AND scope_key<?", first, end)
+	_, err := s.db.Exec("DELETE FROM ada_mcp_catalog WHERE scope_key>=? AND scope_key<?", first, end)
 	return err
 }
 
 func (s *Store) MCPToolCount(prefix string) (count int) {
 	first, end := mcpCatalogRange(prefix)
-	_ = s.db.QueryRow("SELECT COUNT(*)"+s.latestMCPCatalog(), first, end).Scan(&count)
+	_ = s.db.QueryRow("SELECT COUNT(*)"+latestMCPCatalog, first, end).Scan(&count)
 	return count
 }
 
@@ -994,7 +895,7 @@ func (s *Store) SaveMCPCatalog(ctx context.Context, name, key string, c plane.Ca
 	}
 	defer tx.Rollback()
 	first, end := mcpCatalogRange(key)
-	if _, err = tx.ExecContext(ctx, "DELETE FROM "+s.mcpCatalog+" WHERE scope_key>=? AND scope_key<?", first, end); err != nil {
+	if _, err = tx.ExecContext(ctx, "DELETE FROM ada_mcp_catalog WHERE scope_key>=? AND scope_key<?", first, end); err != nil {
 		return err
 	}
 	now := time.Now().UnixNano()
@@ -1008,7 +909,7 @@ func (s *Store) SaveMCPCatalog(ctx context.Context, name, key string, c plane.Ca
 		}
 	}
 	for _, t := range c.Tools {
-		_, err = tx.ExecContext(ctx, "INSERT INTO "+s.mcpCatalog+" VALUES(?,?,?,?,?,?,?,?)", name, key, t.Name, t.Description, wire.JSON(t.Schema), now, expires, c.Scope)
+		_, err = tx.ExecContext(ctx, "INSERT INTO ada_mcp_catalog VALUES(?,?,?,?,?,?,?,?)", name, key, t.Name, t.Description, wire.JSON(t.Schema), now, expires, c.Scope)
 		if err != nil {
 			return err
 		}

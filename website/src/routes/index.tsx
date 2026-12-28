@@ -24,7 +24,7 @@ const examples = [
     label: "Shell", hash: "cli",
     icon: "┌──────┐\n│ >_   │\n└──────┘",
     description: "Run one task. Read the answer on stdout and follow tool activity on stderr.",
-    code: 'ada -p "Explain this repository"',
+    code: 'ada -p "Summarize the meeting notes"',
   },
   {
     label: "CI", hash: "ci",
@@ -41,7 +41,7 @@ function Home() {
       <section className="hero">
         <div className="intro">
           <h1><span>Headless</span><br />Agent<span className="cursor" aria-hidden="true" /></h1>
-          <p>Run Ada locally from your shell, connect your ADE over ACP, or stream JSON events to CI.</p>
+          <p>Research a question, organize files or write code. Run Ada locally from your shell or connect your app.</p>
           <Install />
           <Link className="start" to="/docs/$slug" params={{ slug: "getting-started" }} hash="first-run">
             Connect a model <span aria-hidden="true">→</span>

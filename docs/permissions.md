@@ -29,7 +29,14 @@ Sending secrets or private code outside the project, and turning off ada's own r
 
 A blocked call doesn't run. The agent gets the reason and looks for another way. During a turn, ada asks you after 3 consecutive blocks or 20 total blocks. Approving the call resumes auto mode. If the reviewer fails or gives no verdict, ada asks you too. Ada denies calls that need confirmation when it has no interactive terminal or the CLI output format is `json` or `stream-json`.
 
-The reviewer runs in two stages — a fast `low`-effort check, followed by a `medium`-effort closer look only when flagged — on one mid-tier model per provider, whatever model the session uses, and on the session's own provider so the same key works:
+Set `model_routes.decision` in your [user configuration](tasks.md#model-routing) to choose a reviewer. This setting takes precedence over `auto_mode.model`. Both kinds of reviewer can allow the action, block it or leave the decision to you.
+
+- **Reasoning models** such as `openai/gpt-6.1-terra` receive the review policy and transcript as a chat request. A fast first pass can approve the action. A flagged or unclear answer gets a second review from the same model.
+- **Decision models** receive a single structured choice question with the policy and transcript. Ada uses the returned choice directly. Missing or malformed answers require confirmation.
+
+For [Jev through TypeSafe](https://docs.typesafe.ai/primitives/choice), set `TYPESAFE_API_KEY` and use `typesafeai/jev` for `jev-latest`, or pin a version such as `typesafeai/jev-1.14.0`. For [Jev through OpenRouter](https://openrouter.ai/docs/guides/community/jev), set `OPENROUTER_API_KEY` and use `openrouter/typesafe/jev-1.14`. A custom provider can select `api` as `typesafe-system-one` or `decisions`. Ada appends `/systemone` or `/decisions` to its `base_url`.
+
+Without an explicit reviewer, Ada chooses a default using the session provider.
 
 | Session provider | Reviewer |
 |---|---|
@@ -38,7 +45,8 @@ The reviewer runs in two stages — a fast `low`-effort check, followed by a `me
 | Google | Gemini Flash (latest) |
 | DeepSeek | DeepSeek V4.1 Flash |
 | anything else | the session's model |
- Its cost counts towards the turn and `budget_usd`. Configure it in your own config (a repository's `.ada/config.json` can't):
+
+Reviewer usage counts toward the turn. Reported costs or configured prices count toward `budget_usd`. Add the following settings to your own config to customize review rules.
 
 ```json
 { "auto_mode": {

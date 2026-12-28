@@ -521,14 +521,12 @@ func TestCompactionCountsStoredResultAndTextEvents(t *testing.T) {
 }
 
 func TestResumedToolAttachmentsUseSameCompactionBudget(t *testing.T) {
-	legacy := `,"media":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1hZ2U="}}]`
 	for _, fixture := range []struct {
 		name, attachments string
 		estimate          int
 	}{
-		{"legacy duplicate", `,"images":[{"media_type":"image/png","data":"aW1hZ2U="}]` + legacy, 9618},
-		{"recoverable image", `,"images":[{}],"attachments":[false]` + legacy, 9618},
-		{"legacy metadata only", `,"media":[{"type":"text","text":"Unused old metadata."}]`, 8018},
+		{"image", `,"images":[{"media_type":"image/png","data":"aW1hZ2U="}]`, 9618},
+		{"no attachment", "", 8018},
 	} {
 		for _, prompt := range []string{"Continue.", "/compact"} {
 			t.Run(fixture.name+"/"+prompt, func(t *testing.T) {
@@ -539,7 +537,7 @@ func TestResumedToolAttachmentsUseSameCompactionBudget(t *testing.T) {
 						c.CompactThreshold = 15_000
 					}
 				})
-				checkpoint := Checkpoint{Format: legacyCheckpointFormat, Version: 3, Session: CheckpointSession{
+				checkpoint := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Session: CheckpointSession{
 					Session: Session{ID: "s_saved", Head: "e_result"},
 					Events: []Event{
 						{ID: "e_prompt", Kind: "user", Payload: json.RawMessage(`{"text":"Inspect the saved chart."}`)},
@@ -643,7 +641,7 @@ func TestImportedCompactionKeepsItsHistoryBoundary(t *testing.T) {
 		c.Titles = false
 	})
 	k.llm.record = filepath.Join(dir, "requests.jsonl")
-	checkpoint := Checkpoint{Format: checkpointFormat, Version: 3, Session: CheckpointSession{
+	checkpoint := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Session: CheckpointSession{
 		Session: Session{ID: "s_fixture", Head: "e_summary", CWD: dir},
 		Events: []Event{
 			{ID: "e_old", Kind: "user", Payload: json.RawMessage(`{"text":"History already summarized."}`)},

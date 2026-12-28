@@ -128,7 +128,7 @@ func normalizePluginOptionNumbers(value any) any {
 			v[index] = normalizePluginOptionNumbers(child)
 		}
 	case json.Number:
-		// Oi's config JSON writer emits positive zero for negatives that parse as zero.
+		// Ada's config JSON writer emits positive zero for negatives that parse as zero.
 		if strings.HasPrefix(v.String(), "-") {
 			if number, err := v.Float64(); err == nil && number == 0 {
 				return json.Number("0")
@@ -139,6 +139,9 @@ func normalizePluginOptionNumbers(value any) any {
 }
 
 type Config struct {
+	Routes            ModelRoutes             `json:"model_routes"`
+	Task              TaskOptions             `json:"task"`
+	CacheReads        bool                    `json:"cache_reads"`
 	AutoReview        AutoReview              `json:"auto_mode"`
 	WebFetch          WebFetchConfig          `json:"web_fetch"`
 	WebSearch         WebSearchConfig         `json:"web_search"`
@@ -437,6 +440,31 @@ func (c *Config) decodeDocument(data []byte, trusted bool, ruleBase string) erro
 		}
 	}
 	c.Model = cmp.Or(configString(fields["model"]), c.Model)
+	if trusted {
+		if raw := fields["model_routes"]; raw != nil {
+			if err := json.Unmarshal(raw, &c.Routes); err != nil {
+				return fmt.Errorf("model_routes: %w", err)
+			}
+			for i, ref := range c.Routes.Fallback {
+				if strings.TrimSpace(ref) == "" {
+					return fmt.Errorf("model_routes.fallback[%d] needs a model ID", i)
+				}
+			}
+			if c.Routes.Main != "" {
+				c.Model = c.Routes.Main
+			}
+		}
+		if raw := fields["task"]; raw != nil {
+			if err := json.Unmarshal(raw, &c.Task); err != nil {
+				return fmt.Errorf("task: %w", err)
+			}
+		}
+		if raw := fields["cache_reads"]; raw != nil {
+			if err := json.Unmarshal(raw, &c.CacheReads); err != nil {
+				return err
+			}
+		}
+	}
 	legacyProvider := configString(fields["provider"])
 	if legacyProvider == "mock" {
 		c.provider = legacyProvider
@@ -537,6 +565,13 @@ func (c *Config) decodeDocument(data []byte, trusted bool, ruleBase string) erro
 			return fmt.Errorf("unknown sandbox mode %q", value)
 		}
 		c.Sandbox = mode
+	}
+	if trusted {
+		for _, raw := range configArray(fields["workspaces"]) {
+			if path := configString(raw); path != "" {
+				c.WriteRoots = append(c.WriteRoots, path)
+			}
+		}
 	}
 	for _, raw := range configArray(fields["write_roots"]) {
 		if configKind(raw) == '"' {

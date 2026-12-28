@@ -1,7 +1,6 @@
 package ada
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -88,10 +87,6 @@ func TestOpenReadOnlySessionStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A database created by Oi gets Ada's extra tables when Ada first opens it for writing.
-	if _, err := store.db.Exec("DROP TABLE ada_mcp_catalog"); err != nil {
-		t.Fatal(err)
-	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -140,11 +135,7 @@ func TestOpenStoreConcurrentInitialization(t *testing.T) {
 				<-start
 				store, err := OpenStore(path)
 				if err == nil {
-					var version int
-					err = store.db.QueryRow("PRAGMA user_version").Scan(&version)
-					if err == nil && version != 4 {
-						err = fmt.Errorf("schema version = %d, want 4 for Oi v0.1.22", version)
-					}
+					_, err = store.NewSession(dir)
 					if closeErr := store.Close(); err == nil {
 						err = closeErr
 					}
@@ -173,7 +164,7 @@ func TestSessionCostUsesNumericUsageAcrossArchivedBranches(t *testing.T) {
 		}))}
 	}
 	cp := Checkpoint{
-		Format: checkpointFormat, Version: 3,
+		Format: checkpointFormat, Version: checkpointVersion,
 		Session: CheckpointSession{
 			Session: Session{ID: "s_cost", Head: "e_summary"},
 			Events: []Event{
@@ -213,7 +204,7 @@ func TestImportedPromptRetryUsesOriginalMessageID(t *testing.T) {
 	defer store.Close()
 	const payload = `{"text":"Saved message","key":"fixture-digest"}`
 	cp := Checkpoint{
-		Format: checkpointFormat, Version: 3,
+		Format: checkpointFormat, Version: checkpointVersion,
 		Session: CheckpointSession{
 			Session: Session{ID: "s_fixture", Head: "e_second"},
 			Events: []Event{
@@ -228,187 +219,6 @@ func TestImportedPromptRetryUsesOriginalMessageID(t *testing.T) {
 	}
 	if mid, err := store.promptByKey(t.Context(), id, "fixture-digest"); err != nil || mid != "e_first" {
 		t.Fatalf("retry resolved to %q, error %v", mid, err)
-	}
-}
-
-func TestOpenEarlierOiStores(t *testing.T) {
-	const original = `
-		CREATE TABLE sessions (id TEXT PRIMARY KEY, created_ns INTEGER NOT NULL, head TEXT,
-			cwd TEXT NOT NULL, title TEXT NOT NULL DEFAULT '');
-		CREATE TABLE events (id TEXT PRIMARY KEY, parent_id TEXT REFERENCES events(id), session_id TEXT NOT NULL,
-			ts_ns INTEGER NOT NULL, kind TEXT NOT NULL, plugin_id TEXT, tokens_in INTEGER DEFAULT 0,
-			tokens_out INTEGER DEFAULT 0, tainted INTEGER DEFAULT 0, payload BLOB NOT NULL);
-		CREATE TABLE mcp_catalog (server TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
-			schema TEXT NOT NULL, fetched_ns INTEGER NOT NULL, PRIMARY KEY(server,name));
-		INSERT INTO sessions (id,created_ns,head,cwd,title) VALUES ('s_saved',10,'e_saved',?,'Saved session');
-		INSERT INTO events (id,session_id,ts_ns,kind,payload) VALUES ('e_saved','s_saved',10,'user','{"text":"Saved prompt"}');
-		INSERT INTO mcp_catalog VALUES ('example','saved_tool','Saved tool','{}',10);
-	`
-	migrations := []string{
-		`ALTER TABLE sessions ADD COLUMN parent_session TEXT;
-		 ALTER TABLE sessions ADD COLUMN spawn_event TEXT;
-		 ALTER TABLE sessions ADD COLUMN agent TEXT;
-		 CREATE INDEX idx_sessions_parent ON sessions(parent_session);`,
-		`CREATE TABLE blobs (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, data BLOB NOT NULL);`,
-		`CREATE TABLE projects (path TEXT PRIMARY KEY, added_ns INTEGER NOT NULL, removed INTEGER NOT NULL DEFAULT 0);`,
-	}
-	for version := range len(migrations) + 1 {
-		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "oi.db")
-			fixture, err := sql.Open("sqlite", path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer fixture.Close()
-			if _, err := fixture.Exec(original+strings.Join(migrations[:version], "")+fmt.Sprintf("PRAGMA user_version=%d", version), dir); err != nil {
-				t.Fatal(err)
-			}
-			store, err := OpenStore(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer store.Close()
-
-			var upgraded int
-			if err := store.db.QueryRow("PRAGMA user_version").Scan(&upgraded); err != nil || upgraded != 4 {
-				t.Fatalf("schema version = %d, error = %v, want 4", upgraded, err)
-			}
-			cp, err := store.Checkpoint("s_saved")
-			if err != nil || cp.Session.Session.Head != "e_saved" || len(cp.Session.Events) != 1 ||
-				wire.Parse(string(cp.Session.Events[0].Payload))["text"] != "Saved prompt" {
-				t.Fatalf("migrated checkpoint = %+v, %v", cp, err)
-			}
-			var tool, scope, authHash string
-			var expires int
-			if err := fixture.QueryRow(`SELECT name,expires_ns,cache_scope,auth_hash FROM mcp_catalog`).Scan(&tool, &expires, &scope, &authHash); err != nil ||
-				tool != "saved_tool" || expires != 0 || scope != "" || authHash != "" {
-				t.Fatalf("migrated catalog = %q, %d, %q, %q, %v", tool, expires, scope, authHash, err)
-			}
-			child, err := store.NewChild(dir, "s_saved", "e_saved", "explore")
-			if err != nil {
-				t.Fatal(err)
-			}
-			children, err := store.Children("s_saved")
-			if err != nil || len(children) != 1 || children[0].ID != child.ID || children[0].SpawnEvent != "e_saved" || children[0].Agent != "explore" {
-				t.Fatalf("children after migration = %+v, %v", children, err)
-			}
-		})
-	}
-}
-
-func TestOpenOiStore(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "oi.db")
-	fixture, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = fixture.Close() })
-	_, err = fixture.Exec(`
-		PRAGMA user_version = 4;
-		CREATE TABLE sessions (
-			id TEXT PRIMARY KEY, created_ns INTEGER NOT NULL, head TEXT,
-			cwd TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
-			parent_session TEXT, spawn_event TEXT, agent TEXT
-		);
-		CREATE TABLE events (
-			id TEXT PRIMARY KEY, parent_id TEXT REFERENCES events(id), session_id TEXT NOT NULL,
-			ts_ns INTEGER NOT NULL, kind TEXT NOT NULL, plugin_id TEXT, tokens_in INTEGER DEFAULT 0,
-			tokens_out INTEGER DEFAULT 0, tainted INTEGER DEFAULT 0, payload BLOB NOT NULL
-		);
-		CREATE TABLE projects (path TEXT PRIMARY KEY, added_ns INTEGER NOT NULL, removed INTEGER NOT NULL DEFAULT 0);
-		CREATE TABLE mcp_catalog (
-			server TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, schema TEXT NOT NULL,
-			fetched_ns INTEGER NOT NULL, expires_ns INTEGER NOT NULL DEFAULT 0,
-			cache_scope TEXT NOT NULL DEFAULT '', auth_hash TEXT NOT NULL DEFAULT '', PRIMARY KEY(server,name)
-		);
-		INSERT INTO sessions (id, created_ns, head, cwd) VALUES ('s_old', 10, 'e_old', ?), ('s_empty', 20, NULL, ?);
-		INSERT INTO events (id, session_id, ts_ns, kind, payload) VALUES ('e_old', 's_old', 10, 'user', '{"text":"An Oi prompt"}');
-		INSERT INTO projects (path, added_ns) VALUES (?, 40);
-		INSERT INTO mcp_catalog (server,name,description,schema,fetched_ns,cache_scope,auth_hash)
-			VALUES ('example','old_tool','Fixture tool','{}',10,'private','fixture-hash');`, dir, dir, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := OpenStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	ctx := t.Context()
-	const payload = `{"text":"An Ada prompt"}`
-	sessions, err := store.List(dir, "", 10)
-	if err != nil || len(sessions) != 2 || sessions[0].ID != "s_old" || sessions[0].Head != "e_old" || sessions[1].Head != "" {
-		t.Fatalf("Oi sessions = %+v, %v", sessions, err)
-	}
-	continued, err := store.Append(ctx, "s_old", "user", wire.Parse(payload), 0, 0, false)
-	if err != nil || continued.Parent != "e_old" {
-		t.Fatalf("continue Oi session = %+v, %v", continued, err)
-	}
-	var noPlugin bool
-	if err := fixture.QueryRow("SELECT plugin_id IS NULL FROM events WHERE id=?", continued.ID).Scan(&noPlugin); err != nil || !noPlugin {
-		t.Fatalf("absent plugin in the shared store = %v, error %v", noPlugin, err)
-	}
-	if events, err := store.Events("s_old", true); err != nil || len(events) != 2 || events[0].ID != "e_old" || events[1].ID != continued.ID {
-		t.Fatalf("Oi branch = %+v, %v", events, err)
-	}
-	if _, err := store.Append(ctx, "s_empty", "user", wire.Parse(payload), 0, 0, false); err != nil {
-		t.Fatalf("continue empty Oi session: %v", err)
-	}
-	checkEmptySessionFields := func(id string) {
-		t.Helper()
-		var empty bool
-		if err := fixture.QueryRow(`SELECT head IS NULL AND parent_session IS NULL AND spawn_event IS NULL AND agent IS NULL
-			FROM sessions WHERE id=?`, id).Scan(&empty); err != nil || !empty {
-			t.Fatalf("absent session fields for %s = %v, error %v", id, empty, err)
-		}
-	}
-	if err := store.MoveHead("s_empty", ""); err != nil {
-		t.Fatal(err)
-	}
-	checkEmptySessionFields("s_empty")
-	if _, err := store.Import(ctx, Checkpoint{Format: checkpointFormat, Version: 3, Session: CheckpointSession{
-		Session: Session{ID: "s_import_empty", CWD: dir},
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	checkEmptySessionFields("s_import_empty")
-	newSession, err := store.NewSession(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkEmptySessionFields(newSession.ID)
-	abandoned, err := store.Append(ctx, newSession.ID, "user", wire.Parse(payload), 0, 0, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.abandonPrompt(ctx, abandoned); err != nil {
-		t.Fatal(err)
-	}
-	checkEmptySessionFields(newSession.ID)
-	cp := Checkpoint{Format: checkpointFormat, Version: 3, Session: CheckpointSession{
-		Session: Session{ID: "s_import", CWD: dir, Head: "e_import_leaf"},
-		Events: []Event{
-			{ID: "e_import_leaf", Parent: "e_import_root", Kind: "user", Payload: []byte(payload)},
-			{ID: "e_import_root", Kind: "user", Payload: []byte(payload)},
-		},
-	}}
-	if _, err := store.Import(ctx, cp); err != nil {
-		t.Fatalf("import a checkpoint into the Oi store: %v", err)
-	}
-	if events, err := store.Events("s_import", true); err != nil || len(events) != 2 || events[0].ID != "e_import_root" || events[1].ID != "e_import_leaf" {
-		t.Fatalf("imported branch = %+v, %v", events, err)
-	}
-	if err := store.SaveMCPCatalog(ctx, "example", "scope", plane.Catalog{Tools: []wire.Tool{{Name: "new_tool"}}}); err != nil {
-		t.Fatal(err)
-	}
-	if tools, err := store.MCPTools("scope"); err != nil || len(tools) != 1 || tools[0].Name != "new_tool" {
-		t.Fatalf("Ada cache in Oi store = %+v, %v", tools, err)
-	}
-	var oldTool, authHash string
-	if err := fixture.QueryRow("SELECT name,auth_hash FROM mcp_catalog WHERE server='example'").Scan(&oldTool, &authHash); err != nil || oldTool != "old_tool" || authHash != "fixture-hash" {
-		t.Fatalf("Oi cache = %q, %q, %v", oldTool, authHash, err)
 	}
 }
 
@@ -450,8 +260,8 @@ func TestMCPCatalogPublicScopeSurvivesCredentialChange(t *testing.T) {
 	check(otherKey, "other", false)
 
 	save(newKey, "private", "lookup_private", nil)
-	// Simulate an older cache that kept its earlier public batch after a refresh.
-	if _, err := store.db.Exec("INSERT INTO "+store.mcpCatalog+" VALUES(?,?,?,?,?,?,?,?)",
+	// A stale public batch must not expose tools hidden by a newer private batch.
+	if _, err := store.db.Exec("INSERT INTO ada_mcp_catalog VALUES(?,?,?,?,?,?,?,?)",
 		"fixture", oldKey, "lookup", "", `{}`, 1, 0, "public"); err != nil {
 		t.Fatal(err)
 	}
@@ -473,37 +283,4 @@ func TestMCPCatalogPublicScopeSurvivesCredentialChange(t *testing.T) {
 	}
 	check(newKey, "", true)
 	check(otherKey, "other", false)
-}
-
-func TestStoreWritesRequiredFieldsInEarlierAdaDatabases(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "legacy.db")
-	fixture, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer fixture.Close()
-	if _, err := fixture.Exec(`
-		CREATE TABLE sessions (id TEXT PRIMARY KEY, created_ns INTEGER NOT NULL, head TEXT NOT NULL,
-			cwd TEXT NOT NULL, title TEXT NOT NULL, parent_session TEXT NOT NULL, spawn_event TEXT NOT NULL, agent TEXT NOT NULL);
-		CREATE TABLE events (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, session_id TEXT NOT NULL,
-			ts_ns INTEGER NOT NULL, kind TEXT NOT NULL, plugin_id TEXT NOT NULL,
-			tokens_in INTEGER, tokens_out INTEGER, tainted INTEGER, payload BLOB NOT NULL);`); err != nil {
-		t.Fatal(err)
-	}
-	store, err := OpenStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	session, err := store.NewSession(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Append(t.Context(), session.ID, "user", wire.Object{"text": "Continue"}, 0, 0, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.MoveHead(session.ID, ""); err != nil {
-		t.Fatal(err)
-	}
 }

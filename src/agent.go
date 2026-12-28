@@ -1,6 +1,7 @@
 package ada
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -182,8 +183,8 @@ func history(path []Event) []wire.Message {
 	return b.messages
 }
 
-const basePrompt = "You are Ada, a coding agent working in the user's repository through a terminal harness.\n" +
-	"Work autonomously: inspect the code, make focused changes, and verify them (build, run, test) before you report back. Use edit/write for file changes so diffs can be reviewed and rewound. Keep the final reply short: what changed, how you verified it, anything left open."
+const basePrompt = "You are Ada, an agent working on the user's task in a local workspace.\n" +
+	"Choose tools and verification appropriate to the task. Preserve constraints and cite sources when relevant. For file changes use edit/write so edits can be reviewed and rewound. Verify code changes with focused tests. Report the result and any unresolved issues."
 
 const subagentPrompt = "You are an Ada sub-agent: a parent agent delegated one task to you. The parent sees only your final message, not your tool calls or intermediate output, and you cannot ask it or the user questions. Work autonomously with the tools you have. Finish with a self-contained report: what you found (with file paths and line numbers), what you changed, how you verified it, and anything unresolved."
 
@@ -197,7 +198,7 @@ func (k *Kernel) systemPrompt(scope Scope) string {
 		b.WriteString(subagentPrompt)
 	}
 	b.WriteString("\n\n" + taintPolicy)
-	b.WriteString("\n\nUse grep/glob to search (respects .gitignore and permissions); bash for builds, tests, git. Call tool_search to load more tools (web, plugin, MCP; callable next turn). Use codemode to chain calls, loop, or filter output in one step.")
+	b.WriteString("\n\nUse grep/glob to search (respects .gitignore and permissions); bash for builds, tests, git. Call tool_search to load more tools (history_search for earlier messages, web, plugin, MCP; callable next turn). Use codemode to chain calls, loop, or filter output in one step.")
 
 	start := time.Now()
 	if s.Session.Created > 0 {
@@ -227,6 +228,9 @@ func (k *Kernel) systemPrompt(scope Scope) string {
 	if runtime.GOOS == "windows" || shell != "bash" {
 		fmt.Fprintf(&b, "shell: %s\n", shell)
 	}
+	if roots := s.Config.configuredWriteRoots(); len(roots) > 0 {
+		fmt.Fprintf(&b, "additional workspaces: %s\n", wire.JSON(roots))
+	}
 	fmt.Fprintf(&b, "limits: max_steps=%d", s.Config.MaxSteps)
 	if s.Config.BudgetUSD > 0 {
 		fmt.Fprintf(&b, ", budget=$%.2f", s.Config.BudgetUSD)
@@ -252,7 +256,7 @@ func (k *Kernel) systemPrompt(scope Scope) string {
 		set.appendPrompts(&b)
 	}
 	if s.Instructions != "" {
-		fmt.Fprintf(&b, "\n\n<agent-profile name=\"%s\">\n%s\n</agent-profile>", s.Session.Agent, s.Instructions)
+		fmt.Fprintf(&b, "\n\n<agent-profile name=\"%s\">\n%s\n</agent-profile>", cmp.Or(s.profileName, s.Session.Agent), s.Instructions)
 	}
 	return b.String()
 }

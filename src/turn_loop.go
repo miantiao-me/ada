@@ -67,7 +67,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 			ready := make(chan struct{})
 			var parentResponse <-chan struct{}
 			if !waiting && s.turnEvents != nil && k.llm.mock != nil {
-				// Oi queues the parent's immediate response before the child can post its completion.
+				// Ada queues the parent's immediate response before the child can post its completion.
 				scope.modelResponseDone = make(chan struct{})
 				parentResponse = scope.modelResponseDone
 			}
@@ -176,9 +176,85 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 			}
 		}
 	}
+	task := TaskOptions{}
+	if s.Depth == 0 && !reportTurn {
+		p.Task = p.Task.WithDefaults(cfg.Task)
+		if p.Recover {
+			if err := k.prepareRecovery(&s, &p); err != nil {
+				return fail(err)
+			}
+		}
+		task = p.Task
+	}
+	schema, schemaErr := task.validate()
+	if schema != nil {
+		defer func() {
+			if r.IsError || r.Stop == "cancelled" {
+				r.Text = ""
+				return
+			}
+			if r.Stop != "end_turn" || r.Text == "" {
+				r.Text = ""
+				if r.Stop == "max_steps" {
+					r.IsError, r.Error = true, "step budget exhausted before a valid structured answer"
+				} else {
+					r = fail(errors.New("task ended without a valid structured answer"))
+				}
+			}
+		}()
+	}
+	if schemaErr != nil {
+		return fail(fmt.Errorf("task: %w", schemaErr))
+	}
+	if s.Depth == 0 && !reportTurn && s.task != nil {
+		s.task.options = task
+		if task.BudgetUSD > 0 {
+			s.task.options.BudgetUSD = tighter(task.BudgetUSD, cfg.BudgetUSD)
+		}
+		if task.TimeoutMS > 0 {
+			s.task.deadline = time.Now().Add(time.Duration(task.TimeoutMS) * time.Millisecond)
+		}
+	}
+	if s.task != nil && !s.task.deadline.IsZero() {
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadline(ctx, s.task.deadline)
+		defer stop()
+		defer func() {
+			if ctx.Err() == context.DeadlineExceeded {
+				r.Stop = "budget"
+				r.IsError = true
+				r.Error = "task timeout"
+			}
+		}()
+	}
 	started := time.Now()
 	k.loadPlugins(ctx, &s)
 	scope.livePlugins = s.livePlugins
+	if s.host != nil {
+		for name := range s.host.defs {
+			if k.plugin(s, name) != nil {
+				return fail(fmt.Errorf("host tool conflicts with plugin: %s", name))
+			}
+		}
+	}
+	if task.Profile != "" {
+		s.sessionModel = cfg.Model
+	}
+	if err := s.applyProfile(task.Profile); err != nil {
+		return fail(err)
+	}
+	cfg = s.Config
+	cfg.MaxSteps = tighter(cfg.MaxSteps, task.MaxSteps)
+	cfg.BudgetUSD = tighter(cfg.BudgetUSD, task.BudgetUSD)
+	if p.claim != nil {
+		if err := p.claim.policy.restrict(&s, &cfg); err != nil {
+			return fail(err)
+		}
+	}
+	if p.Recover {
+		p.Text = "Continue the interrupted task from its saved progress. Check completed results and do not repeat completed actions."
+	}
+
 	if s.Emit != nil {
 		if err := k.mcpConfig.takeProjectError(k.scopeMCPProject(s)); err != nil {
 			s.Update(Update{Kind: "notice", Text: s.redact(fmt.Sprintf("MCP servers of %s not loaded: %s", s.Session.CWD, err)), IsError: true})
@@ -199,6 +275,18 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 		cfg.Model = cfg.discoverGrokBuildModel(ctx, cfg.Model)
 	}
 	s.Config, scope.Config, r.Model = cfg, cfg, cfg.Model
+	if s.Depth == 0 && !reportTurn && s.activity != nil {
+		// Reports start with fresh turn state, but retain the originating task's restrictions.
+		mode := s.permissionMode()
+		k.mu.Lock()
+		saved := s.activity.scope
+		saved.Config = cfg
+		saved.permissionCeiling = mode
+		saved.AllowedTools, saved.denyAgentSpawn = s.AllowedTools, s.denyAgentSpawn
+		saved.Instructions, saved.profileName, saved.sessionModel = s.Instructions, s.profileName, s.sessionModel
+		s.task.reportScope = &saved
+		k.mu.Unlock()
+	}
 	model := modelSettings(cfg, cfg.Model)
 	defer k.trackPluginScope(ctx, s)()
 	if reportTurn || s.fork != nil {
@@ -239,6 +327,17 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 			return fail(err)
 		}
 		k.restoreTools(s, path)
+		if p.Recover {
+			// Saved child reports may have advanced the head. Never adopt a new user turn.
+			newer, err := k.recoveryPoint(s.Session.ID, path)
+			if err != nil {
+				return fail(err)
+			}
+			if newer.anchor != p.claim.anchor {
+				return fail(errors.New("task changed during recovery"))
+			}
+			p.claim = newer
+		}
 	}
 	var compaction compactionState
 	if manualCompaction {
@@ -269,6 +368,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 			return r
 		}
 		r.Stop = "compacted"
+		r.Text = k.LastReport(s.Session.ID)
 		s.Update(Update{Kind: "notice", Text: fmt.Sprintf("compacted (about %d input tokens summarized)", estimate)})
 		return r
 	}
@@ -276,7 +376,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 		k.mu.Lock()
 		if reports != nil && reports.started == nil {
 			// A client may receive another report while handling turn_start.
-			reports.firstStep, s.activity.reports = s.activity.reports, nil
+			reports.firstStep = s.activity.takeReports(s.task)
 		}
 		s.activity.report.ready = true
 		k.mu.Unlock()
@@ -311,8 +411,12 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 	stopFeedback := 0
 	emptyRetries := 0
 	output := outputRecovery{effort: cfg.Effort}
+	var fragments strings.Builder
 	budget := cfg.BudgetUSD
 	warnedBudget := false
+	primaryModel := cfg.Model
+	fallbacks := cfg.Routes.Fallback
+	var tried map[string]bool
 	maxSteps := max(cfg.MaxSteps, 1)
 	limit := maxSteps
 	if s.turnDepth() > 0 {
@@ -338,6 +442,21 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 		}
 		if err = ctx.Err(); err != nil {
 			return fail(err)
+		}
+		if step+1 >= maxSteps && s.Depth == 0 && !reportTurn {
+			// Close admission before consuming the input for the last available request.
+			s.task.seal()
+		}
+		if changed, err := k.applySteering(ctx, s, false); err != nil {
+			return fail(err)
+		} else if changed {
+			fragments.Reset()
+		}
+		if s.task.exhausted() {
+			r.IsError = true
+			r.Stop = "budget"
+			r.Error = "task budget exhausted"
+			return r
 		}
 		for _, task := range k.takeSteering(s.Session.ID) {
 			if _, err := k.Store.Append(ctx, s.Session.ID, "steer", wire.Object{"text": task, "from": "parent"}, 0, 0, false); err != nil {
@@ -369,7 +488,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 				return r
 			}
 		}
-		if step == limit {
+		if step == limit || !s.task.reserveStep() {
 			r.Stop = "max_steps"
 			return r
 		}
@@ -420,6 +539,9 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 		refreshPrompt := func() {
 			plugins := s.withPluginSnapshot()
 			req.System, req.Tools = k.systemPrompt(plugins), k.tools(ctx, plugins)
+			if schema != nil {
+				req.System += "\nReturn only a JSON document matching this schema as your final answer (no Markdown): " + string(task.Schema)
+			}
 		}
 		loadHistory := func() error {
 			events, err := k.Store.headPath(s.Session.ID, path)
@@ -430,6 +552,17 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 			path = events
 			s.state.instructions.restore(path)
 			req.Messages = s.addToolMessages(history(path))
+			if cfg.Routes.Vision != "" && tried == nil {
+				next := primaryModel
+				if hasImages(req.Messages) {
+					next = cfg.Routes.Vision
+				}
+				if cfg.Model != next {
+					s.sessionModel = cmp.Or(s.sessionModel, primaryModel)
+					cfg.Model, s.Config.Model, scope.Config.Model, r.Model = next, next, next, next
+					model = modelSettings(cfg, next)
+				}
+			}
 			refreshPrompt()
 			req.InputEstimate = estimateContext(path, req)
 			return nil
@@ -455,7 +588,14 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 			}
 		}
 		var messageID string
+		emitted := false
 		emit := func(kind, text string) {
+			if (kind == "text" || kind == "thinking") && text != "" {
+				emitted = true
+			}
+			if schema != nil && kind == "text" {
+				return
+			}
 			if !k.canAdvancePrompt(ctx, s) {
 				return
 			}
@@ -536,6 +676,12 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 			if err != nil && k.llm.mock == nil && !s.replay {
 				scope.releaseModelResponse()
 				if next := cfg.recoverGrokBuildModel(ctx, cfg.Model, err); next != cfg.Model {
+					if primaryModel == cfg.Model {
+						primaryModel = next
+					}
+					if s.sessionModel == cfg.Model {
+						s.sessionModel = next
+					}
 					cfg.Model = next
 					s.Config.Model, scope.Config.Model, r.Model = next, next, next
 					model = modelSettings(cfg, next)
@@ -546,6 +692,23 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 			return response, err
 		}
 		res, err := sendModel()
+		for len(fallbacks) > 0 && !emitted && !s.replay && ctx.Err() == nil && transientFailure(err) && !overflow(err) {
+			if tried == nil {
+				tried = map[string]bool{cfg.Model: true}
+			}
+			next := canonicalModelRef(cfg, strings.TrimSpace(fallbacks[0]))
+			fallbacks = fallbacks[1:]
+			if tried[next] {
+				continue
+			}
+			tried[next] = true
+			s.sessionModel = cmp.Or(s.sessionModel, primaryModel)
+			cfg.Model = next
+			s.Config.Model, scope.Config.Model, r.Model = next, next, next
+			model = modelSettings(cfg, next)
+			s.Update(Update{Kind: "notice", Text: "Switching to fallback model " + next})
+			res, err = sendModel()
+		}
 		readyReport()
 		if !k.canAdvancePrompt(ctx, s) {
 			return fail(context.Canceled)
@@ -591,9 +754,31 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 		full, calls, err := k.recordAssistant(ctx, s, res, messageID)
 		if text := strings.TrimSpace(full); text != "" {
 			r.Text = text
+			if schema == nil && len(res.Content) > 1 {
+				var parts []string
+				for _, b := range res.Content {
+					if b.Type == "text" {
+						parts = append(parts, b.Text)
+					}
+				}
+				r.Text = strings.TrimSpace(strings.Join(parts, "\n"))
+			}
 		}
 		if err != nil {
 			return fail(err)
+		}
+		if len(calls) > 0 && s.task.exhausted() {
+			if err := k.recordSkippedCalls(ctx, s, calls, res.InvalidInputs, false, "budget"); err != nil {
+				return fail(err)
+			}
+			r.Stop, r.IsError, r.Error = "budget", true, "task budget exhausted"
+			return r
+		}
+		if len(calls) > 0 && s.Depth == 0 && !reportTurn && s.task.hasInput() {
+			if err := k.recordSkippedCalls(ctx, s, calls, res.InvalidInputs, false, "steer"); err != nil {
+				return fail(err)
+			}
+			continue
 		}
 		if res.Stop == "refusal" {
 			s.Update(Update{Kind: "notice", Text: "the model declined this request (stop_reason: refusal)"})
@@ -604,6 +789,17 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 		}
 		hasText := strings.Trim(full, " \t\r\n") != ""
 		cutOff := res.Stop == "max_tokens"
+		if schema != nil {
+			if len(calls) != 0 {
+				fragments.Reset()
+			} else if cutOff {
+				fragments.WriteString(full)
+			} else if fragments.Len() > 0 {
+				fragments.WriteString(full)
+				full = fragments.String()
+				fragments.Reset()
+			}
+		}
 		if cutOff || wrapReason != "" {
 			var continuationNote string
 			if cutOff {
@@ -632,7 +828,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 		}
 		output.clipped = 0
 		if len(calls) == 0 {
-			if r.Stop != "end_turn" || step+1 >= maxSteps {
+			if r.Stop != "end_turn" || step+1 >= maxSteps && schema == nil {
 				return r
 			}
 			state := recoveryState{attempts: emptyRetries, cancelled: ctx.Err() != nil}
@@ -642,6 +838,15 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 				if err := addNote("Your last response was empty. Continue with the task, or give your final answer."); err != nil {
 					return fail(err)
 				}
+				continue
+			}
+			if s.task.hasInput() && s.hasHook("user_prompt") {
+				scope.releaseReplyCommit()
+				scope.releaseModelResponse()
+			}
+			if more, err := k.applySteering(ctx, s, false); err != nil {
+				return fail(err)
+			} else if more {
 				continue
 			}
 			if stopFeedback < 8 && s.hasHook("stop") {
@@ -665,6 +870,19 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reportTurn
 					}
 					continue
 				}
+			}
+			if more, err := k.applySteering(ctx, s, true); err != nil {
+				return fail(err)
+			} else if more {
+				continue
+			}
+			if schema != nil {
+				if err := checkOutput(schema, full); err != nil {
+					r.Text = ""
+					return fail(fmt.Errorf("output schema: %w", err))
+				}
+				r.Text = full
+				s.Update(Update{Kind: "text", Text: full, MessageID: messageID})
 			}
 			return r
 		}

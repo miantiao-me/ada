@@ -114,3 +114,118 @@ test("only one concurrent resume owns a session and a failed resume can be retri
   assert.equal(updates.at(-1).stopReason, "end_turn")
   for (let i = 0; i < 2; i++) await assert.rejects(ada.resumeSession("missing"), { code: -32002 })
 })
+
+test("host tool approval, task notifications and export", { timeout: 10000 }, async t => {
+  let received
+  const states = []
+  const ada = fixture(t, [{ tool: "lookup", input: { item: "tea" } }, { text: '{"count":3}' }], {
+    tools: { lookup: { description: "Read stock", execute: input => { received = input; return 3 } } },
+    onPermission: () => true,
+  })
+  const off = ada.subscribe(e => { if (e.type === "task") states.push(e.state) })
+  const result = await ada.run("stock", { task: { schema: { type: "object", required: ["count"] } } })
+  off()
+  assert.deepEqual(received, { item: "tea" })
+  assert.equal(JSON.parse(result.text).count, 3)
+  assert.deepEqual(states, ["running", "waiting_permission", "running", "completed"])
+  const session = await ada.resumeSession(result.sessionId)
+  assert.equal(JSON.parse(await session.export("json"))[0].text, "stock")
+  await session.close()
+})
+
+test("steering reaches an active turn without a second prompt", { timeout: 10000 }, async t => {
+  const approval = Promise.withResolvers()
+  const ada = fixture(t, [{ tool: "lookup", input: {} }, { text: "revised" }], {
+    tools: { lookup: { description: "Read data", execute: () => "data" } },
+    onPermission: () => approval.promise,
+  })
+  const session = await ada.createSession()
+  const pending = Promise.withResolvers()
+  const off = ada.subscribe(event => {
+    if (event.type === "task" && event.state === "waiting_permission" && event.sessionId === session.id) pending.resolve()
+  })
+  const turn = Array.fromAsync(session.prompt("start"))
+  await pending.promise
+  off()
+  await session.steer("summarize instead")
+  approval.resolve(false)
+  assert.match(JSON.stringify(await turn), /revised/)
+  assert.match(await session.export(), /summarize instead/)
+  await assert.rejects(session.steer("late"))
+})
+
+test("schema mismatches fail the turn", { timeout: 10000 }, async t => {
+  const ada = fixture(t, [{ text: '{"count":false}' }])
+  await assert.rejects(ada.run("stock", { task: { schema: {
+    type: "object", properties: { count: { type: "integer" } },
+  } } }), /schema/)
+})
+
+test("cancelling a prompt aborts its host tool", { timeout: 10000 }, async t => {
+  const started = Promise.withResolvers()
+  const ada = fixture(t, [{ tool: "wait", input: {} }, { text: "next" }], {
+    tools: { wait: { description: "Wait for cancellation", execute: async (_, { signal }) => {
+      started.resolve(signal)
+      await delay(5000, undefined, { signal })
+    } } },
+    onPermission: () => true,
+  })
+  const session = await ada.createSession()
+  const turn = Array.fromAsync(session.prompt("wait"))
+  const signal = await started.promise
+  session.cancel()
+  assert.equal((await turn).at(-1).stopReason, "cancelled")
+  assert.equal(signal.aborted, true)
+  const next = await Array.fromAsync(session.prompt("continue"))
+  assert.equal(next.find(e => e.type === "text").text, "next")
+})
+
+test("structured answers wait for delegated work and resume clipped JSON", { timeout: 10000 }, async t => {
+  const ada = fixture(t, [
+    { tool: "agent", input: { description: "count", task: "count", background: true } },
+    { agent: "general", text: "42", delay_ms: 80 },
+    { text: '{"n":4', stop_reason: "max_tokens" }, { text: "2}" },
+  ], { mode: "auto" })
+  const result = await ada.run("count", { task: { schema: { type: "object" } } })
+  assert.deepEqual(JSON.parse(result.text), { n: 42 })
+})
+
+test("rejects steering during the last model request", { timeout: 10000 }, async t => {
+  const pending = Promise.withResolvers()
+  const approval = Promise.withResolvers()
+  const ada = fixture(t, [{ tool: "lookup", input: {} }], {
+    tools: { lookup: { description: "Look up", execute: () => "ok" } },
+    onPermission: () => { pending.resolve(); return approval.promise },
+  })
+  const session = await ada.createSession()
+  const turn = Array.fromAsync(session.prompt("start", { task: { max_steps: 1 } }))
+  await pending.promise
+  try {
+    await assert.rejects(session.steer("late"), /no active task/)
+  } finally {
+    approval.resolve(false)
+    await turn
+  }
+})
+
+test("host tool schemas and callbacks preserve large integer IDs", { timeout: 10000 }, async t => {
+  const received = []
+  const ada = fixture(t, [
+    { tool: "lookup", input: { id: JSON.rawJSON("9007199254740992") } },
+    { tool: "lookup", input: { id: JSON.rawJSON("9007199254740993") } },
+    { text: '{"id":9007199254740993}' },
+  ], {
+    tools: { lookup: {
+      description: "Get entry",
+      inputSchema: { type: "object", properties: { id: { const: 9007199254740993n } } },
+      execute: input => { received.push(input.id); return input },
+    } },
+    onPermission: () => true,
+  })
+  const session = await ada.createSession()
+  const events = await Array.fromAsync(session.prompt("lookup"))
+  assert.deepEqual(received, [9007199254740993n])
+  assert.ok(events.some(e => e.type === "tool" && e.tool.status === "completed"
+    && JSON.stringify(e.tool.content).includes("9007199254740993")))
+  assert.equal(events.filter(e => e.type === "text").map(e => e.text).join(""), '{"id":9007199254740993}')
+})

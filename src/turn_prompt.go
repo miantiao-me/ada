@@ -21,9 +21,32 @@ type mcpPromptFailure struct{ error }
 
 func (e mcpPromptFailure) Unwrap() error { return e.error }
 
+func (k *Kernel) userPromptHook(ctx context.Context, s Scope, text string) (string, error) {
+	result := k.runHooks(ctx, s, "user_prompt", wire.Object{"text": text, "agent": s.Session.Agent})
+	if blocked := wire.Str(result["block"]); blocked != "" {
+		return "", promptBlocked(blocked)
+	}
+	return wire.Str(result["context"]), nil
+}
+
+func (k *Kernel) appendHookContext(ctx context.Context, s Scope, source, content string) error {
+	if content == "" {
+		return nil
+	}
+	text := s.redact("<hook-context source=\"" + source + "\">\n" + content + "\n</hook-context>")
+	_, err := k.Store.Append(ctx, s.Session.ID, "context", turnContext{Text: text, Source: source}, 0, 0, false)
+	return err
+}
+
 func (k *Kernel) appendPrompt(ctx context.Context, s Scope, p Prompt, typed string, expand bool) error {
 	attachments := p.Blocks
 	payload := wire.Object{"text": p.Text}
+	if s.Depth == 0 {
+		if p.Task.Profile != "" || p.Task.MaxTokens > 0 || p.Task.MaxTools > 0 || p.Task.TimeoutMS > 0 || p.Task.MaxSteps > 0 || p.Task.BudgetUSD > 0 || len(p.Task.Schema) > 0 {
+			payload["task_options"] = p.Task
+		}
+		payload["task_policy"] = s.taskPolicy()
+	}
 	if p.requestKey != "" {
 		payload["key"] = p.requestKey
 	}
@@ -48,10 +71,10 @@ func (k *Kernel) appendPrompt(ctx context.Context, s Scope, p Prompt, typed stri
 		// The task belongs to the child as soon as it announces its start.
 		storeContext = context.WithoutCancel(ctx)
 	}
-	event, err := k.Store.Append(storeContext, s.Session.ID, "user", payload, 0, 0, false)
+	event, err := k.appendUserEvent(storeContext, s.Session.ID, payload, p.claim)
 	if err != nil {
 		if constraint, ok := errors.AsType[*sqlite.Error](err); ok && constraint.Code() == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY {
-			// Oi reads SQLite's message after rolling back a prompt with a missing parent event.
+			// Ada reads SQLite's message after rolling back a prompt with a missing parent event.
 			return errors.New("not an error")
 		}
 		return err
@@ -70,26 +93,18 @@ func (k *Kernel) appendPrompt(ctx context.Context, s Scope, p Prompt, typed stri
 	if notes != "" {
 		s.Update(Update{Kind: "notice", Text: notes})
 	}
-	appendHookContext := func(source, content string) error {
-		if content == "" {
-			return nil
-		}
-		text := s.redact("<hook-context source=\"" + source + "\">\n" + content + "\n</hook-context>")
-		_, err := k.Store.Append(storeContext, s.Session.ID, "context", turnContext{Text: text, Source: source}, 0, 0, false)
-		return err
-	}
-	if err := appendHookContext("session_start", k.sessionStartHook(ctx, s)); err != nil {
+	if err := k.appendHookContext(storeContext, s, "session_start", k.sessionStartHook(ctx, s)); err != nil {
 		return err
 	}
 	if p.Text != "" {
-		result := k.runHooks(ctx, s, "user_prompt", wire.Object{"text": p.Text, "agent": s.Session.Agent})
-		if blocked := wire.Str(result["block"]); blocked != "" {
-			if err := k.Store.abandonPrompt(storeContext, event); err != nil {
-				return err
+		content, err := k.userPromptHook(ctx, s, p.Text)
+		if err != nil {
+			if abandonErr := k.Store.abandonPrompt(storeContext, event); abandonErr != nil {
+				return abandonErr
 			}
-			return promptBlocked(blocked)
+			return err
 		}
-		if err := appendHookContext("user_prompt", wire.Str(result["context"])); err != nil {
+		if err := k.appendHookContext(storeContext, s, "user_prompt", content); err != nil {
 			return err
 		}
 	}
@@ -120,7 +135,7 @@ func (k *Kernel) tools(ctx context.Context, s Scope) []wire.Tool {
 			continue
 		}
 		// The root tool schema stays stable when the permission mode changes.
-		if s.Depth == 0 || s.fork != nil || s.toolAllowed(t.Name) {
+		if s.Depth == 0 && s.AllowedTools == nil || s.fork != nil || s.toolAllowed(t.Name) {
 			switch t.Name {
 			case "bash":
 				t.Schema = wire.Parse(wire.JSON(t.Schema))
@@ -150,6 +165,13 @@ func (k *Kernel) tools(ctx context.Context, s Scope) []wire.Tool {
 		}
 	}
 	eager := map[string]wire.Tool{}
+	if s.host != nil {
+		for name, t := range s.host.defs {
+			if s.toolAllowed(name) {
+				eager[name] = t
+			}
+		}
+	}
 	for _, p := range s.plugins() {
 		for _, t := range p.Tools() {
 			if s.fork == nil && !s.toolAllowed(t.Tool.Name) {
@@ -194,9 +216,6 @@ func appendUser(messages []wire.Message, blocks ...wire.Block) []wire.Message {
 func appendAssistant(messages []wire.Message, source string, blocks []wire.Block) []wire.Message {
 	if len(blocks) == 0 {
 		return messages
-	}
-	if model, legacy := strings.CutPrefix(source, "ada|"); legacy {
-		source = wire.LegacyAssistantAPI(blocks) + "|" + model
 	}
 	if n := len(messages); n > 0 && messages[n-1].Role == "assistant" {
 		last := &messages[n-1]
@@ -298,7 +317,7 @@ func ToolPreview(b wire.Block) string {
 		}
 		return profile + " · " + description
 	default:
-		// Match Oi's display without changing the arguments sent to the tool.
+		// Match Ada's display without changing the arguments sent to the tool.
 		input := wire.NormalizeJSONNumbers(b.ToolInput(), true)
 		return firstLine(wire.EscapedJSON(input), 200)
 	}

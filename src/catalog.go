@@ -57,7 +57,6 @@ const (
 )
 
 const defaultCatalogURL = "https://ada.agi.li/v1/models.json"
-const upstreamCatalogURL = "https://oi.egoist.dev/v1/models.json"
 
 type catalogMeta struct {
 	Source  string `json:"source"`
@@ -116,10 +115,10 @@ func (env environment) refreshCatalog(ctx context.Context, revalidate bool) (cat
 	if override := env.get("ADA_MODELS_URL"); override != "" {
 		return env.refreshCatalogFrom(ctx, revalidate, override)
 	}
-	return env.refreshCatalogFrom(ctx, revalidate, defaultCatalogURL, upstreamCatalogURL)
+	return env.refreshCatalogFrom(ctx, revalidate, defaultCatalogURL)
 }
 
-func (env environment) refreshCatalogFrom(ctx context.Context, revalidate bool, target string, fallbacks ...string) (catalogRefresh, error) {
+func (env environment) refreshCatalogFrom(ctx context.Context, revalidate bool, target string) (catalogRefresh, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cache := env.modelCatalogPath()
@@ -133,7 +132,7 @@ func (env environment) refreshCatalogFrom(ctx context.Context, revalidate bool, 
 	}
 	defer lock.Close()
 
-	targets := append([]string{target}, fallbacks...)
+	source := catalogSourceKey(target)
 	metadata := filepath.Join(dir, "catalog.meta.json")
 	var meta catalogMeta
 	if _, err := os.Stat(cache); err == nil {
@@ -141,36 +140,18 @@ func (env environment) refreshCatalogFrom(ctx context.Context, revalidate bool, 
 			meta = catalogMeta{}
 		}
 		due := time.Unix(meta.Checked, 0).Add(catalogFreshness)
-		if revalidate && due.After(time.Now()) && slices.ContainsFunc(targets, func(url string) bool {
-			return catalogSourceKey(url) == meta.Source
-		}) {
+		if revalidate && due.After(time.Now()) && source == meta.Source {
 			return catalogRefresh{next: due}, nil
 		}
 	}
 
 	base := env.newHTTPTransport()
 	defer base.CloseIdleConnections()
-	var res *http.Response
-	var err error
-	var source, etag string
-	for i, url := range targets {
-		source, etag = catalogSourceKey(url), ""
-		if revalidate && source == meta.Source {
-			etag = meta.ETag
-		}
-		res, err = fetchCatalog(ctx, base, url, etag)
-		if i == len(targets)-1 || ctx.Err() != nil {
-			break
-		}
-		if err != nil {
-			continue
-		}
-		status := res.StatusCode
-		if status != http.StatusNotFound && status != http.StatusForbidden && status != http.StatusTooManyRequests && status/100 != 5 {
-			break
-		}
-		res.Body.Close()
+	etag := ""
+	if revalidate && source == meta.Source {
+		etag = meta.ETag
 	}
+	res, err := fetchCatalog(ctx, base, target, etag)
 	if err != nil {
 		return catalogRefresh{}, catalogRefreshError{catalogDownloadFailed, err}
 	}
@@ -523,7 +504,7 @@ func (decoder *registryReader) readModels(provider string, defaults Provider, li
 
 func registryAPI(api string) string {
 	switch api {
-	case "anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai",
+	case "anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai", "decisions", "typesafe-system-one",
 		"anthropic", "openai", "responses", "openai-compatible", "chat", "google", "gemini":
 		return canonicalWireAPI(api)
 	default:
@@ -690,7 +671,7 @@ func (env environment) releaseURL(override, def string) string {
 	return def
 }
 
-// Built-in model metadata from the Oi v0.1.22 baseline.
+// Offline defaults are available before a catalog download.
 const builtinCatalog = `{
  "anthropic": {"name":"Anthropic","api":"anthropic-messages","base_url":"https://api.anthropic.com/v1","env":["ANTHROPIC_API_KEY"],"models":{
    "claude-opus-5-5":   {"name":"Claude Opus 5.5","context":1000000,"max_output":128000,"efforts":["low","medium","high","xhigh","max"],"temperature":false,"images":true,"pdf":true,"cost":{"input":4,"output":20,"cache_read":0.2,"cache_write":5},"fast":{"tier":"fast","factor":2}},

@@ -195,7 +195,7 @@ func (s *errorStacks) stackSites(frames []engine.StackFrame, limit int) []errorC
 		site := s.stackCallSite(frame)
 		if site.native && site.name == internalCallbackFrame {
 			if callback, ok := frame.Fn.FunctionData().Data().(*internalCallback); ok && callback.kind == pluginTimer {
-				break // Oi enters the guest timer directly from the host.
+				break // Ada enters the guest timer directly from the host.
 			}
 			continue
 		}

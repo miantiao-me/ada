@@ -50,7 +50,7 @@ func (env environment) configureCertificateRoots(transport *http.Transport) {
 
 var linuxCertificateRoots = sync.OnceValue(func() *x509.CertPool {
 	roots := x509.NewCertPool()
-	// The system bundle locations used by Oi on Linux.
+	// The system bundle locations used by Ada on Linux.
 	for _, file := range []string{
 		"/etc/ssl/certs/ca-certificates.crt",
 		"/etc/pki/tls/certs/ca-bundle.crt",

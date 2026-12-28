@@ -176,7 +176,9 @@ func providerEnvs(p Provider) []string {
 
 func providerConfig(c Config, name string) Provider {
 	p := providers[name]
-	if _, ok := subscriptions[name]; ok {
+	if name == "typesafeai" {
+		p = Provider{Name: "TypeSafe", API: "typesafe-system-one", BaseURL: "https://api.typesafe.ai/v1", Env: []string{"TYPESAFE_API_KEY"}}
+	} else if _, ok := subscriptions[name]; ok {
 		if cached := c.env.subscriptionModels(name); len(cached.values) > 0 {
 			p.Models, p.modelOrder = cached.values, cached.order
 		}
@@ -189,7 +191,7 @@ func providerConfig(c Config, name string) Provider {
 		p.BaseURL = sdkBase
 	}
 	if u, ok := c.Providers[name]; ok {
-		if !supportedWireAPI(p.API) && u.API == "" {
+		if !supportedWireAPI(p.API) && p.API != "typesafe-system-one" && p.API != "decisions" && u.API == "" {
 			p.API = "openai-completions"
 		}
 		if u.API != "" || u.BaseURL != "" {
@@ -381,7 +383,7 @@ func (l *LLM) Complete(ctx context.Context, c Config, ref, agent string, r wire.
 
 func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.Request, emit wire.Emit, yield func(bool), hookSettled bool) (wire.Response, error) {
 	if l.replay != nil {
-		// Oi measures replay traffic using the configured model's request format.
+		// Ada measures replay traffic using the configured model's request format.
 		ref = l.replay.model
 	}
 	fallback := l.mock != nil && c.usesMockFallback(ref)
@@ -410,6 +412,16 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 	}
 	base := p.BaseURL
 	kind := apiKind(p.API)
+	if r.Decision != nil {
+		kind = decisionAPI(ref, p.API)
+		if kind == "" {
+			return wire.Response{}, fmt.Errorf("unknown decision API for %s", ref)
+		}
+		if ref == "typesafeai/jev" {
+			model = "jev-latest"
+		}
+		r.Decision["model"] = model
+	}
 	var mode fastMode
 	var tier string
 	if r.Fast {
@@ -432,7 +444,7 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 	}
 	if l.replay == nil {
 		switch {
-		case kind != "" && !supportedWireAPI(kind):
+		case r.Decision == nil && kind != "" && !supportedWireAPI(kind):
 			return wire.Response{}, fmt.Errorf("%s has no supported wire API", ref)
 		case base == "" && kind == "":
 			return wire.Response{}, fmt.Errorf("unknown provider %q", provider)
@@ -455,6 +467,10 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 	var endpoint string
 	openRouterChat := kind == "completions" && strings.Contains(base, "openrouter.ai")
 	switch kind {
+	case "typesafe-system-one":
+		data, endpoint = r.Decision, base+"/systemone"
+	case "decisions":
+		data, endpoint = r.Decision, base+"/decisions"
 	case "anthropic":
 		data = wire.Anthropic(r)
 		endpoint = base + "/messages"
@@ -599,7 +615,7 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 		}
 	}
 	switch {
-	case credential.bearer || kind == "responses" || kind == "completions":
+	case r.Decision != nil || credential.bearer || kind == "responses" || kind == "completions":
 		req.Header.Set("Authorization", "Bearer "+credential.value)
 	case kind == "anthropic":
 		req.Header.Set("x-api-key", credential.value)
@@ -659,7 +675,7 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 	if err == nil && result.Cost == 0 {
 		cost := meta.Cost
 		uncached := max(0, result.InputTokens-result.CacheRead-result.CacheWrite)
-		// Match Oi's rounding on CPUs that can fuse a multiply and an addition.
+		// Match Ada's rounding on CPUs that can fuse a multiply and an addition.
 		inputCost := float64(float64(uncached) * cost.Input)
 		readCost := float64(float64(result.CacheRead) * cost.CacheRead)
 		writeCost := float64(float64(result.CacheWrite) * cost.CacheWrite)
@@ -677,12 +693,16 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 }
 
 func (l *LLM) completeMock(ctx context.Context, agent string, r wire.Request, emit wire.Emit, yield func(bool), hookSettled bool) (wire.Response, error) {
-	// Oi has already admitted a step when its model hook or compaction continuation settles.
+	// Ada has already admitted a step when its model hook or compaction continuation settles.
 	if err := ctx.Err(); err != nil && !r.Compaction && !hookSettled {
 		return wire.Response{}, err
 	}
 	l.mu.Lock()
-	req := wire.EscapedJSON(wire.Anthropic(r))
+	payload := r.Decision
+	if payload == nil {
+		payload = wire.Anthropic(r)
+	}
+	req := wire.EscapedJSON(payload)
 	// Recording is best-effort so filesystem failures do not change the scripted response.
 	if l.record != "" {
 		f, err := os.OpenFile(l.record, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
@@ -723,9 +743,15 @@ func (l *LLM) completeMock(ctx context.Context, agent string, r wire.Request, em
 	}
 	if detail := wire.Str(fixture["error"]); detail != "" {
 		status := int(min(max(wire.IntOr(fixture["status"], 400), 0), 599))
-		return wire.Response{RequestBytes: len(req)}, &modelHTTPError{
-			detail: fmt.Sprintf("HTTP %d: %s", status, detail), overflow: overflowMessage(status, detail),
+		if status == 0 {
+			detail = "HTTP 0: " + detail
 		}
+		return wire.Response{RequestBytes: len(req)}, &modelHTTPError{
+			status: status, detail: detail, overflow: overflowMessage(status, detail),
+		}
+	}
+	if r.Decision != nil {
+		return decodeDecision(l.mock[idx])
 	}
 	stop := wire.Str(fixture["stop_reason"])
 	response := wire.Response{
@@ -759,7 +785,7 @@ func (l *LLM) completeMock(ctx context.Context, agent string, r wire.Request, em
 			if wire.Str(raw["type"]) != "text" {
 				continue
 			}
-			// Oi reads fixture text as a string, keeping empty blocks between replies.
+			// Ada reads fixture text as a string, keeping empty blocks between replies.
 			block = wire.Block{Type: "text", Text: wire.Str(raw["text"])}
 		}
 		response.Content = append(response.Content, block)
@@ -794,7 +820,7 @@ func (l *LLM) completeMock(ctx context.Context, agent string, r wire.Request, em
 		yield(delay > 0)
 	}
 	if delay > 0 && ctx.Err() == nil {
-		// Check cancellation between Oi's 50 ms sleep steps so other ready responses can settle first.
+		// Check cancellation between Ada's 50 ms sleep steps so other ready responses can settle first.
 		const step = 50 * time.Millisecond
 		steps := 1 + (delay-1)/int64(step/time.Millisecond)
 		ticks := time.NewTicker(step)
@@ -860,7 +886,7 @@ func (l *LLM) send(req *http.Request, kind, provider, key string, configuredHead
 			return result, ctx.Err()
 		}
 		if problem, ok := errors.AsType[*modelHTTPError](err); ok && problem.unsupportedOutputLimit && omitOutputLimit != nil {
-			// Some subscription endpoints reject the cap that Oi sends with Responses requests.
+			// Some subscription endpoints reject the cap that Ada sends with Responses requests.
 			body := omitOutputLimit()
 			omitOutputLimit = nil
 			req = req.Clone(ctx)

@@ -27,7 +27,7 @@ import (
 func TestTerminalAgentsListsTheEntireSession(t *testing.T) {
 	k, dir := mockKernel(t, "")
 	root := Session{ID: "s_root_fixture", CWD: dir}
-	cp := Checkpoint{Format: "oi-checkpoint", Version: 3, Session: CheckpointSession{Session: root}}
+	cp := Checkpoint{Format: "ada-checkpoint", Version: checkpointVersion, Session: CheckpointSession{Session: root}}
 	var want []string
 	for i := range 1001 {
 		id := fmt.Sprintf("s_%024x", i+1)
@@ -414,9 +414,9 @@ func TestBackgroundAgentProfileDeliversReport(t *testing.T) {
 		}
 		return e.ID
 	}
-	appendResult(s.ID, wire.Object{"files": []Change{{Path: path, Before: []byte("changed"), After: []byte("parent edit"), Existed: true}}})
+	appendResult(s.ID, wire.Object{"files": storedFilesFixture(t, k.Store, s.CWD, Change{Path: path, Before: []byte("changed"), After: []byte("parent edit"), Existed: true})})
 	child := children[0]
-	childHead := appendResult(child.ID, wire.Object{"files": []Change{{Path: path, Before: []byte("parent edit"), After: []byte("follow-up"), Existed: true}}})
+	childHead := appendResult(child.ID, wire.Object{"files": storedFilesFixture(t, k.Store, s.CWD, Change{Path: path, Before: []byte("parent edit"), After: []byte("follow-up"), Existed: true})})
 	head := appendResult(s.ID, wire.Object{"child": child.ID, "child_range": wire.Object{"start": child.Head, "head": childHead}})
 	if err := os.WriteFile(path, []byte("follow-up"), 0600); err != nil {
 		t.Fatal(err)
@@ -2924,7 +2924,7 @@ func TestForkReadsUpdatedParentInstructions(t *testing.T) {
 	}
 	for i, want := range []string{"Original", "Original", "Current", "Current"} {
 		system := wire.JSON(wire.Parse(lines[i])["system"])
-		if !strings.Contains(system, want+" fork instructions.") || !strings.Contains(system, "You are Ada, a coding agent") {
+		if !strings.Contains(system, want+" fork instructions.") || !strings.Contains(system, "You are Ada, an agent") {
 			t.Errorf("request %d did not use the parent's %s instruction file", i+1, strings.ToLower(want))
 		}
 	}

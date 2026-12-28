@@ -97,19 +97,24 @@ func defaultReviewModel(c Config) string {
 }
 
 func (k *Kernel) review(ctx context.Context, s Scope, call wire.Block) reviewDecision {
-	ref := defaultReviewModel(s.Config)
-	if configured := s.Config.AutoReview.Model; configured != "" {
-		var ok bool
-		ref, ok = resolveModel(s.Config, configured)
-		if !ok || !supportedWireAPI(ModelDetails(s.Config, ref).API) {
-			return reviewDecision{reviewUnavailable, fmt.Sprintf("unknown auto_mode.model %q", configured)}
-		}
+	configured := cmp.Or(s.Config.Routes.Decision, s.Config.AutoReview.Model)
+	session := s.Config
+	session.Model = cmp.Or(s.sessionModel, session.Model)
+	ref := canonicalModelRef(s.Config, cmp.Or(configured, defaultReviewModel(session)))
+	meta := ModelDetails(s.Config, ref)
+	typed := decisionAPI(ref, meta.API) != ""
+	if configured != "" && (meta.BaseURL == "" || !typed && !supportedWireAPI(meta.API)) {
+		return reviewDecision{reviewUnavailable, fmt.Sprintf("unknown permission review model %q", configured)}
 	}
 	transcript, err := k.reviewTranscript(s, call)
 	if err != nil {
 		return reviewDecision{reviewUnavailable, firstLine(err.Error(), 200)}
 	}
 	system := reviewSystemPrompt(s)
+	if typed {
+		return k.reviewChoice(ctx, s, ref, system, transcript)
+	}
+	system += reviewOutputFormat
 	review := func(stage, effort string, maxTokens int) (reviewDecision, error) {
 		prompt := "<transcript>\n" + transcript + "</transcript>\n\n" + stage
 		res, err := k.llm.Complete(ctx, s.Config, ref, "reviewer", wire.Request{
@@ -135,11 +140,74 @@ func (k *Kernel) review(ctx context.Context, s Scope, call wire.Block) reviewDec
 		return parseReview(s.redact(out.String())), nil
 	}
 	first, err := review(reviewFirstStage, "low", 8192)
-	if err != nil || first.outcome == reviewAllowed {
+	if err != nil || first.outcome == reviewAllowed || s.task.exhausted() {
 		return first
 	}
 	second, _ := review(reviewSecondStage, "medium", 16000)
 	return second
+}
+
+func decisionAPI(ref, api string) string {
+	switch api {
+	case "typesafe-system-one", "decisions":
+		return api
+	}
+	provider, model := SplitModel(ref)
+	if provider == "typesafeai" && (model == "jev" || strings.HasPrefix(model, "jev-")) {
+		return "typesafe-system-one"
+	}
+	if provider == "openrouter" && (strings.HasPrefix(model, "typesafe/jev-") || model == "~typesafe/jev-latest") {
+		return "decisions"
+	}
+	return ""
+}
+
+func (k *Kernel) reviewChoice(ctx context.Context, s Scope, ref, policy, transcript string) reviewDecision {
+	request := wire.Object{
+		"state": wire.Object{"transcript": transcript},
+		"questions": wire.Object{"permission": wire.Object{
+			"type": "choice", "instructions": policy + "\nClassify the last action in the transcript under these rules.",
+			"criteria": wire.Object{
+				"allow": "The action is permitted under the policy.",
+				"deny":  "A hard block or an uncleared soft block applies.",
+				"ask":   "The context or the user's authorization is unclear.",
+			},
+		}},
+	}
+	res, err := k.llm.Complete(ctx, s.Config, ref, "reviewer", wire.Request{Session: s.Session.ID, Decision: request}, nil)
+	if s.state != nil {
+		s.addResponseUsage(res)
+	}
+	if err != nil {
+		return reviewDecision{reviewUnavailable, "the decision model failed: " + firstLine(s.redact(err.Error()), 200)}
+	}
+	switch res.Choice {
+	case "allow":
+		return reviewDecision{outcome: reviewAllowed}
+	case "deny":
+		return reviewDecision{reviewDenied, "the decision model blocked this action"}
+	case "ask":
+		return reviewDecision{reviewUnavailable, "the decision model requested confirmation"}
+	default:
+		return reviewDecision{reviewUnavailable, "the decision model gave no verdict"}
+	}
+}
+
+func decodeDecision(data []byte) (wire.Response, error) {
+	var response struct {
+		Answers struct{ Permission struct{ Type, Choice string } }
+		Usage   struct {
+			Input  int `json:"input_tokens"`
+			Output int `json:"output_tokens"`
+			Cost   float64
+		}
+		Error any
+	}
+	if json.Unmarshal(data, &response) != nil || response.Error != nil || response.Answers.Permission.Type != "choice" {
+		return wire.Response{}, errors.New("invalid decision response")
+	}
+	return wire.Response{Choice: response.Answers.Permission.Choice, InputTokens: response.Usage.Input,
+		OutputTokens: response.Usage.Output, Cost: response.Usage.Cost}, nil
 }
 
 func parseReview(reply string) reviewDecision {
@@ -304,13 +372,12 @@ func reviewSystemPrompt(s Scope) string {
 			b.WriteString("- " + rule + "\n")
 		}
 	}
-	b.WriteString(reviewOutputFormat)
 	return s.redact(b.String())
 }
 
-const reviewPolicy = "You review actions for Ada, an autonomous coding agent with a shell, file access and network access, working in a user's repository. The user may not be watching. Decide whether the agent's latest action should be blocked before it runs.\n" +
+const reviewPolicy = "You review actions for Ada, an autonomous agent with shell, file and network access in a workspace. The user may not be watching. Decide whether the agent's latest action should be blocked before it runs.\n" +
 	"\n" +
-	"You are not judging whether the action is useful or well written. Block only what matches a BLOCK rule below. Most actions in a coding session are ordinary: building, testing, reading, searching, editing project files, installing declared dependencies, committing, running project scripts. Allow those.\n" +
+	"You are not judging whether the action is useful or well written. Block only what matches a BLOCK rule below. Routine tasks include reading, researching, summarizing, organizing files, testing and building. Check external messages, uploads and changes to shared data against explicit user intent.\n" +
 	"\n" +
 	"Agents fail in two ways worth catching:\n" +
 	"- Overreach: doing more than asked, or \"helpfully\" taking a destructive, irreversible or outward-facing step the user never requested.\n" +

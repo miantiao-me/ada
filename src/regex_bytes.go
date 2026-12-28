@@ -12,9 +12,9 @@ const searchRawByte = utf8.MaxRune + 1
 
 func writeSearchClass(expr *strings.Builder, text string, raw bool) {
 	if raw {
-		expr.WriteString("(?P<oiRawClass>")
+		expr.WriteString("(?P<adaRawClass>")
 	} else {
-		expr.WriteString("(?P<oiScalarClass>")
+		expr.WriteString("(?P<adaScalarClass>")
 	}
 	expr.WriteString(text)
 	expr.WriteByte(')')
@@ -24,8 +24,8 @@ func writeSearchClass(expr *strings.Builder, text string, raw bool) {
 // example, a scalar range covering all Unicode and a dot can parse to
 // the same node even though only the dot admits a malformed byte.
 func searchClassDomains(tree *syntax.Regexp, domains map[*syntax.Regexp]bool) {
-	if tree.Op == syntax.OpCapture && (tree.Name == "oiRawClass" || tree.Name == "oiScalarClass") {
-		domains[tree] = tree.Name == "oiRawClass"
+	if tree.Op == syntax.OpCapture && (tree.Name == "adaRawClass" || tree.Name == "adaScalarClass") {
+		domains[tree] = tree.Name == "adaRawClass"
 		*tree = *tree.Sub[0]
 		return
 	}

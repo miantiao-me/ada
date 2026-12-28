@@ -14,7 +14,7 @@ const version = process.env.ADA_VERSION?.trim() || "dev"
 export const site = {
   name: "Ada",
   title: "Ada — Headless Agent",
-  description: "Run Ada from your ADE, shell, or CI pipeline. Connect over ACP, pipe in a prompt, or stream JSON events from a single binary.",
+  description: "Research, organize files and write code with Ada. Connect over ACP, pipe in a prompt, or stream JSON events from a single binary.",
   url,
   installBase: url || sourceInstallBase,
   // Social preview, 1200×630. Source: og/og.html; regenerate with `npm run og`.

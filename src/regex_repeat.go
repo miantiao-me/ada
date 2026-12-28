@@ -52,7 +52,7 @@ func sizeSearchPattern(tree *syntax.Regexp, repeats []searchRepeat) int64 {
 	if tree.Op == syntax.OpConcat && len(repeats) > 0 {
 		parts := tree.Sub[:0]
 		for _, part := range tree.Sub {
-			if name, marker := strings.CutPrefix(part.Name, "oiRepeat"); part.Op == syntax.OpCapture && marker {
+			if name, marker := strings.CutPrefix(part.Name, "adaRepeat"); part.Op == syntax.OpCapture && marker {
 				index, _ := strconv.Atoi(name)
 				prev := parts[len(parts)-1]
 				prev.Min, prev.Max = repeats[index].min, repeats[index].max
@@ -64,7 +64,7 @@ func sizeSearchPattern(tree *syntax.Regexp, repeats []searchRepeat) int64 {
 	}
 	switch tree.Op {
 	case syntax.OpCapture:
-		if tree.Name == "oiBranch" {
+		if tree.Name == "adaBranch" {
 			*tree = syntax.Regexp{Op: syntax.OpEmptyMatch}
 			return 0
 		}

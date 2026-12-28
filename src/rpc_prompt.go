@@ -26,6 +26,8 @@ type rpcSession struct {
 }
 
 type rpcPrompt struct {
+	task    TaskOptions
+	recover bool
 	id      any
 	version int
 	key     string
@@ -135,6 +137,18 @@ func (r *rpc) prompt(sid string, session *rpcSession, id any, params wire.Object
 		}
 	}
 	request := rpcPrompt{id: id, version: r.protocol, blocks: blocks}
+	meta := wire.Obj(params["_meta"])
+	request.recover = meta["recover"] == true
+	if request.recover && (len(blocks) != 1 || wire.Obj(blocks[0])["type"] != "text" || wire.Obj(blocks[0])["text"] != "") {
+		r.fail(id, -32602, "recovery requires a single empty text block", nil)
+		return
+	}
+	if raw, ok := meta["task"]; ok {
+		if err := wire.UnmarshalExact([]byte(wire.JSON(raw)), &request.task); err != nil {
+			r.fail(id, -32602, "invalid task options", nil)
+			return
+		}
+	}
 	if key := wire.Str(params["idempotencyKey"]); request.version == 2 && key != "" {
 		if len(key) > 255 {
 			r.fail(id, -32602, "idempotencyKey is longer than 255 characters", nil)
@@ -151,7 +165,7 @@ func (r *rpc) prompt(sid string, session *rpcSession, id any, params wire.Object
 }
 
 func (r *rpc) replyToRetriedPrompt(sid string, session *rpcSession, request rpcPrompt) bool {
-	// Oi looks up the saved event before it lets a later request cancel the retry.
+	// Ada looks up the saved event before it lets a later request cancel the retry.
 	for turn := session.turn; turn != nil && turn.key == request.key && turn.phase != rpcTurnRunning; turn = session.turn {
 		r.waitForTurn(session.ctx, turn.admissionDone)
 		if session.ctx.Err() != nil {
@@ -299,6 +313,12 @@ func (r *rpc) startPrompt(sid string, session *rpcSession, request *rpcPrompt) b
 		request.input = &parsed
 	}
 	input := session.config
+	input.Task, input.Recover, input.host = request.task, request.recover, r.host
+	if r.taskEvents {
+		input.OnTask = func(state string) {
+			r.send(wire.Object{"method": "_ada/task", "params": wire.Object{"sessionId": sid, "state": state}})
+		}
+	}
 	input.ActivePermissionMode = r.activePermissionMode
 	input.lockReplyCommit = r.turnLocks.lock
 	input.Text, input.Blocks = request.input.Text, request.input.Blocks
@@ -375,7 +395,7 @@ func (r *rpc) promptEnded(sid string, owner *rpcSession, turn *rpcTurn, u Update
 		return
 	}
 	var detail string
-	if active == owner && !u.BackgroundReport {
+	if active == owner && (!u.BackgroundReport || u.Text == "budget") {
 		if turn.version == 2 && turn.messageID == "" {
 			return
 		}

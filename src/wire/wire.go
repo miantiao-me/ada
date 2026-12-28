@@ -49,8 +49,7 @@ type blockJSON Block
 
 type blockWire struct {
 	blockJSON
-	OpenAIItem   Object          `json:"_openai_item,omitempty"`
-	LegacyOpaque json.RawMessage `json:"opaque,omitempty"`
+	OpenAIItem Object `json:"_openai_item,omitempty"`
 }
 
 func (b Block) MarshalJSON() ([]byte, error) {
@@ -122,9 +121,6 @@ func (b *Block) UnmarshalJSON(data []byte) error {
 	}
 	block.Opaque = decoded.OpenAIItem
 	if block.Opaque == nil {
-		block.Opaque = UnwrapLegacyOpaque(block.Type, decoded.LegacyOpaque)
-	}
-	if block.Opaque == nil {
 		switch block.Type {
 		case "text", "thinking", "tool_use":
 			var fields Object
@@ -159,20 +155,6 @@ func (b *Block) retainProviderFields(raw Object) {
 	}
 }
 
-// UnwrapLegacyOpaque recognizes older Ada wrappers without interpreting native provider metadata.
-func UnwrapLegacyOpaque(kind string, data json.RawMessage) Object {
-	if len(data) == 0 {
-		return nil
-	}
-	wrapped := ParseExact(data)
-	if typ := Str(wrapped["type"]); typ != "" &&
-		(typ == kind || kind == "thinking" && typ == "reasoning") {
-		return wrapped
-	}
-	return nil
-}
-
-// Preserve a valid JSON value so dispatch and before_tool can handle a non-object argument.
 func (b *Block) SetToolInput(value any) {
 	if input, ok := value.(Object); ok {
 		b.Input, b.nonObjectInput = argumentObject(input), nil
@@ -203,6 +185,7 @@ type Tool struct {
 	Schema      Object `json:"input_schema"`
 }
 type Request struct {
+	Decision              Object
 	Compaction            bool
 	AllowReasoning        bool
 	SkipReasoningEffort   bool
@@ -223,6 +206,7 @@ type Request struct {
 	ReplayMessages []any
 }
 type Response struct {
+	Choice        string `json:"-"`
 	CacheRead     int
 	CacheWrite    int
 	Cost          float64
@@ -244,46 +228,12 @@ func (m Message) modelMatcher(api, ref string) func(Block) bool {
 	if source == "" && m.Model == ref {
 		source = target
 	}
-	if model, legacy := strings.CutPrefix(source, "ada|"); legacy && model == ref {
-		// Older sessions recorded just the model. Replay native state only
-		// when its saved fields identify the adapter that produced it.
-		source = LegacyAssistantAPI(m.Content) + "|" + model
-	}
 	return func(block Block) bool {
 		if block.ModelSource != nil {
 			return ref != "" && *block.ModelSource == target
 		}
 		return ref != "" && source == target
 	}
-}
-
-// LegacyAssistantAPI identifies the adapter when the saved native fields agree.
-func LegacyAssistantAPI(blocks []Block) string {
-	var responses, completions, gemini, anthropic bool
-	for _, b := range blocks {
-		responses = responses || b.ItemID != "" || b.Opaque["type"] == "reasoning"
-		completions = completions || b.ReasoningField != ""
-		gemini = gemini || b.GeminiID != "" || b.GeminiSignature != "" || (b.Type != "thinking" && b.Signature != "")
-		anthropic = anthropic || anthropicOpaque(b.Type)
-	}
-	var api string
-	for _, source := range []struct {
-		identified bool
-		api        string
-	}{
-		{responses, "openai-responses"},
-		{completions, "openai-completions"},
-		{gemini, "google-generative-ai"},
-		{anthropic, "anthropic-messages"},
-	} {
-		if source.identified {
-			if api != "" {
-				return ""
-			}
-			api = source.api
-		}
-	}
-	return api
 }
 
 func Obj(v any) Object { o, _ := v.(map[string]any); return o }
@@ -340,7 +290,7 @@ func EscapedJSON(v any) string {
 	return EscapeJSONControls(JSON(v))
 }
 
-// NormalizeJSONNumbers matches Oi's number spelling. It copies containers when clone is true.
+// NormalizeJSONNumbers matches Ada's number spelling. It copies containers when clone is true.
 func NormalizeJSONNumbers(value any, clone bool) any {
 	switch value := value.(type) {
 	case []any:
@@ -361,7 +311,7 @@ func NormalizeJSONNumbers(value any, clone bool) any {
 		return value
 	case json.Number:
 		text := value.String()
-		// Oi keeps integer tokens and numbers outside the finite range.
+		// Ada keeps integer tokens and numbers outside the finite range.
 		// Parsed floats are written in decimal notation.
 		if text != "-0" && !strings.ContainsAny(text, ".eE") {
 			return value
@@ -380,7 +330,7 @@ func NormalizeJSONNumbers(value any, clone bool) any {
 
 var jsonControlEscapes = strings.NewReplacer(`\\`, `\\`, `\b`, `\u0008`, `\f`, `\u000c`, "\x7f", `\u007f`)
 
-// EscapeJSONControls uses Oi's spelling for control characters in encoded JSON.
+// EscapeJSONControls uses Ada's spelling for control characters in encoded JSON.
 func EscapeJSONControls(encoded string) string {
 	if !strings.Contains(encoded, `\b`) && !strings.Contains(encoded, `\f`) && !strings.ContainsRune(encoded, '\x7f') {
 		return encoded

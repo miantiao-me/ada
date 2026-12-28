@@ -203,7 +203,7 @@ func TestDeepReplayUsesChildFromArchivedBranch(t *testing.T) {
 	k, dir := mockKernel(t, "", func(c *Config) { c.Titles = false })
 	var checkpoint Checkpoint
 	if err := json.Unmarshal([]byte(`{
-		"format":"oi-checkpoint","version":3,
+		"format":"ada-checkpoint","version":2,
 		"session":{"id":"s_root","head":"e_final"},
 		"events":[
 			{"id":"e_user","kind":"user","payload":{"text":"Delegate this task."}},
@@ -504,7 +504,7 @@ ada.on("before_tool", ({name}) => name === "read" ? {deny: "Fixture rejects the 
 		value any
 	}{
 		{"Ada recording", len("{malformed")},
-		{"Oi recording", "{malformed"},
+		{"Ada recording", "{malformed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			session, err := k.NewSession("")

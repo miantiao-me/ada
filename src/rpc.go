@@ -19,6 +19,9 @@ import (
 )
 
 type rpc struct {
+	host         *hostTools
+	toolReplies  map[string]chan wire.Object
+	taskEvents   bool
 	k            *Kernel
 	reader       *Store
 	out          *json.Encoder
@@ -181,6 +184,12 @@ func (r *rpc) writeUpdate(sid string, u wire.Object) {
 func (r *rpc) answer(id, result any) {
 	key := wire.Str(id)
 	r.mu.Lock()
+	if c := r.toolReplies[key]; c != nil {
+		delete(r.toolReplies, key)
+		r.mu.Unlock()
+		c <- wire.Obj(result)
+		return
+	}
 	ch := r.asks[key]
 	delete(r.asks, key)
 	r.mu.Unlock()
@@ -230,6 +239,10 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 			return
 		}
 		version := min(int(requested), 2)
+		if err := r.initHost(wire.Obj(p["_meta"])); err != nil {
+			r.fail(id, -32602, err.Error(), nil)
+			return
+		}
 		r.protocol = version
 		caps := wire.Obj(p["clientCapabilities"])
 		_, sub := caps["subagents"].(wire.Object)
@@ -256,7 +269,7 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 	switch m {
 	case "authenticate", "session/load", "session/set_mode", "session/new", "session/list",
 		"session/resume", "session/close", "session/prompt", "session/cancel", "session/set_config_option",
-		"$/cancel_request", "_ada/cancel_tree", "_ada/models", "_ada/tree", "_ada/rewind", "_ada/checkpoint/export", "_ada/checkpoint/import":
+		"$/cancel_request", "_ada/cancel_tree", "_ada/models", "_ada/steer", "_ada/export", "_ada/tree", "_ada/rewind", "_ada/checkpoint/export", "_ada/checkpoint/import":
 	default:
 		r.fail(id, -32601, "method not found: "+m, nil)
 		return
@@ -372,6 +385,10 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 			return
 		}
 		r.dropHeld(session, "cancelled")
+		if turn := session.turn; turn != nil && turn.phase != rpcTurnRunning {
+			// Stop at admission even when the client cancelled before receiving the prompt ID.
+			turn.phase = rpcTurnStartingCancelled
+		}
 		unlock := r.lockHistory(ctx, sid)
 		idle := r.k.cancelSessionTree(sid)
 		unlock()
@@ -422,6 +439,25 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 			r.prompt(sid, session, id, p)
 		} else {
 			r.setConfigOption(id, sid, session, m, p)
+		}
+	case "_ada/steer", "_ada/export":
+		if r.sessions[sid] == nil {
+			notFound()
+			return
+		}
+		if m == "_ada/steer" {
+			if err := r.k.Steer(sid, wire.Str(p["text"])); err != nil {
+				r.fail(id, -32600, err.Error(), nil)
+				return
+			}
+			r.result(id, wire.Object{"accepted": true})
+		} else {
+			text, err := r.k.ExportSession(sid, wire.Str(p["format"]))
+			if err != nil {
+				r.fail(id, -32602, err.Error(), nil)
+				return
+			}
+			r.result(id, wire.Object{"text": text})
 		}
 	case "_ada/tree":
 		val, err := r.readStore().Session(sid)
@@ -641,6 +677,11 @@ func (r *rpc) writeHistory(sid string) {
 			continue
 		}
 		switch event.Kind {
+		case "steer":
+			if v["from"] != "user" {
+				continue
+			}
+			fallthrough
 		case "user":
 			r.replayMessage(sid, "user_message", event.ID, wire.Str(v["text"]))
 		case "assistant":

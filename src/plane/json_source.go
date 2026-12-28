@@ -94,7 +94,7 @@ func (s *jsonSource) locationError(message string, at int) {
 			if text[i] == '\r' && i+1 < len(text) && text[i+1] == '\n' {
 				i++
 			}
-			// Oi's diagnostic position advances past the newline before
+			// Ada's diagnostic position advances past the newline before
 			// continuing its scan. The stack uses the token's own position.
 			i++
 			line++

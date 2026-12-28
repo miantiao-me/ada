@@ -187,7 +187,7 @@ func (v *Isolate) value(x moejs.Value) (any, error) {
 func (v *Isolate) stringifyValue(value moejs.Value) (json.RawMessage, error) {
 	result, err := v.rt.CallFunction(v.jsonStringify, moejs.Undefined(), value)
 	if exception, ok := errors.AsType[*engine.Exception](err); ok {
-		// Match Oi's result envelope when JSON.stringify itself throws.
+		// Match Ada's result envelope when JSON.stringify itself throws.
 		message := v.javascriptErrorText(v.rt.Realm(), exception.Value)
 		return json.RawMessage(wire.EscapedJSON(wire.Object{"error": message})), nil
 	}

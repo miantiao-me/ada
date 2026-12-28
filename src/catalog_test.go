@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,86 +142,6 @@ func TestCatalogRevalidation(t *testing.T) {
 		if got, err := os.ReadFile(metadata); err != nil || string(got) != string(beforeMeta) {
 			t.Fatalf("failed refresh changed the cache validators: %q, %v", got, err)
 		}
-	}
-}
-
-func TestCatalogUsesUpstreamUntilReleaseCatalogIsAvailable(t *testing.T) {
-	metadata := setupCatalogTest(t)
-	var releaseStatus atomic.Int32
-	releaseStatus.Store(http.StatusNotFound)
-	requests := make(chan string, 16)
-	releaseBody := strings.Replace(catalogFixture, `"model"`, `"release-model"`, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tag := r.Header.Get("If-None-Match")
-		requests <- r.URL.Path + " " + tag
-		switch r.URL.Path {
-		case "/release":
-			status := releaseStatus.Load()
-			if status == 0 {
-				conn, _, err := http.NewResponseController(w).Hijack()
-				if err != nil {
-					t.Errorf("close the fixture connection: %v", err)
-					return
-				}
-				_ = conn.Close()
-				return
-			}
-			if status != http.StatusOK {
-				w.WriteHeader(int(status))
-				return
-			}
-			w.Header().Set("ETag", `"release"`)
-			_, _ = io.WriteString(w, releaseBody)
-		case "/upstream":
-			w.Header().Set("ETag", `"upstream"`)
-			if tag == `"upstream"` {
-				w.WriteHeader(http.StatusNotModified)
-				return
-			}
-			_, _ = io.WriteString(w, catalogFixture)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-	refresh := func(t *testing.T, revalidate, updated bool, want ...string) {
-		t.Helper()
-		result, err := environment(nil).refreshCatalogFrom(t.Context(), revalidate, server.URL+"/release", server.URL+"/upstream")
-		if err != nil || result.updated != updated {
-			t.Fatalf("catalog refresh = %+v, %v, want updated=%t", result, err, updated)
-		}
-		for _, request := range want {
-			if got := catalogRequestTag(t, requests); got != request {
-				t.Fatalf("request = %q, want %q", got, request)
-			}
-		}
-		if len(requests) != 0 {
-			t.Fatalf("made %d unexpected requests", len(requests))
-		}
-	}
-	refresh(t, false, true, "/release ", "/upstream ")
-	refresh(t, true, false)
-	expireCatalog(t, metadata)
-	refresh(t, true, false, "/release ", `/upstream "upstream"`)
-	for _, status := range []int32{http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable, 0} {
-		t.Run(strconv.Itoa(int(status)), func(t *testing.T) {
-			releaseStatus.Store(status)
-			expireCatalog(t, metadata)
-			refresh(t, true, false, "/release ", `/upstream "upstream"`)
-		})
-	}
-	releaseStatus.Store(http.StatusOK)
-	expireCatalog(t, metadata)
-	refresh(t, true, true, "/release ")
-	t.Setenv("ADA_MODELS_URL", server.URL+"/missing")
-	if err := RefreshModels(t.Context()); err == nil {
-		t.Fatal("accepted a missing custom catalog")
-	}
-	if got := catalogRequestTag(t, requests); got != "/missing " || len(requests) != 0 {
-		t.Fatalf("custom refresh routed to %q with %d additional requests", got, len(requests))
-	}
-	if got, err := os.ReadFile(ModelCatalogPath()); err != nil || string(got) != releaseBody {
-		t.Fatalf("cached release catalog = %q, %v", got, err)
 	}
 }
 

@@ -1,5 +1,5 @@
 class Ada < Formula
-  desc "Headless coding agent for shells, editors and CI"
+  desc "Headless agent for shells, editors and CI"
   homepage "https://ada.agi.li"
   license "MIT"
 

@@ -205,10 +205,7 @@ func (k *Kernel) rewindChanges(events []Event, workspaces map[string]string) ([]
 			}
 			payload := configObject(e.Payload)
 			if snapshots := payload["files"]; len(snapshots) != 0 {
-				files, err := fileChanges(snapshots, e.snapshotReferences)
-				if err != nil {
-					return err
-				}
+				files := fileChanges(snapshots)
 				if len(files) > 0 {
 					cwd, err := k.rewindWorkspace(e.Session, workspaces)
 					if err != nil {
@@ -244,7 +241,7 @@ func (k *Kernel) rewindChanges(events []Event, workspaces map[string]string) ([]
 			if child.ID != childID || child.ParentSession != e.Session {
 				continue
 			}
-			// Oi follows the child's whole event tree, including edits from later direct turns.
+			// Ada follows the child's whole event tree, including edits from later direct turns.
 			childEvents, err := s.Events(child.ID, false)
 			if err != nil {
 				return err
@@ -270,7 +267,7 @@ func (k *Kernel) rewindWorkspace(id string, cwds map[string]string) (string, err
 		return "", err
 	}
 	cwd := ""
-	// Oi stores the receiving workspace on the session when it imports a checkpoint.
+	// Ada stores the receiving workspace on the session when it imports a checkpoint.
 	// A workspace path from another platform still needs a local override.
 	if session.CWD != "" && (filepath.IsAbs(session.CWD) ||
 		!strings.HasPrefix(session.CWD, "/") && !windowsCheckpointPath(session.CWD)) {

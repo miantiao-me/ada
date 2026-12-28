@@ -34,7 +34,7 @@ func NetworkErrorMessage(err error) string {
 	return "network error: " + err.Error()
 }
 
-// NetworkErrorName returns the Oi name of a recognized socket error.
+// NetworkErrorName returns the name of a recognized socket error.
 func NetworkErrorName(err error) string {
 	switch {
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
@@ -49,7 +49,7 @@ func NetworkErrorName(err error) string {
 	return ""
 }
 
-// DNSNotFoundErrorName returns the diagnostic from Oi's resolver on this platform.
+// DNSNotFoundErrorName returns the diagnostic from Ada's resolver on this platform.
 func DNSNotFoundErrorName(err error) string {
 	if dns, ok := errors.AsType[*net.DNSError](err); ok && dns.IsNotFound {
 		if runtime.GOOS == "linux" {
@@ -100,7 +100,7 @@ func (b chunkedHTTPBody) Read(dst []byte) (int, error) {
 	case err.Error() == "malformed chunked encoding":
 		return n, chunkedBodyError("HttpChunkInvalid")
 	}
-	// Oi drains trailer fields without interpreting them. net/http has
+	// Ada drains trailer fields without interpreting them. net/http has
 	// already closed the connection, so only this response can complete.
 	if _, ok := errors.AsType[textproto.ProtocolError](err); ok && strings.HasPrefix(err.Error(), "malformed MIME header") {
 		return n, io.EOF
@@ -176,7 +176,7 @@ func (b *decodedHTTPBody) Read(dst []byte) (int, error) {
 	if err != nil && err != io.EOF {
 		err = compressionReadError(err)
 		if b.model {
-			// Oi consumes the footer without checking its checksum. A read
+			// Ada consumes the footer without checking its checksum. A read
 			// that cannot reach the footer does not expose its current batch.
 			if errors.Is(err, ErrHTTPChecksum) {
 				return n, io.EOF
@@ -199,7 +199,7 @@ func (b *decodedHTTPBody) Close() error {
 	return err
 }
 
-// HTTPContentEncoding reads Oi's response coding before a client follows redirects or reads a body.
+// HTTPContentEncoding reads Ada's response coding before a client follows redirects or reads a body.
 func HTTPContentEncoding(header http.Header) (string, error) {
 	encoding := "identity"
 	for _, value := range header.Values("Content-Encoding") {
@@ -264,7 +264,7 @@ func decodeHTTPBody(res *http.Response, accepted string, mode httpBodyMode) erro
 		body.newDecoder = func(r io.Reader) (io.ReadCloser, error) {
 			decoder, err := gzip.NewReader(r)
 			if err == nil && mode != httpBodyDefault {
-				// Oi finishes the read at the end of the first gzip member.
+				// Ada finishes the read at the end of the first gzip member.
 				decoder.Multistream(false)
 			}
 			return decoder, err

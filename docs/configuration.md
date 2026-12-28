@@ -57,3 +57,7 @@ The CLI saves changes made with `/model`, `/effort` and `/fast`, including in ep
 Ada keeps its startup configuration when you resume a session from another directory. File tools and relative `@path` attachments use the session's saved directory. Relative file permission rules in `projects.json` are anchored to the project where they were saved.
 
 A repository's `.ada/config.json` can't run commands on its own: its hooks need your approval. See [Hooks](hooks.md).
+
+## Task settings
+
+Set `task`, `model_routes`, `workspaces` and `cache_reads` in your user config or the trusted entry for a workspace in `projects.json`. See [Tasks](tasks.md) for examples and how the limits interact. A repository's `.ada/config.json` cannot enable these settings.

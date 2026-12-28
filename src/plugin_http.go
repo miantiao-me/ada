@@ -37,7 +37,7 @@ func (e pluginProxyConnectError) Error() string {
 	return fmt.Sprintf("proxy CONNECT failed: HTTP %d", int(e))
 }
 
-// Oi reads response headers in HTTP/1 wire order. Keep net/http's
+// Ada reads response headers in HTTP/1 wire order. Keep net/http's
 // connection management and response parser, and retain that header once
 // at the plaintext end of the connection.
 type pluginHTTPTransport struct {
@@ -108,7 +108,7 @@ func (p *pluginHTTPTransport) roundTrip(req *http.Request) (*http.Response, orde
 		return res, headers, err
 	}
 	// A 5xx can be specific to this target. Other CONNECT rejections switch
-	// this proxy to ordinary HTTP forwarding for later requests, as in Oi.
+	// this proxy to ordinary HTTP forwarding for later requests, when reused.
 	if status < 500 || status >= 600 {
 		p.httpForwardOnly.Store(proxyKey, struct{}{})
 	}

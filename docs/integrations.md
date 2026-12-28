@@ -89,3 +89,83 @@ v1 clients get the same sessions, tools and approvals, in v1's shape:
 - **Approvals:** the tool call is sent as `pending` first, then `session/request_permission` refers to it.
 - **Sub-agents** appear as child sessions only when the client advertises `subagents`. Otherwise their approvals are asked on the root session and their other updates are not sent; the parent's `agent` tool call carries the report. Notices are sent only when the client advertises `session.notices`.
 - **MCP servers** in `session/new`, `session/load` and `session/resume` work as above (a load with a list replaces the session's servers). A stdio server has no `type` in v1; `sse` servers are refused (`mcpCapabilities` advertises `http` only).
+
+## SDK tools and events
+
+The SDKs speak ACP v2 over a local process's standard streams. Use an Ada executable built from the same checkout for these extensions. A client can manage multiple sessions. Each session accepts one active SDK prompt.
+
+```js
+import { createAda } from "ada/sdk"
+
+const client = createAda({
+  tools: {
+    stock: {
+      description: "Read the current stock count",
+      inputSchema: { type: "object", properties: { sku: { type: "string" } }, required: ["sku"] },
+      execute: async ({ sku }) => inventory.lookup(sku)
+    }
+  },
+  onPermission: request => request.subject.toolCall?.name === "stock"
+})
+const unsubscribe = client.subscribe(event => console.log(event))
+try {
+  const result = await client.run("Check stock for SKU 42", {
+    task: { max_tools: 4, schema: { type: "object", required: ["count"] } }
+  })
+  console.log(JSON.parse(result.text))
+} finally {
+  unsubscribe()
+  await client.close()
+}
+```
+
+Supply your own `inventory.lookup` implementation. Tool inputs are checked against the registered schema. Node.js passes integer literals outside the safe integer range as `bigint` and accepts `bigint` in tool results and schemas. Go preserves JSON numbers as `json.Number`. Tool handlers execute in your application with its permissions. Validate access to business data in the handler. Callbacks can have side effects that file rewind cannot reverse.
+
+## Python SDK
+
+Install the local package with `uv pip install ./python` from the checkout. The async client uses Python 3.10+ and an `ada` binary on PATH or the `binary` option.
+
+```python
+import asyncio
+from ada import Ada
+
+async def main():
+    async with Ada(mode="read-only") as client:
+        stop = client.subscribe(print)
+        result = await client.run("Summarize notes.md", task={"timeout_ms": 60000})
+        print(result["text"])
+        session = await client.resume_session(result["sessionId"])
+        async for event in session.prompt("Which decisions are still open?"):
+            print(event)
+        await session.close()
+        stop()
+
+asyncio.run(main())
+```
+
+Use `create_session`, `list_sessions` and `resume_session` on the client. Sessions expose `id`, `interrupted`, `prompt`, `recover`, `steer`, `export`, `cancel` and `close`. Pass `tools` as a dictionary of `description`, `input_schema` and `execute(input, session_id)`. Async handlers and `on_permission` are supported.
+
+## Go SDK
+
+Import `github.com/miantiao-me/ada/sdk` from the local module. Set `Options.Binary` to select an executable outside PATH.
+
+```go
+client, err := sdk.New(ctx, sdk.Options{Mode: "read-only"})
+if err != nil { return err }
+defer client.Close()
+unsubscribe := client.Subscribe(func(e sdk.Object) { log.Print(e) })
+defer unsubscribe()
+result, err := client.Run(ctx, "Summarize notes.md", sdk.Object{"timeout_ms": 60000})
+if err != nil { return err }
+fmt.Println(result.Text)
+```
+
+Use `CreateSession`, `ListSessions` and `ResumeSession` to manage sessions. `Session.Prompt` and `Session.Recover` accept a context, task options and a stream callback. `Steer`, `Export`, `Cancel` and `Close` operate on that session. Register `Options.Tools` with `sdk.Tool` and supply `Options.OnPermission` to approve individual requests. Return quickly from subscription callbacks.
+
+## Event subscriptions
+
+Subscriptions receive `task` transitions and `update` notifications across the connection, keyed by `sessionId`. Task states are `running`, `waiting_permission`, `completed`, `budget`, `cancelled` and `failed`. Individual turns can finish while background agents continue. A successful task completes after its automatic reports. Wait for the prompt stream to finish before closing a session. The `update` payload carries the ACP update, including notices, messages, tool activity and usage.
+
+A custom ACP client can request `_meta.taskEvents` and pass `_meta.tools` during `initialize`. Each tool definition supplies `name`, `description` and `inputSchema`. Reply to `_ada/tool` with `content` and optional `isError`. Ada sends `$/cancel_request` with the matching `requestId` when the tool is cancelled or times out. `_ada/task` is a notification. Send `_ada/steer` with `sessionId` and `text` or `_ada/export` with `sessionId` and `format`. Send task options as `_meta.task` on `session/prompt`. For recovery set `_meta.recover` to true and supply a single empty text block.
+
+Host tools should stop work promptly when cancelled. Node.js passes an `AbortSignal` as `context.signal`. Go cancels the handler's context. Python cancels the asynchronous handler task. Synchronous work already running may still finish. Check cancellation before starting an external operation.

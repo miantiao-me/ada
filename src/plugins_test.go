@@ -454,7 +454,7 @@ ada.registerTool({name: "validation"}, async () => {
 	}
 }
 
-func TestToolSearchQueryAndLimitMatchOi(t *testing.T) {
+func TestToolSearchQueryAndLimit(t *testing.T) {
 	catalog := strings.Fields("catalog_00 catalog_01 catalog_02 catalog_03 catalog_04 catalog_05 catalog_06 catalog_07")
 	tests := []struct {
 		query, limit string
@@ -572,8 +572,8 @@ func TestRewindRestoresValidToolActivationsFromTheSelectedBranch(t *testing.T) {
 	activated := save("tools_activated", wire.Object{"names": []any{"web_fetch", nil, 7, "", "web_search"}})
 	reply := save("assistant", wire.Object{"content": []wire.Block{{Type: "text", Text: "Loaded tools."}}})
 	compacted := save("compaction", wire.Object{"summary": "Tools were discovered.", "keep_from": reply.ID})
-	legacy := save("tools_activated", wire.Object{"name": "bash_kill"})
-	for _, head := range []string{activated.ID, start.ID, compacted.ID, legacy.ID} {
+	more := save("tools_activated", wire.Object{"names": []string{"bash_kill"}})
+	for _, head := range []string{activated.ID, start.ID, compacted.ID, more.ID} {
 		if _, err := k.Rewind(session.ID, head, false, false); err != nil {
 			t.Fatal(err)
 		}

@@ -47,7 +47,7 @@ func regexpEscape(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Valu
 			c < 0x80 && strings.ContainsRune(",-=<>#&!%:;@~'`\"", rune(c)):
 			writeRegExpHex(&out, c)
 		case c >= 0xd800 && c <= 0xdfff, c == 0xfeff, unicode.IsSpace(rune(c)):
-			// Oi v0.1.22 escapes each surrogate code unit, including paired ones.
+			// ECMAScript escapes each surrogate code unit, including paired ones.
 			writeRegExpHex(&out, c)
 		default:
 			if c < 0x80 && !asciiWord && c != '_' {

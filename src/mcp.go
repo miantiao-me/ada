@@ -115,7 +115,7 @@ func readMCPFile(path, cwd string) ([]mcpServer, error) {
 	configError := func(err error) ([]mcpServer, error) {
 		return nil, MCPConfigError{Path: path, Err: err}
 	}
-	// Oi only validates an optional MCP file after reading it below the size limit.
+	// Ada only validates an optional MCP file after reading it below the size limit.
 	data, err := readFileLimited(path, (4<<20)-1)
 	if err != nil {
 		return nil, nil

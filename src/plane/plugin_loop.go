@@ -57,7 +57,7 @@ const pluginPrelude = `(function (sync, call, register) {
       // opts.session_id: the session to act for (its agent's permissions apply).
       call: (name, input, opts) => call("tool.call", JSON.stringify({ name, input: input ?? {}, session_id: opts?.session_id ?? "" })),
     }),
-    // A placeholder for a credential in plugins.<name>.secrets: oi.fetch sends the
+    // A placeholder for a credential in plugins.<name>.secrets: ada.fetch sends the
     // value in its place; the plugin never sees it.
     secret: (name) => sync("secret", String(name)),
     // HTTP to the hosts in plugins.<name>.net -> {url, status, ok, headers, body, encoding?, json()}
@@ -275,7 +275,7 @@ func (v *Isolate) PluginAlive() bool {
 	return v.plugin != nil && v.plugin.ctx.Err() == nil
 }
 
-// PluginQuiescent excludes intervals, which do not keep an Oi terminal wait alive.
+// PluginQuiescent excludes intervals, which do not keep an Ada terminal wait alive.
 func (v *Isolate) PluginQuiescent() bool {
 	return !v.PluginAlive() || v.plugin.quiescent.Load() && v.plugin.hostJobs.Load() == 0
 }

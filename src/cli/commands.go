@@ -201,7 +201,7 @@ func readCheckpointFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Oi rejects a checkpoint whose size equals the read limit.
+	// Ada rejects a checkpoint whose size equals the read limit.
 	if info.Mode().IsRegular() && info.Size() >= limit {
 		return nil, errors.New(limitError)
 	}

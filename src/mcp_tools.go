@@ -125,7 +125,7 @@ func (k *Kernel) refreshMCPTools(ctx context.Context, s Scope, server mcpServer)
 			return plane.Catalog{}, err
 		}
 		// Pages can overlap if the server changes the catalog during discovery.
-		// Oi keeps the last definition of each tool in the saved catalog.
+		// Ada keeps the last definition of each tool in the saved catalog.
 		positions := make(map[string]int, len(catalog.Tools))
 		tools := catalog.Tools[:0]
 		for _, tool := range catalog.Tools {

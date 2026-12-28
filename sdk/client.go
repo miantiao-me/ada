@@ -1,0 +1,527 @@
+// Package sdk runs a local Ada process over ACP v2.
+package sdk
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Object = map[string]any
+type Tool struct {
+	Description string
+	InputSchema Object
+	Execute     func(context.Context, string, Object) (any, error)
+}
+
+type Options struct {
+	Binary, CWD, Mode, Model string
+	Env                      map[string]string
+	NoSave                   bool
+	Workspaces               []string
+	Tools                    map[string]Tool
+	OnPermission             func(context.Context, Object) bool
+}
+
+type SessionOptions struct{ CWD, Model string }
+type Result struct {
+	SessionID, Text, StopReason string
+	Usage                       Object
+}
+
+type Client struct {
+	opts        Options
+	cmd         *exec.Cmd
+	input       io.WriteCloser
+	ctx         context.Context
+	stop        context.CancelFunc
+	closed      chan struct{}
+	writeMu, mu sync.Mutex
+	next        int
+	calls       map[int]chan Object
+	sessions    map[string]*Session
+	listeners   map[int]*inbox
+}
+
+type Session struct {
+	ID          string
+	Interrupted bool
+	c           *Client
+	stream      *inbox
+}
+
+// A slow stream consumer must not prevent the reader from handling approvals.
+type inbox struct {
+	mu    sync.Mutex
+	queue []Object
+	ready chan struct{}
+}
+
+func (q *inbox) push(event Object) {
+	q.mu.Lock()
+	q.queue = append(q.queue, event)
+	q.mu.Unlock()
+	select {
+	case q.ready <- struct{}{}:
+	default:
+	}
+}
+
+func (q *inbox) drain() []Object {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	batch := q.queue
+	q.queue = nil
+	return batch
+}
+
+func New(ctx context.Context, o Options) (*Client, error) {
+	if o.Binary == "" {
+		o.Binary = "ada"
+	}
+	if o.Mode == "" {
+		o.Mode = "ask"
+	}
+	cwd, err := filepath.Abs(o.CWD)
+	if err != nil {
+		return nil, err
+	}
+	o.CWD = cwd
+	args := []string{}
+	if o.NoSave {
+		args = append(args, "--no-save")
+	}
+	for _, path := range o.Workspaces {
+		args = append(args, "--workspace", path)
+	}
+	var defs []Object
+	for name, t := range o.Tools {
+		if t.Execute == nil {
+			return nil, fmt.Errorf("tool %s needs a handler", name)
+		}
+		if t.InputSchema == nil {
+			t.InputSchema = Object{"type": "object"}
+		}
+		defs = append(defs, Object{"name": name, "description": t.Description, "inputSchema": t.InputSchema})
+	}
+	cmd := exec.Command(o.Binary, append(args, "acp")...)
+	cmd.Dir = cwd
+	cmd.Stderr = os.Stderr
+	cmd.Env = cmd.Environ()
+	for name, value := range o.Env {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	cmd.Env = append(cmd.Env, "ADA_NO_UPDATE=1")
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		return nil, err
+	}
+	life, cancel := context.WithCancel(context.Background())
+	c := &Client{opts: o, cmd: cmd, input: input, ctx: life, stop: cancel, closed: make(chan struct{}), calls: map[int]chan Object{}, sessions: map[string]*Session{}, listeners: map[int]*inbox{}}
+	go c.read(out)
+	_, err = c.call(ctx, "initialize", Object{"protocolVersion": 2, "capabilities": Object{}, "_meta": Object{"taskEvents": true, "tools": defs}})
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Client) send(msg Object) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	msg["jsonrpc"] = "2.0"
+	return json.NewEncoder(c.input).Encode(msg)
+}
+
+func (c *Client) call(ctx context.Context, method string, params Object) (Object, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	reply := make(chan Object, 1)
+	c.mu.Lock()
+	c.next++
+	id := c.next
+	c.calls[id] = reply
+	c.mu.Unlock()
+	defer func() { c.mu.Lock(); delete(c.calls, id); c.mu.Unlock() }()
+	if err := c.send(Object{"method": method, "params": params, "id": id}); err != nil {
+		return nil, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.ctx.Done():
+		return nil, io.EOF
+	case frame := <-reply:
+		if e, ok := frame["error"].(Object); ok {
+			return nil, fmt.Errorf("ada: %v", e["message"])
+		}
+		result, _ := frame["result"].(Object)
+		return result, nil
+	}
+}
+
+func (c *Client) read(out io.Reader) {
+	defer close(c.closed)
+	var handlers sync.Map
+	decoder := json.NewDecoder(out)
+	decoder.UseNumber()
+	for {
+		var f Object
+		if decoder.Decode(&f) != nil {
+			break
+		}
+		method, _ := f["method"].(string)
+		p, _ := f["params"].(Object)
+		switch method {
+		case "":
+			n, _ := f["id"].(json.Number)
+			id, _ := n.Int64()
+			c.mu.Lock()
+			ch := c.calls[int(id)]
+			delete(c.calls, int(id))
+			c.mu.Unlock()
+			if ch != nil {
+				ch <- f
+			}
+		case "_ada/tool", "session/request_permission":
+			id, _ := f["id"].(string)
+			ctx, cancel := context.WithCancel(c.ctx)
+			handlers.Store(id, cancel)
+			go func() {
+				defer handlers.Delete(id)
+				defer cancel()
+				c.handle(ctx, id, method, p)
+			}()
+		case "$/cancel_request":
+			if cancel, ok := handlers.Load(p["requestId"]); ok {
+				cancel.(context.CancelFunc)()
+			}
+		case "_ada/task", "session/update":
+			sid, _ := p["sessionId"].(string)
+			c.mu.Lock()
+			if method == "session/update" {
+				p["type"] = "update"
+				if s := c.sessions[sid]; s != nil && s.stream != nil {
+					u, _ := p["update"].(Object)
+					s.stream.push(u)
+				}
+			} else {
+				p["type"] = "task"
+			}
+			for _, q := range c.listeners {
+				q.push(p)
+			}
+			c.mu.Unlock()
+		}
+	}
+	c.stop()
+	_ = c.cmd.Wait()
+}
+
+func (c *Client) handle(ctx context.Context, id, method string, p Object) {
+	var result Object
+	if method == "session/request_permission" {
+		choice := "reject"
+		if c.opts.OnPermission != nil && c.opts.OnPermission(ctx, p) {
+			choice = "allow"
+		}
+		result = Object{"outcome": Object{"outcome": "selected", "optionId": choice}}
+	} else {
+		name, _ := p["name"].(string)
+		sid, _ := p["sessionId"].(string)
+		args, _ := p["input"].(Object)
+		result = Object{"content": "Host tool failed", "isError": true}
+		if t, ok := c.opts.Tools[name]; ok {
+			value, err := t.Execute(ctx, sid, args)
+			if err == nil {
+				if text, ok := value.(string); ok {
+					result = Object{"content": text}
+				} else if data, err := json.Marshal(value); err == nil {
+					result = Object{"content": string(data)}
+				}
+			}
+		}
+	}
+	if ctx.Err() == nil {
+		_ = c.send(Object{"id": id, "result": result})
+	}
+}
+
+// Subscribe delivers events in order on a separate goroutine. Handlers may
+// call session methods. Unsubscribe stops delivery after an in-flight handler.
+func (c *Client) Subscribe(fn func(Object)) func() {
+	ctx, cancel := context.WithCancel(c.ctx)
+	q := &inbox{ready: make(chan struct{}, 1)}
+	c.mu.Lock()
+	c.next++
+	key := c.next
+	c.listeners[key] = q
+	c.mu.Unlock()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-q.ready:
+				for _, event := range q.drain() {
+					if ctx.Err() != nil {
+						return
+					}
+					fn(event)
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		c.mu.Lock()
+		delete(c.listeners, key)
+		c.mu.Unlock()
+	}
+}
+
+func (c *Client) dir(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(c.opts.CWD, path)
+}
+
+func (c *Client) ListSessions(ctx context.Context, cwd string) ([]Object, error) {
+	r, err := c.call(ctx, "session/list", Object{"cwd": c.dir(cwd)})
+	if err != nil {
+		return nil, err
+	}
+	rows, _ := r["sessions"].([]any)
+	sessions := make([]Object, 0, len(rows))
+	for _, v := range rows {
+		if o, ok := v.(Object); ok {
+			sessions = append(sessions, o)
+		}
+	}
+	return sessions, nil
+}
+
+func (c *Client) CreateSession(ctx context.Context, o SessionOptions) (*Session, error) {
+	return c.open(ctx, "", o)
+}
+
+func (c *Client) ResumeSession(ctx context.Context, id, model string) (*Session, error) {
+	if id == "" {
+		return nil, errors.New("session ID required")
+	}
+	return c.open(ctx, id, SessionOptions{Model: model})
+}
+
+func (c *Client) open(ctx context.Context, id string, o SessionOptions) (*Session, error) {
+	var info Object
+	var err error
+	s := &Session{c: c, ID: id}
+	if id != "" {
+		c.mu.Lock()
+		if _, exists := c.sessions[id]; exists {
+			c.mu.Unlock()
+			return nil, errors.New("session already open")
+		}
+		c.sessions[id] = s
+		c.mu.Unlock()
+		info, err = c.call(ctx, "session/resume", Object{"sessionId": id})
+		if err != nil {
+			c.mu.Lock()
+			delete(c.sessions, id)
+			c.mu.Unlock()
+			return nil, err
+		}
+	} else {
+		info, err = c.call(ctx, "session/new", Object{"cwd": c.dir(o.CWD)})
+		if err != nil {
+			return nil, err
+		}
+		id, _ = info["sessionId"].(string)
+		s.ID = id
+		c.mu.Lock()
+		c.sessions[id] = s
+		c.mu.Unlock()
+	}
+	meta, _ := info["_meta"].(Object)
+	s.Interrupted = meta["interrupted"] == true
+	if o.Model == "" {
+		o.Model = c.opts.Model
+	}
+	for _, kv := range [][2]string{{"mode", c.opts.Mode}, {"model", o.Model}} {
+		if kv[1] == "" {
+			continue
+		}
+		if _, err = c.call(ctx, "session/set_config_option", Object{"sessionId": id, "configId": kv[0], "value": kv[1]}); err != nil {
+			s.Close()
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func (s *Session) request(ctx context.Context, method string, p Object) (Object, error) {
+	s.c.mu.Lock()
+	open := s.c.sessions[s.ID] == s
+	s.c.mu.Unlock()
+	if !open {
+		return nil, errors.New("session closed")
+	}
+	p["sessionId"] = s.ID
+	return s.c.call(ctx, method, p)
+}
+
+func (s *Session) Steer(ctx context.Context, text string) error {
+	_, err := s.request(ctx, "_ada/steer", Object{"text": text})
+	return err
+}
+
+func (s *Session) Export(ctx context.Context, format string) (string, error) {
+	r, err := s.request(ctx, "_ada/export", Object{"format": format})
+	text, _ := r["text"].(string)
+	return text, err
+}
+
+func (s *Session) Cancel(ctx context.Context) error {
+	s.c.mu.Lock()
+	q := s.stream
+	s.c.mu.Unlock()
+	if q == nil {
+		return nil
+	}
+	_, err := s.request(ctx, "_ada/cancel_tree", Object{})
+	if err == nil {
+		q.push(Object{"sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled"})
+	}
+	return err
+}
+
+func (s *Session) Prompt(ctx context.Context, text string, task Object, emit func(Object)) (Result, error) {
+	return s.prompt(ctx, text, task, false, emit)
+}
+
+func (s *Session) Recover(ctx context.Context, task Object, emit func(Object)) (Result, error) {
+	return s.prompt(ctx, "", task, true, emit)
+}
+
+func (s *Session) prompt(ctx context.Context, text string, task Object, recoverTask bool, emit func(Object)) (Result, error) {
+	result := Result{SessionID: s.ID}
+	c := s.c
+	c.mu.Lock()
+	if s.stream != nil || c.sessions[s.ID] != s {
+		c.mu.Unlock()
+		return result, errors.New("session closed or busy")
+	}
+	q := &inbox{ready: make(chan struct{}, 1)}
+	s.stream = q
+	c.mu.Unlock()
+	defer func() {
+		if ctx.Err() != nil {
+			_ = s.Cancel(context.Background())
+		}
+		c.mu.Lock()
+		s.stream = nil
+		c.mu.Unlock()
+	}()
+	_, err := s.request(ctx, "session/prompt", Object{"prompt": []Object{{"type": "text", "text": text}}, "_meta": Object{"task": task, "recover": recoverTask}})
+	if err != nil {
+		return result, err
+	}
+	var body strings.Builder
+	for {
+		select {
+		case <-ctx.Done():
+			return result, ctx.Err()
+		case <-c.ctx.Done():
+			return result, io.EOF
+		case <-q.ready:
+			for _, u := range q.drain() {
+				var event Object
+				switch u["sessionUpdate"] {
+				case "agent_message_chunk":
+					content, _ := u["content"].(Object)
+					part, _ := content["text"].(string)
+					body.WriteString(part)
+					event = Object{"type": "text", "text": part}
+				case "tool_call", "tool_call_update":
+					event = Object{"type": "tool", "tool": u}
+				case "usage_update":
+					result.Usage = Object{"type": "usage", "used": u["used"], "size": u["size"], "cost": u["cost"]}
+					event = result.Usage
+				case "state_update":
+					stop, _ := u["stopReason"].(string)
+					bg, _ := u["background"].([]any)
+					if u["state"] != "idle" || stop == "" || stop == "end_turn" && len(bg) > 0 {
+						continue
+					}
+					if problem, ok := u["error"].(Object); ok {
+						return result, fmt.Errorf("ada: %v", problem["message"])
+					}
+					result.StopReason = stop
+					result.Text = body.String()
+					if emit != nil {
+						emit(Object{"type": "done", "stopReason": stop})
+					}
+					return result, nil
+				}
+				if event != nil && emit != nil {
+					emit(event)
+				}
+			}
+		}
+	}
+}
+
+func (c *Client) Run(ctx context.Context, text string, task Object) (Result, error) {
+	s, err := c.CreateSession(ctx, SessionOptions{})
+	if err != nil {
+		return Result{}, err
+	}
+	defer s.Close()
+	return s.Prompt(ctx, text, task, nil)
+}
+
+func (s *Session) Close() error {
+	c := s.c
+	c.mu.Lock()
+	if c.sessions[s.ID] != s {
+		c.mu.Unlock()
+		return nil
+	}
+	delete(c.sessions, s.ID)
+	if s.stream != nil {
+		s.stream.push(Object{"sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled"})
+	}
+	c.mu.Unlock()
+	_, err := c.call(context.Background(), "session/close", Object{"sessionId": s.ID})
+	return err
+}
+
+func (c *Client) Close() error {
+	c.stop()
+	_ = c.input.Close()
+	select {
+	case <-c.closed:
+	case <-time.After(2 * time.Second):
+		_ = c.cmd.Process.Kill()
+		<-c.closed
+	}
+	return nil
+}

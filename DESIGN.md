@@ -153,6 +153,5 @@ The [release workflow](.github/workflows/release.yml) builds and smoke-tests the
 
 ## Sources
 
-- [Oi v0.1.22 design](https://github.com/egoist/oi/blob/v0.1.22/DESIGN.md) describes the reference architecture and its historical harness comparisons.
 - [MoeJS](https://github.com/MoeForge/moejs) and the [Go dependency manifest](go.mod) identify the JavaScript runtime and supporting libraries.
 - [Integrations](docs/integrations.md), [Security model](docs/security.md), [Sub-agents](docs/subagents.md), [Plugins](docs/plugins.md) and [Development](docs/development.md) describe the supported interfaces and operational limits.

@@ -93,7 +93,7 @@ var searchCasePairs = func() [][2]rune {
 	return pairs
 }()
 
-// Oi folds one partner per letter in these ranges. Some Unicode casefold
+// Ada folds one partner per letter in these ranges. Some Unicode casefold
 // groups have additional members, like k, K and the Kelvin sign.
 func searchOtherCase(ch rune) rune {
 	switch {

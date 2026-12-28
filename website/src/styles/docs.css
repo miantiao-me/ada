@@ -4,6 +4,14 @@
 @import "fumadocs-ui/css/preset.css";
 
 :root {
+  --color-fd-popover: var(--surface);
+  --color-fd-popover-foreground: var(--ink);
+  --color-fd-card-foreground: var(--ink);
+  --color-fd-accent-foreground: var(--ink);
+  --color-fd-primary-foreground: var(--paper);
+  --color-fd-muted: var(--code);
+  --color-fd-secondary: var(--code);
+  --color-fd-secondary-foreground: var(--ink);
   --color-fd-background: var(--paper);
   --color-fd-foreground: var(--ink);
   --color-fd-muted-foreground: var(--muted);
@@ -32,6 +40,10 @@
 #nd-page figure.shiki {
   border-radius: 0;
   border-inline-start: 3px double var(--accent);
+}
+@media (prefers-color-scheme: dark) {
+  #nd-page .shiki span { color: var(--shiki-dark, inherit) !important }
+  #nd-page .shiki { background: var(--code) !important }
 }
 #nd-page pre { inline-size: 100%; white-space: pre-wrap }
 #nd-page pre .line { padding-inline-end: 2.75rem }

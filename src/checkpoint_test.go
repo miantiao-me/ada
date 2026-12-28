@@ -20,6 +20,53 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
+type checkpointWireSession struct {
+	Session struct{ Session } `json:"session"`
+	Events  []Event           `json:"events"`
+}
+
+func snapshotFixture(t *testing.T, cwd string, blobs map[string]string, changes ...Change) []checkpointChange {
+	t.Helper()
+	save := func(exists bool, missing string, data []byte) (*string, error) {
+		if !exists {
+			return nil, nil
+		}
+		hash := snapshotHash(data)
+		blobs[hash] = base64.StdEncoding.EncodeToString(data)
+		return &hash, nil
+	}
+	var files []checkpointChange
+	for _, change := range changes {
+		file, err := checkpointFileReference(cwd, change, save)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, file)
+	}
+	return files
+}
+
+func storedFilesFixture(t *testing.T, store *Store, cwd string, changes ...Change) []checkpointChange {
+	t.Helper()
+	tx, err := store.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var files []checkpointChange
+	for _, change := range changes {
+		file, err := checkpointFileReference(cwd, change, storeSnapshotReference(t.Context(), tx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, file)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
 type checkpointWire struct {
 	checkpointWireSession
 	Format   string                  `json:"format"`
@@ -28,7 +75,7 @@ type checkpointWire struct {
 	Blobs    map[string]string       `json:"blobs"`
 }
 
-func TestCheckpointExportsOiSessionAndEventFields(t *testing.T) {
+func TestCheckpointExportsAdaSessionAndEventFields(t *testing.T) {
 	cp := Checkpoint{
 		Session: CheckpointSession{
 			Session: Session{ID: "s_root", CWD: "/workspace", Head: "e_start", Title: "Example", Created: 10, Events: 1, Running: true},
@@ -44,7 +91,7 @@ func TestCheckpointExportsOiSessionAndEventFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = `{
-	  "format":"oi-checkpoint", "version":3, "blobs":{},
+	  "format":"ada-checkpoint", "version":2, "blobs":{},
 	  "session":{"id":"s_root","cwd":"/workspace","head":"e_start","title":"Example","created_ns":10,"parent_session":"","spawn_event":"","agent":""},
 	  "events":[{"id":"e_start","parent_id":"","ts_ns":11,"kind":"user","plugin_id":"","tokens_in":0,"tokens_out":0,"tainted":false,"payload":{"text":"Hello"}}],
 	  "children":[{
@@ -57,26 +104,27 @@ func TestCheckpointExportsOiSessionAndEventFields(t *testing.T) {
 	}
 }
 
-func TestStandaloneCheckpointUsesOiLayout(t *testing.T) {
+func TestStandaloneCheckpointUsesAdaLayout(t *testing.T) {
 	rel := "note.txt"
+	blobs := map[string]string{}
 	payload, err := json.Marshal(wire.Object{
 		"content": "Saved <it> & \b\f\x7f \\u003c",
-		"files": []Change{{
+		"files": snapshotFixture(t, "/workspace", blobs, Change{
 			Path: "/workspace/note.txt", Rel: &rel, Existed: true,
 			Before: []byte("later text\n"), After: []byte("earlier text\n"),
-		}},
+		}),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cp := Checkpoint{
+	cp := Checkpoint{Blobs: blobs,
 		Session: CheckpointSession{
 			Session: Session{ID: "s_root", CWD: "/workspace", Head: "e_edit", Title: "Example <&>", Created: 10},
 			Events:  []Event{{ID: "e_edit", Time: 11, Kind: "tool_result", Payload: payload}},
 		},
 		Children: []CheckpointSession{{Session: Session{ID: "s_child", CWD: "/workspace", ParentSession: "s_root", Created: 12}}},
 	}
-	const want = `{"format":"oi-checkpoint","version":3,"session":{"id":"s_root","cwd":"/workspace","head":"e_edit","title":"Example <&>","created_ns":10,"parent_session":"","spawn_event":"","agent":""},"events":[
+	const want = `{"format":"ada-checkpoint","version":2,"session":{"id":"s_root","cwd":"/workspace","head":"e_edit","title":"Example <&>","created_ns":10,"parent_session":"","spawn_event":"","agent":""},"events":[
 {"id":"e_edit","parent_id":"","ts_ns":11,"kind":"tool_result","plugin_id":"","tokens_in":0,"tokens_out":0,"tainted":false,"payload":{"content":"Saved <it> & \u0008\u000c\u007f \\u003c","files":[{"after":"ddbd2bbb361e92d1450a4a77f6311f08c06bc66d3c2e1547bddc8bf4e693a20c","before":"f1777abc1964eb2d716b5c91fc508a80d9e7a329c4d1a54d02999f518ab35caf","path":"/workspace/note.txt","rel":"note.txt"}]}}
 ],"children":[
 {"session":{"id":"s_child","cwd":"/workspace","head":"","title":"","created_ns":12,"parent_session":"s_root","spawn_event":"","agent":""},"events":[
@@ -284,7 +332,7 @@ func TestCheckpointPromptBeforeInheritedHistoryIsImported(t *testing.T) {
 	k, dir := mockKernel(t, `{"text":"Continued the fork."}`+"\n")
 	ctx := t.Context()
 	const parentID, head, childID = "s_parent", "e_inherited", "s_child"
-	child := Checkpoint{Format: checkpointFormat, Version: 3, Session: CheckpointSession{
+	child := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Session: CheckpointSession{
 		Session: Session{ID: childID, CWD: dir, Head: head, ParentSession: parentID, Agent: "general"},
 	}}
 	if _, err := k.Store.Import(ctx, child); err != nil {
@@ -297,7 +345,7 @@ func TestCheckpointPromptBeforeInheritedHistoryIsImported(t *testing.T) {
 	if events, err := k.Store.Events(childID, false); err != nil || len(events) != 0 {
 		t.Fatalf("blocked prompt left events in the child: %v, %v", events, err)
 	}
-	parent := Checkpoint{Format: checkpointFormat, Version: 3, Session: CheckpointSession{
+	parent := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Session: CheckpointSession{
 		Session: Session{ID: parentID, CWD: dir, Head: head},
 		Events:  []Event{{ID: head, Kind: "user", Payload: json.RawMessage(`{"text":"Inherited prompt."}`)}},
 	}}
@@ -312,200 +360,87 @@ func TestCheckpointPromptBeforeInheritedHistoryIsImported(t *testing.T) {
 
 func TestCheckpointContinuesWithNativeModelHistory(t *testing.T) {
 	for _, tc := range []struct {
-		name, model, source, oi, legacy, sent string
-		request                               func(wire.Request) wire.Object
+		name, model, source, portable, sent string
+		request                             func(wire.Request) wire.Object
 	}{
 		{"Messages", "claude-fixture", "anthropic-messages|anthropic/claude-fixture",
 			`{"type":"redacted_thinking","data":"encrypted-fixture"}`,
-			`{"type":"redacted_thinking","opaque":{"type":"redacted_thinking","data":"encrypted-fixture"}}`,
 			`"data":"encrypted-fixture"`, wire.Anthropic},
 		{"Responses", "gpt-fixture", "openai-responses|openai/gpt-fixture",
 			`{"type":"thinking","thinking":"Plan","_openai_item":{"type":"reasoning","id":"rs_1","encrypted_content":"encrypted-fixture"}}`,
-			`{"type":"thinking","thinking":"Plan","opaque":{"type":"reasoning","id":"rs_1","encrypted_content":"encrypted-fixture"}}`,
 			`"encrypted_content":"encrypted-fixture"`, wire.Responses},
 		{"Gemini", "gemini-fixture", "google-generative-ai|google/gemini-fixture",
 			`{"type":"thinking","thinking":"Plan","_gemini_sig":"signed-fixture"}`,
-			`{"type":"thinking","thinking":"Plan","signature":"signed-fixture"}`,
 			`"thoughtSignature":"signed-fixture"`, wire.Gemini},
 		{"Messages before provenance", "claude-fixture", "",
-			`{"type":"thinking","thinking":"Plan","signature":"signed-fixture"}`,
 			`{"type":"thinking","thinking":"Plan","signature":"signed-fixture"}`,
 			`"signature":"signed-fixture"`, wire.Anthropic},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for form, raw := range map[string]string{"Oi": tc.oi, "legacy Ada": tc.legacy} {
-				t.Run(form, func(t *testing.T) {
-					const metadata = `"_provider_fixture":{"index":9007199254740993,"magnitude":1e400},"is_error":false,`
-					store, err := OpenStore(":memory:")
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer store.Close()
-					payload := wire.Object{"model": tc.model, "src": tc.source, "content": []json.RawMessage{
-						json.RawMessage("{" + metadata + raw[1:]), json.RawMessage(`{"type":"text","text":"Saved answer."}`),
-						json.RawMessage(`{"type":"tool_use","id":"toolu_fixture","name":"lookup","input":{"ids":[9007199254740993,-9223372036854775808]}}`),
-					}}
-					doc := wire.Object{"format": "oi-checkpoint", "version": 3,
-						"session": wire.Object{"id": "s_fixture", "cwd": t.TempDir(), "head": "e_reply"},
-						"events":  []wire.Object{{"id": "e_reply", "kind": "assistant", "payload": payload}},
-					}
-					var cp Checkpoint
-					if err := json.Unmarshal([]byte(wire.JSON(doc)), &cp); err != nil {
-						t.Fatal(err)
-					}
-					id, err := store.Import(t.Context(), cp)
-					if err != nil {
-						t.Fatal(err)
-					}
-					path, err := store.Events(id, true)
-					if err != nil {
-						t.Fatal(err)
-					}
-					_, savedModel, _ := strings.Cut(tc.source, "|")
-					ref := store.lastModel(id)
-					if ref != savedModel {
-						t.Fatalf("resumed model = %q, want %q", ref, savedModel)
-					}
-					if ref == "" {
-						ref = "anthropic/" + tc.model
-					}
-					request := wire.Request{Model: tc.model, ModelRef: ref, Messages: history(path)}
-					if got := wire.JSON(tc.request(request)); !strings.Contains(got, tc.sent) || !strings.Contains(got, "Saved answer.") ||
-						!strings.Contains(got, "[9007199254740993,-9223372036854775808]") {
-						t.Fatalf("saved model history is missing from the resumed request: %s", got)
-					}
-					request.ModelRef += "-other"
-					if got := wire.JSON(tc.request(request)); strings.Contains(got, tc.sent) || !strings.Contains(got, "Saved answer.") ||
-						!strings.Contains(got, "[9007199254740993,-9223372036854775808]") {
-						t.Fatalf("the model switch did not preserve only portable history: %s", got)
-					}
-					exported, err := store.Checkpoint(id)
-					if err != nil {
-						t.Fatal(err)
-					}
-					data, err := json.Marshal(exported)
-					if err != nil {
-						t.Fatal(err)
-					}
-					var checked checkpointWire
-					if err := json.Unmarshal(data, &checked); err != nil {
-						t.Fatal(err)
-					}
-					var assistant struct{ Content []wire.Object }
-					if err := wire.UnmarshalExact(checked.Events[0].Payload, &assistant); err != nil {
-						t.Fatal(err)
-					}
-					want := wire.JSON(wire.ParseExact([]byte("{" + metadata + tc.oi[1:])))
-					if got := wire.JSON(assistant.Content[0]); got != want {
-						t.Fatalf("exported block %s, want %s", got, want)
-					}
-				})
-			}
-		})
-	}
-}
-
-func TestCheckpointExportsIdentifiableLegacyModelSource(t *testing.T) {
-	const legacySource = "ada|fixture/saved"
-	for _, tc := range []struct {
-		name, content, source, field string
-	}{
-		{"Messages", `[{"type":"redacted_thinking","opaque":{"type":"redacted_thinking","data":"saved ciphertext"}}]`,
-			"anthropic-messages|fixture/saved", `"data":"saved ciphertext"`},
-		{"Responses", `[{"type":"thinking","opaque":{"type":"reasoning","id":"rs_saved","encrypted_content":"saved ciphertext"}}]`,
-			"openai-responses|fixture/saved", `"_openai_item"`},
-		{"Responses with unreadable text", `[{"type":"text","text":{"legacy":"unreadable"}},{"type":"thinking","opaque":{"type":"reasoning","id":"rs_saved","encrypted_content":"saved ciphertext"}}]`,
-			"openai-responses|fixture/saved", `"_openai_item"`},
-		{"Gemini", `[{"type":"thinking","thinking":"Plan","signature":"saved signature"},{"type":"tool_use","_gemini_id":"native-id","id":"call_saved","name":"read","input":{}}]`,
-			"google-generative-ai|fixture/saved", `"_gemini_sig":"saved signature"`},
-		{"Chat Completions", `[{"type":"thinking","thinking":"Plan","_reasoning_field":"reasoning_content"}]`,
-			"openai-completions|fixture/saved", `"_reasoning_field":"reasoning_content"`},
-		{"no native markers", `[{"type":"text","text":"Saved reply."}]`,
-			legacySource, `"text":"Saved reply."`},
-		{"conflicting native markers", `[{"type":"thinking","_reasoning_field":"reasoning_content"},{"type":"thinking","_gemini_sig":"saved signature"}]`,
-			legacySource, `"_gemini_sig":"saved signature"`},
-		{"conflicting markers on one block", `[{"type":"thinking","_reasoning_field":"reasoning_content","_gemini_sig":"saved signature"}]`,
-			legacySource, `"_gemini_sig":"saved signature"`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			event := Event{ID: "e_saved", Kind: "assistant", Payload: json.RawMessage(wire.JSON(wire.Object{
-				"src": legacySource, "content": json.RawMessage(tc.content),
-			}))}
-			checkpoint := Checkpoint{Session: CheckpointSession{Session: Session{ID: "s_saved", Head: event.ID}, Events: []Event{event}}}
-			data, err := checkpoint.MarshalJSON()
+			raw := tc.portable
+			const metadata = `"_provider_fixture":{"index":9007199254740993,"magnitude":1e400},"is_error":false,`
+			store, err := OpenStore(":memory:")
 			if err != nil {
 				t.Fatal(err)
 			}
-			var exported checkpointWire
-			if err := json.Unmarshal(data, &exported); err != nil {
+			defer store.Close()
+			payload := wire.Object{"model": tc.model, "src": tc.source, "content": []json.RawMessage{
+				json.RawMessage("{" + metadata + raw[1:]), json.RawMessage(`{"type":"text","text":"Saved answer."}`),
+				json.RawMessage(`{"type":"tool_use","id":"toolu_fixture","name":"lookup","input":{"ids":[9007199254740993,-9223372036854775808]}}`),
+			}}
+			doc := wire.Object{"format": "ada-checkpoint", "version": 2,
+				"session": wire.Object{"id": "s_fixture", "cwd": t.TempDir(), "head": "e_reply"},
+				"events":  []wire.Object{{"id": "e_reply", "kind": "assistant", "payload": payload}},
+			}
+			var cp Checkpoint
+			if err := json.Unmarshal([]byte(wire.JSON(doc)), &cp); err != nil {
 				t.Fatal(err)
 			}
-			payload := exported.Events[0].Payload
-			if got := wire.ParseExact(payload)["src"]; got != tc.source || !strings.Contains(string(payload), tc.field) {
-				t.Fatalf("exported history = %s, want source %q and field %s", payload, tc.source, tc.field)
-			}
-		})
-	}
-}
-
-func TestCheckpointExportsLegacyToolAttachments(t *testing.T) {
-	const legacyMedia = `[{"type":"image","title":"figure.png","source":{"type":"base64","media_type":"image/png","data":"cG5n"}},
-		{"type":"document","title":"guide.pdf","source":{"type":"base64","media_type":"application/pdf","data":"cGRm"}},
-		{"type":"audio","title":"clip.wav","source":{"type":"base64","media_type":"audio/wav","data":"d2F2"}}]`
-	const images = `[{"media_type":"image/png","data":"cG5n","name":"figure.png"}]`
-	const attachments = `[{"media_type":"application/pdf","data":"cGRm","name":"guide.pdf"},
-		{"media_type":"audio/wav","data":"d2F2","name":"clip.wav"}]`
-	for _, test := range []struct {
-		name, fields, images, attachments string
-		keepsLegacy                       bool
-	}{
-		{"legacy blocks", `,"media":` + legacyMedia, images, attachments, false},
-		{"unreadable legacy block", `,"media":[{"type":"image","source":7},` + legacyMedia[1:], images, attachments, false},
-		{"legacy blocks with empty groups", `,"images":[],"attachments":null,"media":` + legacyMedia, images, attachments, false},
-		{"legacy blocks with unreadable groups", `,"images":[{"media_type":"image/png"}],"attachments":[false],"media":` + legacyMedia, images, attachments, false},
-		{"legacy image without a usable document", `,"attachments":[false],"media":[{"type":"document","source":{"media_type":"application/pdf"}},{"type":"image","title":"figure.png","source":{"media_type":"image/png","data":"cG5n"}}]`, images, "null", false},
-		{"canonical image takes precedence", `,"images":` + images + `,"media":` + legacyMedia, images, "null", true},
-		{"canonical attachment takes precedence", `,"attachments":` + attachments + `,"media":` + legacyMedia, "null", attachments, true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			const metadata = `{"tool_use_id":"toolu_fixture","content":"Saved output.","is_error":false,"extra":{"number":9007199254740993}`
-			original := metadata + test.fields + `}`
-			event := Event{ID: "e_media", Kind: "tool_result", Tainted: true, Payload: json.RawMessage(original)}
-			stored, ok := decodeStoredToolResult(event.Payload)
-			if !ok {
-				t.Fatal("stored tool result was unreadable")
-			}
-			message := stored.message()
-			if got, want := wire.JSON(message.Images), wire.JSON(json.RawMessage(test.images)); got != want {
-				t.Errorf("resumed tool images = %s, want %s", got, want)
-			}
-			if got, want := wire.JSON(message.Attachments), wire.JSON(json.RawMessage(test.attachments)); got != want {
-				t.Errorf("resumed tool attachments = %s, want %s", got, want)
-			}
-			checkpoint := Checkpoint{Session: CheckpointSession{Session: Session{ID: "s_saved", Head: event.ID}, Events: []Event{event}}}
-			data, err := checkpoint.MarshalJSON()
+			id, err := store.Import(t.Context(), cp)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var exported checkpointWire
-			if err := json.Unmarshal(data, &exported); err != nil {
+			path, err := store.Events(id, true)
+			if err != nil {
 				t.Fatal(err)
 			}
-			payload := wire.ParseExact(exported.Events[0].Payload)
-			for key, expected := range map[string]string{"images": test.images, "attachments": test.attachments} {
-				var wanted any
-				if err := wire.UnmarshalExact([]byte(expected), &wanted); err != nil {
-					t.Fatal(err)
-				}
-				if got, want := wire.JSON(payload[key]), wire.JSON(wanted); got != want {
-					t.Errorf("%s = %s, want %s", key, got, want)
-				}
+			_, savedModel, _ := strings.Cut(tc.source, "|")
+			ref := store.lastModel(id)
+			if ref != savedModel {
+				t.Fatalf("resumed model = %q, want %q", ref, savedModel)
 			}
-			_, hasLegacy := payload["media"]
-			if hasLegacy != test.keepsLegacy || payload["content"] != "Saved output." || payload["tool_use_id"] != "toolu_fixture" ||
-				wire.JSON(payload["extra"]) != `{"number":9007199254740993}` || !exported.Events[0].Tainted ||
-				string(checkpoint.Session.Events[0].Payload) != original {
-				t.Fatalf("checkpoint changed stored tool output or its metadata: %s", data)
+			if ref == "" {
+				ref = "anthropic/" + tc.model
+			}
+			request := wire.Request{Model: tc.model, ModelRef: ref, Messages: history(path)}
+			if got := wire.JSON(tc.request(request)); !strings.Contains(got, tc.sent) || !strings.Contains(got, "Saved answer.") ||
+				!strings.Contains(got, "[9007199254740993,-9223372036854775808]") {
+				t.Fatalf("saved model history is missing from the resumed request: %s", got)
+			}
+			request.ModelRef += "-other"
+			if got := wire.JSON(tc.request(request)); strings.Contains(got, tc.sent) || !strings.Contains(got, "Saved answer.") ||
+				!strings.Contains(got, "[9007199254740993,-9223372036854775808]") {
+				t.Fatalf("the model switch did not preserve only portable history: %s", got)
+			}
+			exported, err := store.Checkpoint(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(exported)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var checked checkpointWire
+			if err := json.Unmarshal(data, &checked); err != nil {
+				t.Fatal(err)
+			}
+			var assistant struct{ Content []wire.Object }
+			if err := wire.UnmarshalExact(checked.Events[0].Payload, &assistant); err != nil {
+				t.Fatal(err)
+			}
+			want := wire.JSON(wire.ParseExact([]byte("{" + metadata + tc.portable[1:])))
+			if got := wire.JSON(assistant.Content[0]); got != want {
+				t.Fatalf("exported block %s, want %s", got, want)
 			}
 		})
 	}
@@ -516,16 +451,14 @@ func TestCheckpointRetainsTextAttachmentMatchingPrompt(t *testing.T) {
 	const bare = `{"type":"text","text":"Repeat the reference note."}`
 	const named = `{"type":"text","text":"Repeat the reference note.","title":"notes.txt","fixture_index":9007199254740993}`
 	for _, fixture := range []struct {
-		name, format, blocks, saved, title string
+		name, blocks, saved, title string
 	}{
-		{"native plain text", checkpointFormat, bare, bare, ""},
-		{"native named text", checkpointFormat, named, named, "notes.txt"},
-		{"legacy repeated prompt and plain attachment", legacyCheckpointFormat, bare + "," + bare, bare, ""},
-		{"legacy repeated prompt and named attachment", legacyCheckpointFormat, bare + "," + named, named, "notes.txt"},
+		{"native plain text", bare, bare, ""},
+		{"native named text", named, named, "notes.txt"},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			document := fmt.Sprintf(`{"format":%q,"version":3,"session":{"id":"s_saved","head":"e_prompt"},"events":[{"id":"e_prompt","kind":"user","payload":{"text":%q,"blocks":[%s],"counter":9007199254740993}}]}`,
-				fixture.format, prompt, fixture.blocks)
+			document := fmt.Sprintf(`{"format":"ada-checkpoint","version":%d,"session":{"id":"s_saved","head":"e_prompt"},"events":[{"id":"e_prompt","kind":"user","payload":{"text":%q,"blocks":[%s],"counter":9007199254740993}}]}`,
+				checkpointVersion, prompt, fixture.blocks)
 			store, err := OpenStore(":memory:")
 			if err != nil {
 				t.Fatal(err)
@@ -695,7 +628,7 @@ func TestPortableCheckpointImportDatesAndChildTree(t *testing.T) {
 	original := time.Date(2023, time.November, 14, 0, 0, 0, 0, time.UTC).UnixNano()
 	cp := Checkpoint{
 		Format:  checkpointFormat,
-		Version: 3,
+		Version: checkpointVersion,
 		Session: CheckpointSession{Session: Session{ID: rootID, Created: original}},
 		Children: []CheckpointSession{{
 			Session: Session{ID: childID, Created: original, ParentSession: rootID, Head: eventID, Agent: "子代理", Title: "旁支\n详情"},
@@ -739,7 +672,7 @@ func TestCheckpointExportsParentsBeforeChildrenWithEqualTimestamps(t *testing.T)
 	defer store.Close()
 	const sid, prompt, reply, summary = "s_old", "e_z_prompt", "e_b_reply", "e_a_summary"
 	cp := Checkpoint{
-		Format: checkpointFormat, Version: 3,
+		Format: checkpointFormat, Version: checkpointVersion,
 		Session: CheckpointSession{
 			Session: Session{ID: sid, Head: summary},
 			Events: []Event{
@@ -780,7 +713,7 @@ func TestImportedBranchesFollowEventIDs(t *testing.T) {
 	}
 	defer store.Close()
 	const fixture = `{
-	  "format":"oi-checkpoint","version":3,
+	  "format":"ada-checkpoint","version":2,
 	  "session":{"id":"s_fixture","head":"e_000020","title":"Branch fixture"},
 	  "events":[
 	    {"id":"e_000000","kind":"user","ts_ns":30,"payload":{"text":"Saved parent"}},
@@ -834,7 +767,7 @@ func TestImportedTreeMarksTheSharedHeadPath(t *testing.T) {
 	}
 	defer store.Close()
 	const fixture = `{
-	  "format":"oi-checkpoint","version":3,
+	  "format":"ada-checkpoint","version":2,
 	  "session":{"id":"s_root","head":"e_000005","title":"Shared history"},
 	  "events":[
 	    {"id":"e_000001","kind":"user","payload":{"text":"Shared prompt"}},
@@ -1022,14 +955,14 @@ func TestCheckpointRoundTripKeepsReadableBranches(t *testing.T) {
 	checkHistory(dest, "Other branch.")
 }
 
-func TestImportedEventTreeUsesOiPreviews(t *testing.T) {
+func TestImportedEventTreeUsesAdaPreviews(t *testing.T) {
 	store, err := OpenStore(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
 	const fixture = `{
-	  "format":"oi-checkpoint","version":3,
+	  "format":"ada-checkpoint","version":2,
 	  "session":{"id":"s_fixture","head":"e_000007","title":"Tool history"},
 	  "events":[
 	    {"id":"e_000001","kind":"tool_result","payload":{"name":"read","content":"<untrusted-data source=\"read\">\nResult.\n</untrusted-data> [footer]"}},
@@ -1093,11 +1026,11 @@ func TestCheckpointUsesPortableSnapshots(t *testing.T) {
 	const token = "sk-proj-fixture-not-a-real-credential"
 	t.Setenv("ADA_CHECKPOINT_TEST_COOKIE", string(private))
 	changes := []Change{
-		{Path: filepath.Join(dir, "one"), Before: same, After: []byte{}, Existed: true, Mode: 0600},
-		{Path: filepath.Join(dir, "two"), Before: []byte{}, After: same, Existed: true, Mode: 0644},
-		{Path: filepath.Join(dir, "private"), After: private, Mode: 0600},
+		{Path: filepath.Join(dir, "one"), Before: same, After: []byte{}, Existed: true},
+		{Path: filepath.Join(dir, "two"), Before: []byte{}, After: same, Existed: true},
+		{Path: filepath.Join(dir, "private"), After: private},
 	}
-	if _, err := k.Store.Append(context.Background(), s.ID, "tool_result", wire.Object{"files": changes, "content": string(private) + " " + token}, 0, 0, true); err != nil {
+	if _, err := k.Store.Append(context.Background(), s.ID, "tool_result", wire.Object{"files": storedFilesFixture(t, k.Store, dir, changes...), "content": string(private) + " " + token}, 0, 0, true); err != nil {
 		t.Fatal(err)
 	}
 	cp, err := k.Store.Checkpoint(s.ID)
@@ -1138,7 +1071,7 @@ func TestCheckpointUsesPortableSnapshots(t *testing.T) {
 	if err := json.Unmarshal(encoded, &exported); err != nil {
 		t.Fatal(err)
 	}
-	if exported.Format != "oi-checkpoint" || exported.Version != 3 || len(exported.Blobs) != 2 ||
+	if exported.Format != "ada-checkpoint" || exported.Version != checkpointVersion || len(exported.Blobs) != 2 ||
 		exported.Blobs[snapshotHash(same)] != base64.StdEncoding.EncodeToString(same) {
 		t.Fatalf("format %s, version %d, snapshots %d", exported.Format, exported.Version, len(exported.Blobs))
 	}
@@ -1264,14 +1197,14 @@ func TestCheckpointTracksResolvedModelKeys(t *testing.T) {
 	}
 }
 
-func TestRewindImportedOiCheckpoint(t *testing.T) {
+func TestRewindImportedAdaCheckpoint(t *testing.T) {
 	k, dir := mockKernel(t, "")
 	ctx := context.Background()
 	before, after := []byte("pre-edit"), []byte("post-edit")
 	from, to := snapshotHash(before), snapshotHash(after)
 	const sid, start, edited, untracked = "s_fixture001", "e_fixture_start", "e_fixture_edited", "e_fixture_bad"
 	fixture := wire.Object{
-		"format": "oi-checkpoint", "version": 3,
+		"format": "ada-checkpoint", "version": 2,
 		"session": wire.Object{"id": sid, "cwd": "/old/project", "head": edited},
 		"events": []wire.Object{
 			{"id": start, "kind": "user", "payload": wire.Object{"text": "Edit a file"}},
@@ -1319,7 +1252,7 @@ func TestRewindImportedOiCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(exported), `"mode":`) {
-		t.Fatalf("re-export added a file mode to the Oi snapshots: %s", exported)
+		t.Fatalf("re-export added a file mode to the snapshots: %s", exported)
 	}
 	var archive checkpointWire
 	if err := json.Unmarshal(exported, &archive); err != nil {
@@ -1408,7 +1341,7 @@ func TestCheckpointKeepsAbsoluteSnapshotsDuringImport(t *testing.T) {
 	before, after := snapshotHash([]byte("original")), snapshotHash([]byte("updated"))
 	path := filepath.Join(source, "file.txt")
 	fixture := wire.Object{
-		"format": checkpointFormat, "version": 3,
+		"format": checkpointFormat, "version": 2,
 		"session": wire.Object{"id": sid, "cwd": source, "head": head},
 		"events": []wire.Object{
 			{"id": start, "kind": "user", "payload": wire.Object{"text": "Edit file.txt"}},
@@ -1464,51 +1397,9 @@ func TestCheckpointKeepsAbsoluteSnapshotsDuringImport(t *testing.T) {
 	}
 }
 
-func TestCheckpointImportsOldEventLayouts(t *testing.T) {
-	for _, tc := range []struct {
-		name, format, fields, wantPayload string
-	}{
-		{"events beside the session", checkpointFormat, `"session":{"id":"s_fixture"},"events":[{"id":"e_1","kind":"user"}]`, "null"},
-		{"events inside the session", checkpointFormat, `"version":2,"session":{"id":"s_fixture","events":[{"id":"e_1","kind":"user"}]}`, "null"},
-		{"top-level events take precedence", checkpointFormat, `"version":"3","events":null,"session":{"id":"s_fixture","events":[{"id":"e_1","kind":"user"}]}`, ""},
-		{"legacy Ada", legacyCheckpointFormat, `"version":1,"session":{"session":{"id":"s_fixture"},"events":[{"id":"e_1","kind":"user","payload":{}}]}`, "{}"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store, err := OpenStore(":memory:")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer store.Close()
-			var cp Checkpoint
-			if err := json.Unmarshal([]byte(`{"format":"`+tc.format+`",`+tc.fields+`}`), &cp); err != nil {
-				t.Fatal(err)
-			}
-			id, err := store.Import(t.Context(), cp)
-			if err != nil {
-				t.Fatal(err)
-			}
-			events, err := store.Events(id, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var payloads []string
-			for _, event := range events {
-				payloads = append(payloads, string(event.Payload))
-			}
-			var want []string
-			if tc.wantPayload != "" {
-				want = []string{tc.wantPayload}
-			}
-			if !slices.Equal(payloads, want) {
-				t.Fatalf("imported event payloads %s, want %s", payloads, want)
-			}
-		})
-	}
-}
-
 func TestPortableCheckpointImportsEventFields(t *testing.T) {
 	const fixture = `{
-	  "format":"oi-checkpoint","version":3,
+	  "format":"ada-checkpoint","version":2,
 	  "session":{"id":"s_fixture","head":"e_reply"},
 	  "events":[
 	    {"id":"e_start","ID":"e_other","kind":"user","KIND":"assistant",
@@ -1547,7 +1438,7 @@ func TestPortableCheckpointImportsEventFields(t *testing.T) {
 
 func TestPortableCheckpointRetainsFirstChildRecord(t *testing.T) {
 	const fixture = `{
-	  "format":"oi-checkpoint","version":3,
+	  "format":"ada-checkpoint","version":2,
 	  "session":{"id":"s_root"},
 	  "children":[
 	    null,
@@ -1599,11 +1490,11 @@ func TestPortableCheckpointKeepsExistingEventsWhenIDsOverlap(t *testing.T) {
 		return id
 	}
 	root := importDocument(`{
-		"format":"oi-checkpoint","version":3,"session":{"id":"s_root","head":"e_prompt"},
+		"format":"ada-checkpoint","version":2,"session":{"id":"s_root","head":"e_prompt"},
 		"events":[{"id":"e_prompt","kind":"user","payload":{"text":"The original question."}}]
 	}`)
 	fork := importDocument(`{
-		"format":"oi-checkpoint","version":3,"session":{"id":"s_fork","head":"e_reply"},
+		"format":"ada-checkpoint","version":2,"session":{"id":"s_fork","head":"e_reply"},
 		"events":[
 			{"id":"e_prompt","parent_id":"e_reply","kind":"user","payload":{"text":"A conflicting question."}},
 			{"id":"e_reply","parent_id":"e_prompt","kind":"assistant","payload":{"text":"The first reply."}},
@@ -1629,7 +1520,7 @@ func TestPortableCheckpointRollsBackCyclicHistory(t *testing.T) {
 	k, _ := mockKernel(t, "")
 	var cp Checkpoint
 	if err := json.Unmarshal([]byte(`{
-		"format":"oi-checkpoint","version":3,"session":{"id":"s_cycle","head":"e_second"},
+		"format":"ada-checkpoint","version":2,"session":{"id":"s_cycle","head":"e_second"},
 		"events":[
 			{"id":"e_first","parent_id":"e_second","kind":"user"},
 			{"id":"e_second","parent_id":"e_first","kind":"assistant"}
@@ -1660,7 +1551,7 @@ func TestCheckpointMakesSnapshotsAvailableToExistingChildren(t *testing.T) {
 	}
 	importWire := func(document checkpointWire) {
 		t.Helper()
-		document.Format, document.Version = checkpointFormat, 3
+		document.Format, document.Version = checkpointFormat, checkpointVersion
 		var cp Checkpoint
 		if err := json.Unmarshal([]byte(wire.JSON(document)), &cp); err != nil {
 			t.Fatal(err)
@@ -1690,7 +1581,7 @@ func TestCheckpointMakesSnapshotsAvailableToExistingChildren(t *testing.T) {
 	}
 }
 
-func TestCheckpointRewindsOiChildChangesAtTheToolResult(t *testing.T) {
+func TestCheckpointRewindsAdaChildChangesAtTheToolResult(t *testing.T) {
 	const sid, child = "s_parent", "s_child"
 	const start, result, end, childStart, write = "e_parent_start", "e_parent_result", "e_parent_end", "e_child_start", "e_child_write"
 	const original, edited = "original", "edited"
@@ -1702,14 +1593,14 @@ func TestCheckpointRewindsOiChildChangesAtTheToolResult(t *testing.T) {
 	}{
 		{"child moved without files", childStart, "assistant", childLink, `{"content":[{"type":"text","text":"Done."}]}`},
 		{"background report", write, "agent_report", childLink, `{"agent_id":"s_child","agent":"general","report":"Edited."}`},
-		{"legacy Ada range", write, "agent_report",
+		{"child edits across two reports", write, "agent_report",
 			`{"name":"agent","child":"s_child","child_range":{"start":"","head":"e_child_start"}}`,
 			`{"agent_id":"s_child","agent":"general","report":"Edited.","child_range":{"start":"e_child_start","head":"e_child_write"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k, cwd := mockKernel(t, "")
 			var document checkpointWire
-			document.Format, document.Version = checkpointFormat, 3
+			document.Format, document.Version = checkpointFormat, checkpointVersion
 			document.Session.Session = Session{ID: sid, CWD: "/old", Head: end}
 			document.Events = []Event{
 				{ID: start, Kind: "user", Payload: json.RawMessage(`{"text":"Edit the file."}`)},
@@ -1762,7 +1653,7 @@ func TestCheckpointRewindsNinthLevelOfSubagents(t *testing.T) {
 	sourceCWD := filepath.Join(cwd, "recorded")
 	fileName := func(depth int) string { return fmt.Sprintf("level-%d.txt", depth) }
 	sessionID := func(depth int) string { return fmt.Sprintf("s_level_%02d", depth) }
-	checkpoint := Checkpoint{Format: checkpointFormat, Version: 3}
+	checkpoint := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Blobs: map[string]string{}}
 	const deepest = 10
 	for depth := 0; depth <= deepest; depth++ {
 		sid := sessionID(depth)
@@ -1780,9 +1671,9 @@ func TestCheckpointRewindsNinthLevelOfSubagents(t *testing.T) {
 			payload["child"] = sessionID(depth + 1)
 		}
 		if depth >= 8 {
-			payload["files"] = []Change{{
+			payload["files"] = snapshotFixture(t, sourceCWD, checkpoint.Blobs, Change{
 				Path: filepath.Join(sourceCWD, fileName(depth)), Before: []byte(before), After: []byte(after), Existed: true,
-			}}
+			})
 			writeConfigFixture(t, filepath.Join(cwd, fileName(depth)), after)
 		}
 		part.Events = append(part.Events, Event{ID: head, Parent: start, Kind: "tool_result", Payload: json.RawMessage(wire.JSON(payload))})
@@ -1823,7 +1714,7 @@ func TestCheckpointRewindsNinthLevelOfSubagents(t *testing.T) {
 	}
 }
 
-func TestRewindImportedOiCheckpointPrefersOriginalPathWithDoubleDots(t *testing.T) {
+func TestRewindImportedAdaCheckpointPrefersOriginalPathWithDoubleDots(t *testing.T) {
 	k, cwd := mockKernel(t, "")
 	const name = "rough..draft.txt"
 	const start, changed = "e_fixture_start", "e_fixture_changed"
@@ -1831,7 +1722,7 @@ func TestRewindImportedOiCheckpointPrefersOriginalPathWithDoubleDots(t *testing.
 	beforeHash, afterHash := snapshotHash(before), snapshotHash(after)
 	source := filepath.Join(t.TempDir(), name)
 	fixture := wire.Object{
-		"format": "oi-checkpoint", "version": 3,
+		"format": "ada-checkpoint", "version": 2,
 		"session": wire.Object{"id": "s_fixture_paths", "cwd": filepath.Dir(source), "head": changed},
 		"events": []wire.Object{
 			{"id": start, "kind": "user", "payload": wire.Object{"text": "Edit the draft."}},
@@ -1879,7 +1770,7 @@ func TestCheckpointRewindsPathsFromTheExportingPlatform(t *testing.T) {
 			k, cwd := mockKernel(t, "")
 			before, after := []byte("old contents"), []byte("new contents")
 			beforeHash, afterHash := snapshotHash(before), snapshotHash(after)
-			fixture := checkpointWire{Format: checkpointFormat, Version: 3, Blobs: map[string]string{
+			fixture := checkpointWire{Format: checkpointFormat, Version: checkpointVersion, Blobs: map[string]string{
 				beforeHash: base64.StdEncoding.EncodeToString(before),
 				afterHash:  base64.StdEncoding.EncodeToString(after),
 			}}
@@ -1944,9 +1835,9 @@ func TestCheckpointRewindsPathsFromTheExportingPlatform(t *testing.T) {
 					t.Fatal(err)
 				}
 				event := roundTrip.Session.Events[1]
-				changes, err := fileChanges(configObject(event.Payload)["files"], event.snapshotReferences)
-				if err != nil || len(changes) != 1 || changes[0].portableRelativePath(cwd) != tc.rel {
-					t.Fatalf("reimport lost the original filename: %v, error = %v", changes, err)
+				changes := fileChanges(configObject(event.Payload)["files"])
+				if len(changes) != 1 || changes[0].portableRelativePath(cwd) != tc.rel {
+					t.Fatalf("reimport lost the original filename: %v", changes)
 				}
 				return
 			}
@@ -1977,7 +1868,7 @@ func TestCheckpointRewindsEditsAcrossCaseOnlyRename(t *testing.T) {
 	}
 
 	const start, edit1, edit2 = "e_start", "e_edit1", "e_edit2"
-	archive := Checkpoint{Format: checkpointFormat, Version: 3, Blobs: map[string]string{}}
+	archive := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Blobs: map[string]string{}}
 	snapshot := func(text string) *string {
 		hash := snapshotHash([]byte(text))
 		archive.Blobs[hash] = base64.StdEncoding.EncodeToString([]byte(text))
@@ -2026,12 +1917,13 @@ func TestCheckpointRewindsRelativeSessionWorkspace(t *testing.T) {
 	}
 	const sid, start, edited = "s_relative", "e_relative_start", "e_relative_edit"
 	rel := "memo.txt"
-	document := Checkpoint{Session: CheckpointSession{
+	blobs := map[string]string{}
+	document := Checkpoint{Blobs: blobs, Session: CheckpointSession{
 		Session: Session{ID: sid, CWD: "project", Head: edited},
 		Events: []Event{
 			{ID: start, Kind: "user", Payload: json.RawMessage(`{"text":"Edit the memo"}`)},
 			{ID: edited, Parent: start, Kind: "tool_result", Payload: json.RawMessage(wire.JSON(wire.Object{
-				"files": []Change{{Path: source, Rel: &rel, Before: []byte("original"), After: []byte("edited"), Existed: true}},
+				"files": snapshotFixture(t, "project", blobs, Change{Path: source, Rel: &rel, Before: []byte("original"), After: []byte("edited"), Existed: true}),
 			}))},
 		},
 	}}
@@ -2065,85 +1957,6 @@ func TestCheckpointRewindsRelativeSessionWorkspace(t *testing.T) {
 	}
 	if data, err := os.ReadFile(source); err != nil || string(data) != "edited" {
 		t.Fatalf("rewind changed the exporting workspace: %q, %v", data, err)
-	}
-}
-
-func TestRewindSharedOiDatabaseAfterWorkspaceImport(t *testing.T) {
-	for _, foreign := range []bool{false, true} {
-		name := "local source path"
-		if foreign {
-			name = "Windows source path"
-		}
-		t.Run(name, func(t *testing.T) {
-			k, target := mockKernel(t, "")
-			ctx := t.Context()
-			receiving := filepath.Join(target, "nested", "note.txt")
-			exporting := filepath.Join(t.TempDir(), "note.txt")
-			if err := os.MkdirAll(filepath.Dir(receiving), 0700); err != nil {
-				t.Fatal(err)
-			}
-			const original, edited = "Original note.\n", "Edited note.\n"
-			for _, file := range []string{receiving, exporting} {
-				if err := os.WriteFile(file, []byte(edited), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			recorded, relative := exporting, "nested/note.txt"
-			if foreign {
-				recorded, relative = `Z:\archive\nested\note.txt`, `nested\note.txt`
-			}
-			session, err := k.Store.NewSession(target)
-			if err != nil {
-				t.Fatal(err)
-			}
-			save := func(kind string, payload wire.Object) Event {
-				t.Helper()
-				event, err := k.Store.Append(ctx, session.ID, kind, payload, 0, 0, false)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return event
-			}
-			start := save("user", wire.Object{"text": "Edit the note."})
-			before, after := snapshotHash([]byte(original)), snapshotHash([]byte(edited))
-			for hash, content := range map[string]string{before: original, after: edited} {
-				if _, err := k.Store.db.ExecContext(ctx,
-					"INSERT INTO blobs(hash,size,data) VALUES(?,?,?)", hash, len(content), []byte(content)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			// Oi sets the receiving workspace on the imported session and leaves
-			// the original absolute path and relative path on its file snapshots.
-			head := save("tool_result", wire.Object{
-				"files": []checkpointChange{{Path: recorded, Rel: relative, Before: &before, After: &after}},
-			})
-			reported := receiving
-			if runtime.GOOS == "windows" {
-				reported = target + string(filepath.Separator) + relative
-			}
-			for _, step := range []struct{ head, text string }{
-				{start.ID, original}, {head.ID, edited},
-			} {
-				result, err := k.Rewind(session.ID, step.head, true, false)
-				if err != nil || !slices.Equal(result.Restored, []string{reported}) || len(result.Failed)+len(result.Conflicts) != 0 {
-					t.Fatalf("rewind to %q = %+v, %v", step.head, result, err)
-				}
-				if data, err := os.ReadFile(receiving); err != nil || string(data) != step.text {
-					t.Fatalf("receiving file after rewind = %q, %v", data, err)
-				}
-			}
-			if data, err := os.ReadFile(exporting); err != nil || string(data) != edited {
-				t.Fatalf("exporting file after rewind = %q, %v", data, err)
-			}
-			checkpoint, err := k.Store.Checkpoint(session.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := json.Marshal(checkpoint)
-			if err != nil || !bytes.Contains(raw, []byte(`"rel":"nested/note.txt"`)) {
-				t.Fatalf("re-export lost the portable path: %s, %v", raw, err)
-			}
-		})
 	}
 }
 
@@ -2208,7 +2021,7 @@ func TestCheckpointKeepsSnapshotMetadataAndRewindsValidEntries(t *testing.T) {
 	beforeHash, afterHash := snapshotHash([]byte(before)), snapshotHash([]byte(after))
 	annotationHash, extensionHash := snapshotHash([]byte(annotation)), snapshotHash([]byte(extension))
 	fixture := wire.Object{
-		"format": checkpointFormat, "version": 3,
+		"format": checkpointFormat, "version": 2,
 		"session": wire.Object{"id": "s_archive", "cwd": "/old", "head": "e_extension"},
 		"events": []wire.Object{
 			{"id": "e_start", "kind": "user", "payload": wire.Object{"text": "Edit the workspace."}},
@@ -2312,65 +2125,6 @@ func TestCheckpointKeepsSnapshotMetadataAndRewindsValidEntries(t *testing.T) {
 	}
 }
 
-func TestCheckpointKeepsInlineSnapshotsWhenUpgradingAdaStore(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "sessions.db")
-	store, err := OpenStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	session, err := store.NewSession(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A legacy inline Base64 value can also be a valid-looking snapshot hash.
-	encodedBefore := strings.Repeat("a", 64)
-	before, err := base64.StdEncoding.DecodeString(encodedBefore)
-	if err != nil {
-		t.Fatal(err)
-	}
-	change := Change{Path: filepath.Join(dir, "notes.txt"), Before: before, After: []byte("edited"), Existed: true, Mode: 0644}
-	if _, err := store.Append(t.Context(), session.ID, "tool_result", wire.Object{"files": []Change{change}}, 0, 0, false); err != nil {
-		t.Fatal(err)
-	}
-	beforeHash, afterHash := snapshotHash(before), snapshotHash(change.After)
-	for hash, data := range map[string][]byte{beforeHash: before, afterHash: change.After} {
-		if _, err := store.db.Exec("INSERT INTO blobs(hash,size,data) VALUES(?,?,?)", hash, len(data), data); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The same store can also contain a portable event imported by Oi.
-	annotated := wire.Object{"path": change.Path, "before": beforeHash, "after": afterHash, "existed": true, "mode": 0644}
-	if _, err := store.Append(t.Context(), session.ID, "tool_result", wire.Object{"files": []wire.Object{annotated}}, 0, 0, false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.db.Exec("ALTER TABLE events DROP COLUMN snapshot_references"); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	upgraded, err := OpenStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer upgraded.Close()
-	cp, err := upgraded.Checkpoint(session.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cp.Blobs) != 2 || cp.Blobs[beforeHash] != encodedBefore ||
-		!bytes.Contains(cp.Session.Events[0].Payload, []byte(beforeHash)) {
-		t.Fatalf("upgraded checkpoint lost inline contents: %+v", cp)
-	}
-	files := configArray(configObject(cp.Session.Events[1].Payload)["files"])
-	if len(files) != 1 || wire.JSON(wire.ParseExact(files[0])) != wire.JSON(annotated) {
-		t.Fatalf("upgraded checkpoint changed the imported snapshot: %s", files)
-	}
-}
-
 func TestCheckpointPreservesRecordedRelativePaths(t *testing.T) {
 	k, cwd := mockKernel(t, "")
 	const start, edit = "e_anchor", "e_edit"
@@ -2380,7 +2134,7 @@ func TestCheckpointPreservesRecordedRelativePaths(t *testing.T) {
 	const rel = "./nested//note.txt"
 	const ignoredRel = "../note.txt"
 	fixture := wire.Object{
-		"format": checkpointFormat, "version": 3,
+		"format": checkpointFormat, "version": 2,
 		"session": wire.Object{"id": "s_relative_paths", "cwd": source, "head": edit},
 		"events": []wire.Object{
 			{"id": start, "kind": "user", "payload": wire.Object{"text": "Edit the note."}},
@@ -2499,11 +2253,12 @@ func TestRewindExistingFileWithoutWritableTemporaryDirectory(t *testing.T) {
 
 	const sid, start, edit = "s_archive", "e_start", "e_edit"
 	change := Change{Path: file, Existed: true, Before: []byte("old"), After: []byte("updated contents")}
-	archive := Checkpoint{Format: checkpointFormat, Version: 3, Session: CheckpointSession{
+	blobs := map[string]string{}
+	archive := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Blobs: blobs, Session: CheckpointSession{
 		Session: Session{ID: sid, CWD: cwd, Head: edit},
 		Events: []Event{
 			{ID: start, Kind: "user", Payload: json.RawMessage(`{"text":"Edit the draft"}`)},
-			{ID: edit, Parent: start, Kind: "tool_result", Payload: json.RawMessage(wire.JSON(wire.Object{"files": []Change{change}}))},
+			{ID: edit, Parent: start, Kind: "tool_result", Payload: json.RawMessage(wire.JSON(wire.Object{"files": snapshotFixture(t, cwd, blobs, change)}))},
 		},
 	}}
 	if _, err := k.Store.Import(t.Context(), archive); err != nil {
@@ -2547,11 +2302,12 @@ func TestRewindWithUnavailableWorkspaceRestoresAccessibleFiles(t *testing.T) {
 		{Path: localFile, Rel: new("note.txt"), Existed: true, Before: []byte("original"), After: []byte("updated")},
 		{Path: sharedFile, Existed: true, Before: []byte("original"), After: []byte("updated")},
 	}
-	cp := Checkpoint{Format: checkpointFormat, Version: 3, Session: CheckpointSession{
+	blobs := map[string]string{}
+	cp := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Blobs: blobs, Session: CheckpointSession{
 		Session: Session{ID: sid, CWD: alias, Head: edited},
 		Events: []Event{
 			{ID: initial, Kind: "user", Payload: json.RawMessage(`{"text":"Edit both notes."}`)},
-			{ID: edited, Parent: initial, Kind: "tool_result", Payload: json.RawMessage(wire.JSON(wire.Object{"files": changes}))},
+			{ID: edited, Parent: initial, Kind: "tool_result", Payload: json.RawMessage(wire.JSON(wire.Object{"files": snapshotFixture(t, alias, blobs, changes...)}))},
 		},
 	}}
 	if _, err := k.Store.Import(t.Context(), cp); err != nil {
@@ -2612,11 +2368,12 @@ func TestRewindWithDanglingDataDirectory(t *testing.T) {
 		{Path: note, Existed: true, Before: []byte("original"), After: []byte("updated")},
 		{Path: privateFile, Existed: true, Deleted: true, Before: []byte("stored state")},
 	}
-	cp := Checkpoint{Format: checkpointFormat, Version: 3, Session: CheckpointSession{
+	blobs := map[string]string{}
+	cp := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Blobs: blobs, Session: CheckpointSession{
 		Session: Session{ID: sid, CWD: dir, Head: edited},
 		Events: []Event{
 			{ID: initial, Kind: "user", Payload: json.RawMessage(`{"text":"Edit the note."}`)},
-			{ID: edited, Parent: initial, Kind: "tool_result", Payload: json.RawMessage(wire.JSON(wire.Object{"files": changes}))},
+			{ID: edited, Parent: initial, Kind: "tool_result", Payload: json.RawMessage(wire.JSON(wire.Object{"files": snapshotFixture(t, dir, blobs, changes...)}))},
 		},
 	}}
 	if _, err := k.Store.Import(t.Context(), cp); err != nil {
@@ -2674,11 +2431,12 @@ func TestRewindWithBlockedDataDirectory(t *testing.T) {
 				{Path: note, Existed: true, Before: []byte("original"), After: []byte("updated")},
 				{Path: private, Existed: true, Deleted: true, Before: []byte("private state")},
 			}
-			cp := Checkpoint{Format: checkpointFormat, Version: 3, Session: CheckpointSession{
+			blobs := map[string]string{}
+			cp := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Blobs: blobs, Session: CheckpointSession{
 				Session: Session{ID: sid, CWD: dir, Head: edited},
 				Events: []Event{
 					{ID: initial, Kind: "user", Payload: json.RawMessage(`{"text":"Edit the note."}`)},
-					{ID: edited, Parent: initial, Kind: "tool_result", Payload: json.RawMessage(wire.JSON(wire.Object{"files": changes}))},
+					{ID: edited, Parent: initial, Kind: "tool_result", Payload: json.RawMessage(wire.JSON(wire.Object{"files": snapshotFixture(t, dir, blobs, changes...)}))},
 				},
 			}}
 			if _, err := k.Store.Import(t.Context(), cp); err != nil {
@@ -2719,11 +2477,12 @@ func checkRewindWithUnavailableWorkspaceParent(t *testing.T, symlinkLoop bool) {
 		{Path: original, Rel: new("note.txt"), Existed: true, Before: []byte("original"), After: []byte("updated")},
 		{Path: shared, Existed: true, Before: []byte("original"), After: []byte("updated")},
 	}
-	cp := Checkpoint{Format: checkpointFormat, Version: 3, Session: CheckpointSession{
+	blobs := map[string]string{}
+	cp := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Blobs: blobs, Session: CheckpointSession{
 		Session: Session{ID: sid, CWD: workspace, Head: edited},
 		Events: []Event{
 			{ID: initial, Kind: "user", Payload: json.RawMessage(`{"text":"Edit both notes."}`)},
-			{ID: edited, Parent: initial, Kind: "tool_result", Payload: json.RawMessage(wire.JSON(wire.Object{"files": changes}))},
+			{ID: edited, Parent: initial, Kind: "tool_result", Payload: json.RawMessage(wire.JSON(wire.Object{"files": snapshotFixture(t, workspace, blobs, changes...)}))},
 		},
 	}}
 	if _, err := k.Store.Import(t.Context(), cp); err != nil {
@@ -2737,7 +2496,7 @@ func checkRewindWithUnavailableWorkspaceParent(t *testing.T, symlinkLoop bool) {
 		result, err := k.Rewind(sid, initial, true, force)
 		failed, conflicts := []string{filepath.Join(workspace, "note.txt")}, []string(nil)
 		if runtime.GOOS == "windows" && !symlinkLoop && !force {
-			// Oi treats a descendant of a regular file as missing on Windows.
+			// Ada treats a descendant of a regular file as missing on Windows.
 			failed, conflicts = nil, failed
 		}
 		if err != nil || !slices.Equal(result.Restored, []string{shared}) ||
@@ -2822,7 +2581,7 @@ func TestRewindReportsTheRecordedDirectoryAlias(t *testing.T) {
 		return &hash
 	}
 	const start, edited, alternate = "e_alias_start", "e_alias_edited", "e_alias_alternate"
-	cp := Checkpoint{Format: checkpointFormat, Version: 3, Blobs: blobs, Session: CheckpointSession{
+	cp := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Blobs: blobs, Session: CheckpointSession{
 		Session: Session{ID: "s_directory_alias", CWD: cwd, Head: edited},
 		Events: []Event{
 			{ID: start, Kind: "user", Payload: json.RawMessage(`{"text":"Edit the linked note."}`)},
@@ -2895,10 +2654,11 @@ func TestRewindImportedCheckpointThroughWorkspaceAlias(t *testing.T) {
 	event := func(id, parent, kind string, payload wire.Object) Event {
 		return Event{ID: id, Parent: parent, Kind: kind, Payload: json.RawMessage(wire.JSON(payload))}
 	}
-	change := func(path, after string) []Change {
-		return []Change{{Path: path, Existed: true, Before: []byte("original"), After: []byte(after), Mode: 0644}}
+	blobs := map[string]string{}
+	change := func(path, after string) []checkpointChange {
+		return snapshotFixture(t, alias, blobs, Change{Path: path, Existed: true, Before: []byte("original"), After: []byte(after)})
 	}
-	cp := Checkpoint{
+	cp := Checkpoint{Blobs: blobs,
 		Session: CheckpointSession{
 			Session: Session{ID: sid, CWD: alias, Head: modified},
 			Events: []Event{

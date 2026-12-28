@@ -4,6 +4,18 @@ import { resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { nativeBinary } from "./native.js"
 
+// Keep integer identifiers exact across schema checks, approvals and host callbacks.
+function parseNumber(_, value, context) {
+  if (typeof value === "number" && !Number.isSafeInteger(value) && /^-?\d+$/.test(context.source)) {
+    return BigInt(context.source)
+  }
+  return value
+}
+
+function encode(value) {
+  return JSON.stringify(value, (_, v) => typeof v === "bigint" ? JSON.rawJSON(v.toString()) : v)
+}
+
 function rpcError({ message, code, data }) {
   return Object.assign(new Error(message), { code, data })
 }
@@ -11,6 +23,27 @@ function rpcError({ message, code, data }) {
 export function createAda(options = {}) {
   const cwd = resolve(options.cwd ?? ".")
   const args = options.save === false ? ["--no-save", "acp"] : ["acp"]
+  for (const path of options.workspaces ?? []) args.unshift("--workspace", resolve(cwd, path))
+  const subscribers = new Set()
+  function publish(event) {
+    for (const fn of subscribers) {
+      try { Promise.resolve(fn(event)).catch(() => {}) } catch {}
+    }
+  }
+  const hostCalls = new Map()
+  async function host({ id, params }) {
+    const controller = new AbortController()
+    const { signal } = controller
+    hostCalls.set(id, controller)
+    try {
+      const result = await options.tools[params.name].execute(params.input, { sessionId: params.sessionId, signal })
+      if (!signal.aborted) send({ id, result: { content: typeof result === "string" ? result : encode(result ?? null) } })
+    } catch {
+      if (!signal.aborted) send({ id, result: { isError: true, content: "Host tool failed" } })
+    } finally {
+      hostCalls.delete(id)
+    }
+  }
   const child = spawn(options.binary ?? nativeBinary(), args, {
     cwd, env: { ...process.env, ...options.env, ADA_MANAGED_BY: "npm", ADA_NO_UPDATE: "1" },
     stdio: ["pipe", "pipe", "inherit"], windowsHide: true,
@@ -38,6 +71,8 @@ export function createAda(options = {}) {
     failure = error
     for (const call of pending.values()) call.reject(error)
     pending.clear()
+    for (const controller of hostCalls.values()) controller.abort()
+    hostCalls.clear()
     for (const id of turns.keys()) finish(id, error)
     sessions.clear()
     child.stdin.end()
@@ -51,7 +86,7 @@ export function createAda(options = {}) {
 
   function send(frame) {
     if (failure) return
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n")
+    child.stdin.write(encode({ jsonrpc: "2.0", ...frame }) + "\n")
   }
   function call(method, params) {
     if (failure) return Promise.reject(failure)
@@ -76,7 +111,7 @@ export function createAda(options = {}) {
   lines.on("error", stop)
   lines.on("line", line => {
     let frame
-    try { frame = JSON.parse(line) } catch (error) { return stop(error) }
+    try { frame = JSON.parse(line, parseNumber) } catch (error) { return stop(error) }
     if (!frame.method) {
       const call = pending.get(frame.id)
       pending.delete(frame.id)
@@ -84,6 +119,13 @@ export function createAda(options = {}) {
       else call?.resolve(frame.result)
       return
     }
+    if (frame.method === "$/cancel_request") return hostCalls.get(frame.params.requestId)?.abort()
+    if (frame.method === "_ada/tool") return void host(frame)
+    if (frame.method === "_ada/task") {
+      publish({ type: "task", ...frame.params })
+      return
+    }
+    if (frame.method === "session/update") publish({ type: "update", ...frame.params })
     if (frame.method === "session/request_permission") return void approve(frame)
     if (frame.method !== "session/update") return
     const { sessionId, update } = frame.params
@@ -108,7 +150,10 @@ export function createAda(options = {}) {
     }
   })
 
-  const ready = call("initialize", { protocolVersion: 2, capabilities: {} })
+  const tools = Object.entries(options.tools ?? {}).map(([name, tool]) => ({
+    name, description: tool.description, inputSchema: tool.inputSchema ?? { type: "object" },
+  }))
+  const ready = call("initialize", { protocolVersion: 2, capabilities: {}, _meta: { taskEvents: true, tools } })
   ready.catch(stop)
 
   async function open(sessionId, settings = {}) {
@@ -153,7 +198,16 @@ export function createAda(options = {}) {
     }
     return {
       id, interrupted: info._meta?.interrupted === true, cancel, close,
-      async *prompt(text, { signal } = {}) {
+      async steer(text) {
+        if (sessions.get(id) !== handle) throw new Error("Session closed")
+        await call("_ada/steer", { sessionId: id, text })
+      },
+      async export(format = "markdown") {
+        if (sessions.get(id) !== handle) throw new Error("Session closed")
+        return (await call("_ada/export", { sessionId: id, format })).text
+      },
+      recover(settings) { return this.prompt("", { ...settings, recover: true }) },
+      async *prompt(text, { signal, task, recover } = {}) {
         signal?.throwIfAborted()
         if (sessions.get(id) !== handle) throw new Error("Session closed")
         if (turns.has(id)) throw new Error("A prompt is already running in this session")
@@ -162,7 +216,7 @@ export function createAda(options = {}) {
         const updates = on(turn.events, "update", { close: ["end"] })
         signal?.addEventListener("abort", cancel, { once: true })
         try {
-          await call("session/prompt", { sessionId: id, prompt: [{ type: "text", text }] }).catch(error => {
+          await call("session/prompt", { sessionId: id, prompt: [{ type: "text", text }], _meta: { task, recover } }).catch(error => {
             if (turns.get(id) === turn) finish(id, error)
             throw error
           })
@@ -183,6 +237,10 @@ export function createAda(options = {}) {
   }
 
   return {
+    subscribe(fn) {
+      subscribers.add(fn)
+      return () => { subscribers.delete(fn) }
+    },
     createSession: settings => open(undefined, settings),
     resumeSession: (id, settings) => open(id, settings),
     async listSessions(directory = ".") {

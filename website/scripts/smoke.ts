@@ -70,6 +70,18 @@ try {
     }
   }
   console.log(`Checked ${chapters.length + 2} pages at 1366, 768 (throttled) and 390 px. Maximum layout shift ${maxShift}`)
+  const themeColor = () => page.$$eval('meta[name="theme-color"]', tags =>
+    tags.filter(tag => matchMedia(tag.media).matches).map(tag => tag.content))
+  const dark = async () => {
+    await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }])
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor), "rgb(23, 21, 27)")
+    assert.deepEqual(await themeColor(), ["#17151b"])
+    await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }])
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor), "rgb(250, 249, 246)")
+    assert.deepEqual(await themeColor(), ["#faf9f6"])
+    await page.emulateMediaFeatures()
+  }
+  await dark()
   const install = () => page.$$eval(".install .snippet", nodes => nodes
     .filter(node => node.getClientRects().length)
     .map(node => node.querySelector("code")!.textContent).join("\n"))
@@ -90,8 +102,25 @@ try {
   await page.evaluate(() => {
     navigator.clipboard.writeText = async text => { window.copied = text }
   })
+  await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }])
   await page.click('button[aria-label="Copy Homebrew install command"]')
   assert.equal(await page.evaluate(() => window.copied), brew)
+  await page.waitForSelector('.install [role="status"]:not(:empty)')
+  const contrast = await page.evaluate(() => {
+    const luminance = (rgb: string) => {
+      const [r, g, b] = rgb.match(/\d+/g)!.map(n => Number(n) / 255)
+        .map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)
+      return .2126 * r + .7152 * g + .0722 * b
+    }
+    return ['.install label:has(:checked)', '.install [role="status"]:not(:empty)'].map(selector => {
+      const style = getComputedStyle(document.querySelector(selector)!)
+      const fg = luminance(style.color)
+      const bg = luminance(style.backgroundColor)
+      return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05)
+    })
+  })
+  assert.ok(contrast.every(value => value >= 4.5), 'Low install control contrast ' + contrast)
+  await page.emulateMediaFeatures()
   await page.setViewport({ width: 390, height: 844 })
   await page.focus(".install input:checked")
   await page.keyboard.press("ArrowRight")
@@ -148,6 +177,7 @@ try {
 
   await page.click('.example a[href="/docs/integrations#ci"]')
   await page.waitForSelector("article #ci")
+  await dark()
   assert.equal(new URL(page.url()).hash, "#ci")
   await page.click('nav a[href="/docs/getting-started"]')
   await page.waitForSelector("article #first-run")

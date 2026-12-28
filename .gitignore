@@ -16,4 +16,7 @@ node_modules/
 /website/public/og.png
 /website/src/routeTree.gen.ts
 __pycache__/
+*.egg-info/
+/python/build/
+/python/dist/
 package-lock.json

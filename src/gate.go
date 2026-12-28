@@ -189,7 +189,7 @@ func HostWorkspacePath(cwd, path string) string {
 			return volume + path
 		}
 		if namedVolume := filepath.VolumeName(path); namedVolume != "" {
-			// Oi resolves a different drive from its root, independent of the host's per-drive cwd.
+			// Ada resolves a different drive from its root, independent of the host's per-drive cwd.
 			if !strings.EqualFold(namedVolume, volume) {
 				cwd = namedVolume + `\`
 			}
@@ -500,6 +500,9 @@ func (k *Kernel) authorizeTool(ctx context.Context, s Scope, name, arg, path, di
 			call.Input = wire.Object{"summary": arg + question.WritePathSummary()}
 		}
 		verdict := k.review(ctx, s, call)
+		if s.task.exhausted() {
+			return errors.New("task budget exhausted")
+		}
 		switch verdict.outcome {
 		case reviewAllowed:
 			s.countReviewBlock(false)
@@ -593,6 +596,8 @@ func (k *Kernel) authorizeTool(ctx context.Context, s Scope, name, arg, path, di
 }
 
 func (k *Kernel) askPermission(ctx context.Context, s Scope, question Ask) Answer {
+	s.task.wait(1)
+	defer s.task.wait(-1)
 	k.waitingForPermission(s.Session.ID, 1)
 	defer k.waitingForPermission(s.Session.ID, -1)
 	question.ID, question.Session = NewID("p"), s.Session.ID

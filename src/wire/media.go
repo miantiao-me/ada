@@ -137,7 +137,7 @@ func audioFormat(b Block) string {
 	}
 }
 
-// Older Ada sessions and plugins can carry attachments inside content.
+// Plugins can carry attachments inside content.
 func toolResultContent(content any) (string, []Block) {
 	if text, ok := content.(string); ok {
 		return text, nil

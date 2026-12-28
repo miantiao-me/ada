@@ -2,6 +2,8 @@ module github.com/miantiao-me/ada
 
 go 1.26.0
 
+ignore ./build
+
 require (
 	github.com/MoeForge/moejs v0.1.1
 	github.com/charmbracelet/x/ansi v0.12.0
@@ -12,6 +14,7 @@ require (
 	github.com/landlock-lsm/go-landlock v0.11.2
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/muesli/cancelreader v0.2.2
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/zalando/go-keyring v0.2.8
 	golang.org/x/net v0.63.0
 	golang.org/x/oauth2 v0.35.0

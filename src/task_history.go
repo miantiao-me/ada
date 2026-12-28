@@ -1,0 +1,291 @@
+package ada
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/miantiao-me/ada/src/wire"
+)
+
+type recoveryClaim struct {
+	owner, head, anchor string
+	policy              taskPolicy
+}
+
+type taskPolicy struct {
+	Mode      string   `json:"mode"`
+	Sandbox   string   `json:"sandbox"`
+	Network   bool     `json:"network"`
+	Tools     []string `json:"tools"`
+	DenySpawn bool     `json:"deny_spawn,omitempty"`
+	Roots     []string `json:"roots,omitempty"`
+	MaxSteps  int      `json:"max_steps,omitempty"`
+}
+
+func (s Scope) taskPolicy() taskPolicy {
+	return taskPolicy{
+		Mode: s.permissionMode(), Sandbox: s.Config.Sandbox, Network: s.Config.Network,
+		Tools: s.AllowedTools, DenySpawn: s.denyAgentSpawn, MaxSteps: s.Config.MaxSteps,
+		Roots: canonicalFileRoots(s.Session.CWD, s.Config.configuredWriteRoots()),
+	}
+}
+
+func (p taskPolicy) restrict(s *Scope, cfg *Config) error {
+	if p.Tools != nil {
+		if s.AllowedTools != nil && !slices.Equal(s.AllowedTools, p.Tools) {
+			return errors.New("cannot recover with a changed tool allowlist")
+		}
+		s.AllowedTools = p.Tools
+	}
+	s.denyAgentSpawn = s.denyAgentSpawn || p.DenySpawn
+	s.permissionCeiling = stricterPermissionMode(s.permissionCeiling, p.Mode)
+	cfg.MaxSteps = tighter(cfg.MaxSteps, p.MaxSteps)
+	cfg.Network = cfg.Network && p.Network
+	if p.Sandbox == "require" || (p.Sandbox == "on" && cfg.Sandbox == "off") {
+		cfg.Sandbox = p.Sandbox
+	}
+	for _, root := range canonicalFileRoots(s.Session.CWD, cfg.configuredWriteRoots()) {
+		if !slices.Contains(p.Roots, root) {
+			return errors.New("cannot add writable workspaces during recovery")
+		}
+	}
+	_, err := cfg.sandboxPolicy()
+	return err
+}
+
+func (k *Kernel) recoveryPoint(id string, events []Event) (*recoveryClaim, error) {
+	owners := k.interruptedOwners(id)
+	if len(owners) != 1 || len(events) == 0 {
+		return nil, errors.New("no unique interrupted task on this branch")
+	}
+	claim := &recoveryClaim{owner: owners[0], head: events[len(events)-1].ID}
+	if err := k.Store.db.QueryRow("SELECT anchor FROM ada_activity WHERE session=? AND owner=?", id, claim.owner).Scan(&claim.anchor); err != nil {
+		return nil, err
+	}
+	pending := map[string]int{}
+	found := false
+	for _, e := range events {
+		if e.ID == claim.anchor {
+			found = true
+		} else if !found {
+			continue
+		} else if e.Kind == "user" {
+			return nil, errors.New("a later prompt superseded this task")
+		}
+		switch e.Kind {
+		case "assistant":
+			var a struct{ Content []wire.Block }
+			if err := json.Unmarshal(e.Payload, &a); err != nil {
+				return nil, err
+			}
+			for _, b := range effectiveContent(a.Content) {
+				if b.Type == "tool_use" {
+					pending[b.ID]++
+				}
+			}
+		case "tool_result":
+			if result, ok := decodeStoredToolResult(e.Payload); ok && !result.Nested {
+				if pending[result.ID] > 1 {
+					pending[result.ID]--
+				} else {
+					delete(pending, result.ID)
+				}
+			}
+		}
+	}
+	if !found || len(pending) != 0 {
+		return nil, errors.New("cannot resume safely: a tool outcome is unknown; inspect its effects first")
+	}
+	return claim, nil
+}
+
+func (k *Kernel) prepareRecovery(s *Scope, p *Prompt) error {
+	events, err := k.Store.Events(s.Session.ID, true)
+	if err != nil {
+		return err
+	}
+	claim, err := k.recoveryPoint(s.Session.ID, events)
+	if err != nil {
+		return err
+	}
+	for _, event := range events {
+		if event.ID != claim.anchor {
+			continue
+		}
+		var saved struct {
+			Task   TaskOptions `json:"task_options"`
+			Policy taskPolicy  `json:"task_policy"`
+		}
+		if err := json.Unmarshal(event.Payload, &saved); err != nil {
+			return err
+		}
+		if saved.Task.Profile != "" && p.Task.Profile != "" && saved.Task.Profile != p.Task.Profile {
+			return errors.New("cannot change profile during recovery")
+		}
+		if saved.Policy.Sandbox == "" {
+			return errors.New("missing task execution policy")
+		}
+		claim.policy = saved.Policy
+		p.claim = claim
+		p.Task = saved.Task.WithDefaults(p.Task)
+		return nil
+	}
+	return errors.New("missing interrupted prompt")
+}
+
+type transcriptLine struct {
+	ID   string `json:"id"`
+	Role string `json:"role"`
+	Text string `json:"text"`
+}
+
+func transcript(e Event) string {
+	p := wire.ParseExact(e.Payload)
+	switch e.Kind {
+	case "user", "steer", "context":
+		return wire.Str(p["text"])
+	case "tool_result":
+		return wire.Str(p["content"])
+	case "agent_report":
+		return wire.Str(p["report"])
+	case "assistant":
+		if text, ok := p["content"].(string); ok {
+			return text
+		}
+		var text strings.Builder
+		for _, part := range wire.Arr(p["content"]) {
+			b := wire.Obj(part)
+			if b["type"] == "text" {
+				text.WriteString(wire.Str(b["text"]))
+			}
+		}
+		return text.String()
+	}
+	return ""
+}
+
+func (k *Kernel) searchHistory(s Scope, args wire.Object) ToolResult {
+	events, err := k.Store.Events(s.Session.ID, true)
+	if err != nil {
+		return failure(err)
+	}
+	query := strings.ToLower(strings.TrimSpace(wire.Str(args["query"])))
+	id := wire.Str(args["id"])
+	if query == "" && id == "" {
+		return failure(errors.New("provide query or id"))
+	}
+	matches := []transcriptLine{}
+	for i := len(events) - 1; i >= 0 && len(matches) < 8; i-- {
+		e := events[i]
+		if id != "" && e.ID != id {
+			continue
+		}
+		text := s.redact(transcript(e))
+		if text == "" {
+			continue
+		}
+		at := strings.Index(strings.ToLower(text), query)
+		if at < 0 {
+			continue
+		}
+		start := max(0, at-500)
+		if id != "" {
+			start = max(0, wire.Int(args["offset"]))
+		}
+		if start >= len(text) {
+			continue
+		}
+		matches = append(matches, transcriptLine{e.ID, e.Kind, strings.ToValidUTF8(text[start:min(len(text), start+3000)], "")})
+	}
+	return ToolResult{Content: wire.JSON(matches)}
+}
+
+func (k *Kernel) ExportSession(id, format string) (string, error) {
+	session, err := k.Store.Session(id)
+	if err != nil {
+		return "", err
+	}
+	events, err := k.Store.Events(session.ID, true)
+	if err != nil {
+		return "", err
+	}
+	lines := []transcriptLine{}
+	for _, e := range events {
+		if e.Kind != "user" && e.Kind != "steer" && e.Kind != "assistant" {
+			continue
+		}
+		if text := transcript(e); text != "" {
+			lines = append(lines, transcriptLine{e.ID, e.Kind, k.Config.Redact(text)})
+		}
+	}
+	var out strings.Builder
+	switch format {
+	case "json":
+		return wire.JSON(lines), nil
+	case "html":
+		out.WriteString("<!doctype html><meta charset=utf-8><title>Ada</title>")
+		for _, line := range lines {
+			fmt.Fprintf(&out, "<h2>%s</h2><pre>%s</pre>\n", line.Role, html.EscapeString(line.Text))
+		}
+	case "markdown", "md", "text":
+		for _, line := range lines {
+			fmt.Fprintf(&out, "## %s\n\n%s\n\n", line.Role, line.Text)
+		}
+	default:
+		return "", errors.New("export format must be markdown, html or json")
+	}
+	return out.String(), nil
+}
+
+type cachedRead struct {
+	info   os.FileInfo
+	result ToolResult
+}
+
+func (s Scope) readFile(path, label string, args wire.Object) ToolResult {
+	read := func() ToolResult {
+		return s.Config.env.readPath(s.Session.CWD, path, label, wire.Int(args["offset"]), wire.Int(args["limit"]))
+	}
+	if !s.Config.CacheReads || s.state == nil {
+		return read()
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return read()
+	}
+	key := wire.JSON([]any{path, args})
+	st := s.state
+	st.mu.Lock()
+	cached, ok := st.reads[key]
+	st.mu.Unlock()
+	if ok && os.SameFile(info, cached.info) && info.Size() == cached.info.Size() && info.ModTime() == cached.info.ModTime() && info.Mode() == cached.info.Mode() {
+		return cached.result
+	}
+	result := read()
+	if !result.IsError && len(result.Media) == 0 && len(result.Content) <= 32768 {
+		st.mu.Lock()
+		if st.reads == nil || len(st.reads) >= 32 {
+			st.reads = map[string]cachedRead{}
+		}
+		st.reads[key] = cachedRead{info, result}
+		st.mu.Unlock()
+	}
+	return result
+}
+
+func (k *Kernel) appendUserEvent(ctx context.Context, sid string, payload wire.Object, claim *recoveryClaim) (Event, error) {
+	if claim == nil {
+		return k.Store.Append(ctx, sid, "user", payload, 0, 0, false)
+	}
+	owner, err := k.activityOwner()
+	if err != nil {
+		return Event{}, err
+	}
+	return k.Store.appendChecked(ctx, sid, "user", payload, 0, 0, false, claim, owner)
+}

@@ -32,7 +32,7 @@ npm install -g ada
 
 Keep optional dependencies enabled so npm can install the native binary for your platform. Update with `npm install -g ada@latest`.
 
-The coding agent starts at v2. The 1.x package is a separate build tool. To pin a version in CI, use an exact version such as `npx --yes ada@2.0.0 --version`.
+The agent starts at v2. The 1.x package is a separate build tool. To pin a version in CI, use an exact version such as `npx --yes ada@2.0.0 --version`.
 
 ### Homebrew
 
@@ -87,7 +87,7 @@ For a subscription, run `ada login codex` or `ada login grok`. Pass one of the l
 ada                              # one prompt per line
 ada -c                           # continue the latest session in this directory
 ada --no-save                    # ephemeral session (keep the conversation in memory)
-ada -p "fix the failing test"    # one-shot: answer on stdout, activity on stderr
+ada -p "Summarize notes.md"    # one-shot: answer on stdout, activity on stderr
 ada --prompt-file prompt.txt     # one-shot: read the prompt from a file (or - for stdin)
 ada doctor                       # check sandbox, model and credentials
 ```
@@ -97,6 +97,8 @@ During a conversation, use `/help` to list commands, `/model provider/model` to 
 When a tool needs permission, review the request and any proposed changes. Enter `y` to allow once, `a` to save the displayed rules when offered, or press Enter to deny. A pipe supplies prompts only. Structured output and runs without a terminal deny requests that require an interactive decision.
 
 Ada includes the workspace and user (`~/.config/ada/`) `AGENTS.md` files in the system prompt. File tools pick up additional instructions from directories along the path to a file or a search root. If a change would be the first time the model sees those instructions, Ada pauses the change so the model can review them and submit it again. Directory instructions can use up to 32 KiB per file and 128 KiB in the current context. If a limit prevents Ada from loading the full rules, file edits pause until the rules fit. A shell command uses the workspace instructions. Ada does not parse paths out of shell scripts.
+
+See [Tasks](tasks.md) for profiles, model routing, task limits and recovery.
 
 ## Diagnostics and sessions
 
