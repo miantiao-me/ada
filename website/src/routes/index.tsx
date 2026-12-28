@@ -71,7 +71,6 @@ function Home() {
     <footer className="wrap">
       <div className="footer-links">
         <a href={site.repo + "/releases"}>Releases{site.version !== "dev" && " · " + site.version}</a>
-        {site.binarySize && <span>Linux x64 · {site.binarySize}</span>}
         <a href={site.repo + "/blob/master/LICENSE"}>MIT License</a>
         <a href="#top">Back to top <span aria-hidden="true">↑</span></a>
       </div>

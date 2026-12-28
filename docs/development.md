@@ -52,7 +52,7 @@ npm run smoke -w website     # Chrome or Chromium
 npm run preview -w website
 ```
 
-Installation commands and social previews use `https://ada.agi.li` by default. Set `ADA_SITE_URL` to override this origin. Set `ADA_VERSION` and `ADA_BINARY_BYTES` to display the release version and the Linux x64 binary size. Chrome or Chromium renders the share image from `website/og/og.html`. Set `CHROME_BIN` for a custom browser path. For a local build without a browser, use `ADA_SITE_URL="" npm run build`.
+Installation commands and social previews use `https://ada.agi.li` by default. Set `ADA_SITE_URL` to override this origin. Set `ADA_VERSION` to display the release version. Chrome or Chromium renders the share image from `website/og/og.html`. Set `CHROME_BIN` for a custom browser path. For a local build without a browser, use `ADA_SITE_URL="" npm run build`.
 
 ## Testing
 

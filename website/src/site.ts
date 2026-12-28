@@ -5,10 +5,6 @@ if (origin && origin.protocol !== "https:" && origin.protocol !== "http:") {
   throw new Error("ADA_SITE_URL must be an HTTP or HTTPS origin")
 }
 const url = origin?.origin ?? ""
-const binaryBytes = Number(process.env.ADA_BINARY_BYTES)
-const binarySize = Number.isSafeInteger(binaryBytes) && binaryBytes > 0
-  ? `${(binaryBytes / 1024 ** 2).toFixed(1)} MiB`
-  : ""
 const version = process.env.ADA_VERSION?.trim() || "dev"
 
 export const site = {
@@ -21,5 +17,4 @@ export const site = {
   image: url ? `${url}/og.png` : "",
   repo: "https://github.com/miantiao-me/ada",
   version: /^[0-9]/.test(version) ? `v${version}` : version,
-  binarySize,
 }

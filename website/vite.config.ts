@@ -13,7 +13,6 @@ export default defineConfig({
   define: {
     "process.env.ADA_SITE_URL": JSON.stringify(site.url),
     "process.env.ADA_VERSION": JSON.stringify(site.version),
-    "process.env.ADA_BINARY_BYTES": JSON.stringify(process.env.ADA_BINARY_BYTES ?? ""),
   },
   plugins: [
     {

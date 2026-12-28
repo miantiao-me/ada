@@ -162,6 +162,7 @@ try {
 
   await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "no-preference" }])
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+  assert.doesNotMatch(await page.$eval("footer", el => el.textContent), /Linux x64|MiB/)
   const logo = await page.waitForSelector("footer canvas", { visible: true })
   assert.ok(logo)
   const print = await logo.evaluate(el => (el as HTMLCanvasElement).toDataURL())
