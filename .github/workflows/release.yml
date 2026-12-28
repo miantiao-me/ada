@@ -7,14 +7,17 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    - cron: "23 19 * * *"
+    - cron: "17 01 * * *"
 
 permissions:
   contents: read
 
+env:
+  ZIG_VERSION: '0.17.1'
+
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  darwin:
+    runs-on: macos-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -22,29 +25,51 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
       - name: Version
         id: version
         run: |
           version=dev
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; fi
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Build with the macOS SDK SQLite
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          make build VERSION="$VERSION" OUTPUT=build/ada-darwin-arm64
+          otool -L build/ada-darwin-arm64 | grep -F /usr/lib/libsqlite3.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwin
+          path: build/ada-darwin-arm64
+          if-no-files-found: error
+
+  build:
+    needs: darwin
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ needs.darwin.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
       - name: Install test dependencies
         run: sudo apt-get update && sudo apt-get install -y sqlite3
-      - run: make prepare && go test -modfile=build/ada.mod -race ./...
+      - run: make test TESTFLAGS=-race
       - name: End-to-end tests
         env:
           TERM: xterm-256color
         run: make e2e
-      - name: SDK integration tests
+      - name: Python and Go SDK integration tests
         run: |
           export ADA_SDK_TEST_BINARY="$PWD/build/ada"
-          node --test npm/sdk.test.js
           PYTHONPATH=python python3 -m unittest discover -s python
           go test -race ./sdk
-      - run: tests/smoke.sh ./build/ada dev
       - name: Record offline performance
         continue-on-error: true
         run: make bench
@@ -56,30 +81,40 @@ jobs:
             build/bench.json
             build/bench-go.txt
           if-no-files-found: warn
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwin
+          path: dist/
+      - name: Install Zig
+        run: |
+          python3 -m pip install --target build/zig "ziglang==$ZIG_VERSION"
+          echo "$PWD/build/zig/ziglang" >> "$GITHUB_PATH"
       - name: Build release artifacts
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.darwin.outputs.version }}
         run: |
-          set -eu
-          mkdir -p dist
-          ldflags="-s -w -X github.com/miantiao-me/ada/src.Version=$VERSION"
           build() {
-            GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build -modfile=build/ada.mod -trimpath \
-              -ldflags "$ldflags" \
-              -o "dist/$3" ./cmd/ada
+            GOOS="$1" GOARCH="$2" CC="zig cc -target $3" make build VERSION="$VERSION" OUTPUT="dist/$4"
           }
-          build linux amd64 ada-linux-x64
-          build linux arm64 ada-linux-arm64
-          build darwin arm64 ada-darwin-arm64
-          build windows amd64 ada-windows-x64.exe
-          build windows arm64 ada-windows-arm64.exe
+          build linux amd64 x86_64-linux-musl ada-linux-x64
+          build linux arm64 aarch64-linux-musl ada-linux-arm64
+          build windows amd64 x86_64-windows-gnu ada-windows-x64.exe
+          build windows arm64 aarch64-windows-gnu ada-windows-arm64.exe
+          for asset in dist/ada-linux-*; do
+            file "$asset" | grep -E 'statically linked.* stripped$'
+          done
+          chmod +x dist/ada-*
           gzip -9nk dist/ada-*
           gzip -t dist/ada-*.gz
+      - name: Check release sizes and dependencies
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/release-size.ts
       - name: Build release model catalog
         run: node website/scripts/models.ts dist/models.json
       - name: Pack npm distributions
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.darwin.outputs.version }}
         run: npm run pack:cli -- "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
@@ -94,33 +129,26 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  smoke:
+  platforms:
     needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {asset: ada-linux-x64, os: ubuntu-latest}
-          - {asset: ada-linux-arm64, os: ubuntu-24.04-arm}
-          - {asset: ada-darwin-arm64, os: macos-latest}
-          - {asset: ada-windows-x64.exe, os: windows-latest}
-          - {asset: ada-windows-arm64.exe, os: windows-11-arm}
+          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
+          - os: macos-latest
+          - {asset: ada-windows-x64.exe, os: windows-latest, target: x86_64-windows-gnu}
+          - {asset: ada-windows-arm64.exe, os: windows-11-arm, target: aarch64-windows-gnu}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
+        if: runner.os == 'Windows'
         with:
           name: binaries
           path: dist/
-      - name: Smoke test
-        shell: bash
-        env:
-          ASSET: ${{ matrix.asset }}
-          VERSION: ${{ needs.build.outputs.version }}
-        run: |
-          chmod +x "dist/$ASSET"
-          tests/smoke.sh "dist/$ASSET" "$VERSION"
-      - name: Windows installer smoke test
+      - name: Validate Windows installer
         if: runner.os == 'Windows'
         shell: powershell
         env:
@@ -133,14 +161,32 @@ jobs:
         with:
           name: npm-packages
           path: build/npm/
-      - name: Install and test the npm CLI
+      - name: Run SDK integration tests against the packaged CLI
         shell: bash
-        run: npm run smoke:cli
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          platform=$(node -p 'process.platform + "-" + process.arch')
+          npm install --prefix build/sdk --offline --ignore-scripts --no-audit --no-fund build/npm/ada-*.tgz build/npm/agili-ada-"$platform"-*.tgz
+          cp npm/sdk.test.js build/sdk/sdk.test.mjs
+          cd build/sdk
+          test "$(node node_modules/ada/bin/ada.js --version)" = "ada $VERSION"
+          node --test sdk.test.mjs
       - uses: actions/setup-go@v5
         if: runner.os == 'Windows'
         with:
           go-version-file: go.mod
+      - name: Install Windows C compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m pip install --target build/zig "ziglang==$env:ZIG_VERSION"
+          (Resolve-Path build/zig/ziglang).Path >> $env:GITHUB_PATH
       - name: Windows runtime tests
+        env:
+          CGO_ENABLED: '1'
+          CC: zig cc -target ${{ matrix.target }}
+          GOFLAGS: -tags=sqlite_omit_load_extension
         if: runner.os == 'Windows'
         shell: bash
         run: |
@@ -151,7 +197,7 @@ jobs:
           go test -modfile=build/ada.mod ./src -run '^Test(Checkpoint|Rewind|HardLink|WindowsExistingPath|GlobLiteralSymlinkPrefixHonorsPermissions|SearchCountsOnlyExcludedFileCandidates)'
 
   release:
-    needs: [build, smoke]
+    needs: [build, platforms]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

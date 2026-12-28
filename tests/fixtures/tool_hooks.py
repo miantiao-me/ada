@@ -81,7 +81,7 @@ for extra in ((), ("--plugin", "after.js")):
 events = run([
     {"tool": "read", "input": {"path": "throw.txt"}},
     {"tool": "read", "input": {"path": "deny.txt"}},
-    {"tool": "agent", "input": {"type": "limited", "task": "Request a restricted write"}},
+    {"tool": "agent", "input": {"profile": "limited", "task": "Request a restricted write"}},
     {"agent": "limited", "tool": "write", "input": {"path": "restricted.txt", "content": "fixture"}},
     {"agent": "limited", "text": "Child finished."},
     {"text": "Done."},

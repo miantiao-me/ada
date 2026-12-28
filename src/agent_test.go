@@ -67,12 +67,12 @@ func TestHistoryMergesConsecutiveAssistantRepliesAcrossModels(t *testing.T) {
 	}
 	for _, model := range []string{"first", "second"} {
 		t.Run(model, func(t *testing.T) {
-			request := wire.Anthropic(wire.Request{Messages: history(path), ModelRef: "anthropic/" + model})
-			messages := request["messages"].([]wire.Object)
-			if len(messages) != 3 || messages[1]["role"] != "assistant" {
+			request := fixtureMessages(t, wire.Request{Messages: history(path), ModelRef: "anthropic/" + model})
+			messages := wire.Arr(request["messages"])
+			if len(messages) != 3 || wire.Obj(messages[1])["role"] != "assistant" {
 				t.Fatalf("assistant replies should share one message: %s", wire.JSON(messages))
 			}
-			content := wire.JSON(messages[1]["content"])
+			content := wire.JSON(wire.Obj(messages[1])["content"])
 			if !strings.Contains(content, "First reply.") || !strings.Contains(content, "Second reply.") ||
 				strings.Count(content, `"signature":`) != 1 || !strings.Contains(content, "signed-"+model) {
 				t.Fatalf("merged history for %s = %s", model, content)
@@ -100,7 +100,7 @@ func TestHistoryKeepsValidAttachmentsAroundMalformedBlocks(t *testing.T) {
 	const document = `{"type":"document","title":"notes.pdf","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0xLjQK"}}`
 	path := []Event{{Kind: "user", Payload: json.RawMessage(`{"text":"Read the attachments.","blocks":[` +
 		caption + `,` + image + `,{"type":"text","text":{"legacy":"description"}},` + document + `,null]}`)}}
-	request := wire.Anthropic(wire.Request{Messages: history(path)})
+	request := fixtureMessages(t, wire.Request{Messages: history(path)})
 	want := wire.Parse(`{"messages":[{"role":"user","content":[` + caption + `,` + caption + `,` + image + `,` + document + `]}]}`)
 	if got := wire.JSON(wire.Parse(wire.JSON(request))["messages"]); got != wire.JSON(want["messages"]) {
 		t.Fatalf("resumed messages = %s, want %s", got, wire.JSON(want["messages"]))
@@ -118,7 +118,7 @@ func TestHistoryKeepsSavedToolInteractionsAroundMalformedBlocks(t *testing.T) {
 		{Kind: "tool_result", Payload: json.RawMessage(`{"tool_use_id":"archived_read","content":"The archived note."}`)},
 		{Kind: "user", Payload: json.RawMessage(`{"text":"Continue."}`)},
 	}
-	request := wire.Anthropic(wire.Request{Messages: history(path)})
+	request := fixtureMessages(t, wire.Request{Messages: history(path)})
 	want := wire.Parse(`{"messages":[
 		{"role":"user","content":[{"type":"text","text":"Inspect the archived notes."}]},
 		{"role":"assistant","content":[{"type":"text","text":"I will read the notes."},
@@ -139,7 +139,7 @@ func TestHistoryKeepsValidToolResultMedia(t *testing.T) {
 		{Kind: "tool_result", Payload: json.RawMessage(`{"tool_use_id":"saved_read","content":"Read the archived files.","is_error":"false",
 			"images":[{"media_type":"image/png","data":7},` + png + `],"attachments":["old entry",` + pdf + `]}`)},
 	}
-	request := wire.Anthropic(wire.Request{Messages: history(path)})
+	request := fixtureMessages(t, wire.Request{Messages: history(path)})
 	messages := wire.Arr(wire.Parse(wire.JSON(request))["messages"])
 	if len(messages) != 2 {
 		t.Fatalf("resumed messages = %s", wire.JSON(messages))
@@ -751,10 +751,19 @@ func TestMockProviderErrorSkipsDelay(t *testing.T) {
 }
 
 func TestToolDefinitionsUseJSONSchemaArrays(t *testing.T) {
-	for _, tool := range builtinTools {
-		required, ok := tool.Schema["required"].([]string)
+	for _, tool := range official().eager {
+		required, ok := tool.Schema["required"].([]any)
 		if !ok || required == nil {
 			t.Fatalf("%s has a null required field", tool.Name)
 		}
 	}
+}
+
+func fixtureMessages(t *testing.T, r wire.Request) wire.Object {
+	t.Helper()
+	plan, err := wire.EncodeProvider(t.Context(), wire.ProviderRequest{API: "anthropic", Request: r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan.Body
 }

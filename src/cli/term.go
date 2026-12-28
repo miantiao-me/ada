@@ -3,14 +3,17 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 
 	ada "github.com/miantiao-me/ada/src"
+	"github.com/miantiao-me/ada/src/wire"
 	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
 )
@@ -26,7 +29,7 @@ func cliApproval(stdin *os.File, activity io.Writer) ada.Approve {
 	if stdin != nil && term.IsTerminal(int(stdin.Fd())) {
 		input = stdin
 	}
-	var mu sync.Mutex
+	mu := &terminalDialog
 	return func(ctx context.Context, q ada.Ask) ada.Answer {
 		mu.Lock()
 		defer mu.Unlock()
@@ -69,7 +72,7 @@ func cliApproval(stdin *os.File, activity io.Writer) ada.Approve {
 		}
 		choices := "[y]es / [N]o"
 		if len(q.Rules) > 0 {
-			choices += " / [a]lways (" + plain(strings.Join(q.Rules, ", ")) + ")"
+			choices += " / [s]ession / [a]lways (" + plain(strings.Join(q.Rules, ", ")) + ")"
 		}
 		fmt.Fprintf(activity, "Allow %s? %s ", plain(q.Tool), choices)
 		delimiter := byte('\n')
@@ -82,6 +85,10 @@ func cliApproval(stdin *os.File, activity io.Writer) ada.Approve {
 			switch strings.ToLower(strings.TrimSpace(string(line))) {
 			case "y", "yes":
 				return ada.Allow
+			case "s", "session":
+				if len(q.Rules) > 0 {
+					return ada.AllowSession
+				}
 			case "a", "always":
 				if len(q.Rules) > 0 {
 					return ada.Always
@@ -89,5 +96,73 @@ func cliApproval(stdin *os.File, activity io.Writer) ada.Approve {
 			}
 		}
 		return ada.Deny
+	}
+}
+
+var terminalDialog sync.Mutex
+
+func cliQuestion(stdin *os.File, activity io.Writer) ada.QuestionHandler {
+	if stdin == nil || !term.IsTerminal(int(stdin.Fd())) || cliApproval(stdin, activity) == nil {
+		return nil
+	}
+	return func(ctx context.Context, p wire.Object) (wire.Object, error) {
+		terminalDialog.Lock()
+		defer terminalDialog.Unlock()
+		tty := reopenTerminal(stdin)
+		if tty == nil {
+			tty = stdin
+		} else {
+			defer tty.Close()
+		}
+		reader, err := cancelreader.NewReader(tty)
+		if err != nil {
+			return nil, err
+		}
+		defer reader.Close()
+		cancelled := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() { reader.Cancel(); close(cancelled) })
+		defer func() {
+			if !stop() {
+				<-cancelled
+			}
+		}()
+		scan := bufio.NewScanner(reader)
+		var answers []any
+		for _, item := range wire.Arr(p["questions"]) {
+			q := wire.Obj(item)
+			fmt.Fprintln(activity, plain(wire.Str(q["question"])))
+			options := wire.Arr(q["options"])
+			for i, v := range options {
+				fmt.Fprintf(activity, "  %d. %s\n", i+1, plain(wire.Str(v)))
+			}
+			if q["multiple"] == true {
+				fmt.Fprintln(activity, "Separate choices with commas.")
+			}
+			if rec := wire.Str(q["recommended"]); rec != "" {
+				fmt.Fprintln(activity, "Suggested:", plain(rec))
+			}
+			fmt.Fprint(activity, "> ")
+			if !scan.Scan() || ctx.Err() != nil || strings.TrimSpace(scan.Text()) == "" {
+				return nil, errors.New("question cancelled")
+			}
+			choice := func(v string) string {
+				v = strings.TrimSpace(v)
+				n, _ := strconv.Atoi(v)
+				if n > 0 && n <= len(options) {
+					return wire.Str(options[n-1])
+				}
+				return v
+			}
+			if q["multiple"] == true {
+				parts := strings.Split(scan.Text(), ",")
+				for i, v := range parts {
+					parts[i] = choice(v)
+				}
+				answers = append(answers, parts)
+			} else {
+				answers = append(answers, choice(scan.Text()))
+			}
+		}
+		return wire.Object{"answers": answers}, nil
 	}
 }

@@ -72,7 +72,7 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 					APIKey:  wire.Object{"keychain": "fixture-unused-provider-key"},
 				}},
 			}
-			if _, endpoint := ModelTransport(Config{env: cfg.env}, provider+"/fixture"); endpoint != providers[provider].BaseURL {
+			if endpoint := ModelDetails((Config{env: cfg.env}).WithModelCatalog(), provider+"/fixture").BaseURL; endpoint != providers[provider].BaseURL {
 				t.Errorf("subscription endpoint without config = %q, want %q", endpoint, providers[provider].BaseURL)
 			}
 			llm, err := newLLM(cfg)
@@ -89,7 +89,7 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 				t.Fatalf("subscription models = %v, %v", models, err)
 			}
 			if provider == "codex" {
-				if usage, err := SubscriptionUsage(t.Context(), cfg, provider); err != nil || usage["plan_type"] != "pro" {
+				if usage, _, err := subscriptionUsage(t.Context(), cfg, provider); err != nil || usage["plan_type"] != "pro" {
 					t.Fatalf("subscription usage = %v, %v", usage, err)
 				}
 			}
@@ -132,12 +132,18 @@ func TestSubscriptionReportsUnavailableBackend(t *testing.T) {
 		}
 	}
 	saveLogin(t, "codex", 0)
-	if _, err := SubscriptionUsage(t.Context(), cfg, "codex"); err == nil || err.Error() != refused {
+	if _, _, err := subscriptionUsage(t.Context(), cfg, "codex"); err == nil || err.Error() != refused {
 		t.Errorf("usage error = %v, want %q", err, refused)
 	}
 
 	for _, name := range subscriptionNames {
 		t.Run(name, func(t *testing.T) {
+			if IsGatewayLogin(name) {
+				if err := SignInGateway(t.Context(), cfg, name, baseURL, "fixture", io.Discard); err == nil || err.Error() != refused {
+					t.Errorf("gateway sign-in error = %v, want %q", err, refused)
+				}
+				return
+			}
 			endpoint := "token endpoint"
 			if name == "codex" {
 				endpoint = "device authorization endpoint"
@@ -188,7 +194,7 @@ func TestSubscriptionEndpointFailureReportsBackendDetail(t *testing.T) {
 		"codex": {BaseURL: backend.URL + "/codex"},
 		"grok":  {BaseURL: backend.URL + "/grok"},
 	}}
-	if _, err := SubscriptionUsage(t.Context(), cfg, "codex"); err == nil || err.Error() != `HTTP 403: {"detail":"Workspace access denied"}` {
+	if _, _, err := subscriptionUsage(t.Context(), cfg, "codex"); err == nil || err.Error() != `HTTP 403: {"detail":"Workspace access denied"}` {
 		t.Errorf("usage diagnostic = %v", err)
 	}
 	for name, want := range map[string]string{
@@ -600,7 +606,7 @@ func testGrokBuildRecovery(t *testing.T, rejectionType, rejectionBody string, re
 	if _, err := env.saveSecret("login:grok", `{"access_token":"grok-fixture"}`); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadConfig(dir, dir, env, nil)
+	cfg, err := loadConfig(dir, env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,6 +712,9 @@ func testGrokBuildRecovery(t *testing.T, rejectionType, rejectionBody string, re
 
 func TestModelsRecoverAfterTheSignInCatalogRequestFails(t *testing.T) {
 	for _, provider := range subscriptionNames {
+		if IsGatewayLogin(provider) {
+			continue
+		} // Gateway sign-in requires a valid catalog.
 		t.Run(provider, func(t *testing.T) {
 			var requests atomic.Int32
 			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -898,5 +907,110 @@ func TestSubscriptionLogoutDiscardsInFlightCatalog(t *testing.T) {
 	if model := doc["codex"].Models["fixture-model"]; model.Name != "Fixture Catalog" || model.Context != 64000 || !model.Images || !model.PDF {
 		payload, _ := json.Marshal(doc)
 		t.Fatalf("subscription cache has the wrong schema or values: %s", payload)
+	}
+}
+
+func TestGrokUsage(t *testing.T) {
+	dir := t.TempDir()
+	env := environment{"ADA_KEYCHAIN_FILE": filepath.Join(dir, "keys.json"), "XDG_CACHE_HOME": dir}
+	if _, err := env.saveSecret("login:grok", `{"access_token":"fixture","account_id":"account"}`); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	response := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.RequestURI() != "/v1/billing?format=credits" || r.Header.Get("x-userid") != "account" || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Errorf("invalid usage request %s", r.URL)
+		}
+		select {
+		case body := <-response:
+			io.WriteString(w, body)
+		default:
+			t.Error("unexpected usage request")
+		}
+	}))
+	defer server.Close()
+	cfg := Config{env: env, Providers: map[string]Provider{"grok": {BaseURL: server.URL + "/v1/"}}}
+	for _, tc := range []struct{ body, want string }{
+		{`{"config":{"creditUsagePercent":0,"used":{"val":9},"monthlyLimit":{"val":10}}}`, "  0% used"},
+		{`{"config":{"creditUsagePercent":100,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY"}}}`, "the limit is reached"},
+		{`{"config":{"used":{"val":"1234"},"monthlyLimit":{"val":2000},"billingPeriodEnd":"2030-05-01T00:00:00Z"}}`, "61.7% used · resets at 2030-05-01T00:00:00Z"},
+		{`{"config":{"used":{},"monthlyLimit":{"val":100}}}`, "  0% used"},
+		{`{"config":{"creditUsagePercent":101}}`, ""},
+		{`{"config":{"creditUsagePercent":false}}`, ""},
+		{`{"config":{"monthlyLimit":{"val":0},"used":{"val":99}}}`, ""},
+		{`{"config":null}`, ""},
+	} {
+		response <- tc.body
+		var out bytes.Buffer
+		err := PrintSubscriptionUsage(t.Context(), cfg, "grok", false, &out)
+		if tc.want == "" {
+			if err == nil || out.Len() > 0 {
+				t.Errorf("invented usage for %s: %q", tc.body, out.String())
+			}
+		} else if err != nil || !strings.Contains(out.String(), tc.want) {
+			t.Errorf("usage for %s = %q, %v", tc.body, out.String(), err)
+		}
+	}
+	count := calls.Load()
+	cfg.Plugins = map[string]PluginConfig{"provider.grok": {Enabled: new(false)}}
+	if err := PrintSubscriptionUsage(t.Context(), cfg, "grok", true, io.Discard); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatal(err)
+	}
+	cfg.Plugins = nil
+	cfg.Providers["grok"] = Provider{BaseURL: server.URL, repositoryConfig: true}
+	if err := PrintSubscriptionUsage(t.Context(), cfg, "grok", false, io.Discard); err == nil {
+		t.Fatal("accepted a project billing gateway")
+	}
+	cfg.Providers["grok"] = Provider{BaseURL: server.URL}
+	if _, err := env.saveSecret("login:grok", `{"access_token":"fixture"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrintSubscriptionUsage(t.Context(), cfg, "grok", false, io.Discard); err == nil || !strings.Contains(err.Error(), "ada login grok") {
+		t.Fatal(err)
+	}
+	if calls.Load() != count {
+		t.Fatal("credential sent despite missing identity, disabled plugin, or project gateway")
+	}
+}
+
+func TestGrokUsageRefreshesOnceAndRebindsIdentity(t *testing.T) {
+	dir := t.TempDir()
+	env := environment{"ADA_KEYCHAIN_FILE": filepath.Join(dir, "keys.json"), "XDG_CACHE_HOME": dir}
+	if _, err := env.saveSecret("login:grok", `{"access_token":"old","refresh_token":"refresh","account_id":"first"}`); err != nil {
+		t.Fatal(err)
+	}
+	var bills, refreshes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/token":
+			if refreshes.Add(1) != 1 || r.FormValue("refresh_token") != "refresh" {
+				t.Error("invalid refresh")
+			}
+			idToken := "h." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"second"}`)) + ".s"
+			io.WriteString(w, wire.JSON(wire.Object{"access_token": "new", "id_token": idToken}))
+		case "/billing":
+			if bills.Add(1) == 1 {
+				if r.Header.Get("x-userid") != "first" {
+					t.Error("missing original account")
+				}
+				w.WriteHeader(401)
+				return
+			}
+			if r.Header.Get("Authorization") != "Bearer new" || r.Header.Get("x-userid") != "second" {
+				t.Error("retried with stale credentials")
+			}
+			io.WriteString(w, `{"config":{"creditUsagePercent":15}}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	}))
+	defer server.Close()
+	env["ADA_GROK_ISSUER"] = server.URL
+	cfg := Config{env: env, Providers: map[string]Provider{"grok": {BaseURL: server.URL}}}
+	var out bytes.Buffer
+	if err := PrintSubscriptionUsage(t.Context(), cfg, "", false, &out); err != nil || bills.Load() != 2 || !strings.Contains(out.String(), "15% used") {
+		t.Fatalf("%s, %v", out.String(), err)
 	}
 }

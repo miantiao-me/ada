@@ -229,3 +229,44 @@ test("host tool schemas and callbacks preserve large integer IDs", { timeout: 10
     && JSON.stringify(e.tool.content).includes("9007199254740993")))
   assert.equal(events.filter(e => e.type === "text").map(e => e.text).join(""), '{"id":9007199254740993}')
 })
+
+test("questions accept input and follow-ups can be withdrawn", { timeout: 10000 }, async t => {
+  let session, message
+  const ada = fixture(t, [{ tool: "ask_user", input: { question: "Choose" } }, { text: "done" }], {
+    async onQuestion(request) {
+      assert.equal(request.sessionId, session.id)
+      message = await session.followUp("later")
+      await session.withdraw(message)
+      return { answers: ["yes"] }
+    },
+  })
+  session = await ada.createSession()
+  await Array.fromAsync(session.prompt("choose"))
+  assert.equal(await session.inputStatus(message), "withdrawn")
+  const branch = await session.fork()
+  assert.notEqual(branch.id, session.id)
+  assert.match(await branch.export(), /done/)
+})
+
+test("interrupt and follow-up reach different model boundaries", { timeout: 10000 }, async t => {
+  const ada = fixture(t, [
+    { text: "starting", delay_ms: 30000 }, { text: "revised" }, { text: "followed up" },
+  ])
+  const session = await ada.createSession()
+  const input = session.prompt("begin")
+  let interrupt, later
+  const text = []
+  for await (const event of input) {
+    if (event.type !== "text") continue
+    text.push(event.text)
+    if (!interrupt) {
+      later = await session.followUp("afterwards")
+      interrupt = await session.interrupt("change direction")
+    }
+  }
+  assert.equal(await session.inputStatus(interrupt), "applied")
+  assert.equal(await session.inputStatus(later), "applied")
+  assert.match(text.join(""), /revisedfollowed up/)
+  const log = await session.export()
+  assert.ok(log.indexOf("change direction") < log.indexOf("afterwards"))
+})

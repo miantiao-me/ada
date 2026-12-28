@@ -12,7 +12,6 @@
     "dev": "npm run dev -w website",
     "build": "npm run build -w website",
     "deploy": "npm run deploy -w website",
-    "pack:cli": "node npm/build.ts",
-    "smoke:cli": "node npm/smoke.ts"
+    "pack:cli": "node npm/build.ts"
   }
 }

@@ -1,6 +1,6 @@
 # Configuration
 
-ada reads JSON config from three places. Later ones win, key by key:
+Start with `~/.config/ada/config.json` to set your preferred model and permission mode. Ada reads these files in order. Later settings take precedence for each key.
 
 1. `~/.config/ada/config.json`: your defaults.
 2. `.ada/config.json` in the project: shared with the repository.
@@ -34,6 +34,7 @@ A Boolean `titles` setting toggles automatic titles and keeps any title model ch
 | `network` | allow outbound network for shell, MCP, web tools and plugins | `true` |
 | `write_roots` | extra writable directories | |
 | `max_tokens` | output token cap per request (`0` = model's own limit, fallback `64000`) | model limit |
+| `max_retries` | Additional attempts per model request, from 0 to 7. Configure in your own settings. | `7` |
 | `max_steps` | steps per turn | `200` |
 | `compact_threshold` | the most input tokens before the conversation is compacted; a model with a smaller context window compacts earlier (see [Context](tools.md#context)) | `400000` |
 | `bash_timeout_ms` | shell command timeout | `120000` |
@@ -41,7 +42,7 @@ A Boolean `titles` setting toggles automatic titles and keeps any title model ch
 | `titles` | name new sessions with a small model: `true`, `false`, or the `provider/model` to use | `true` |
 | `codemode_mem_mb`, `codemode_timeout_ms` | Codemode memory and time limits | `64`, `60000` |
 | `plugin_mem_mb` | memory cap per plugin | `128` |
-| `plugins` | per-plugin `enabled`, `options`, `net` (hosts `ada.fetch` may reach) and `secrets` (credentials it sends); `net` and `secrets` come only from your own config. See [Plugins](plugins.md#settings) | |
+| `plugins` | per-plugin `enabled`, `options`, `net` (allowed hosts) and `secrets` (credentials it sends); `net` and `secrets` come only from your own config. See [Plugins](plugins.md#settings) | |
 | `subagents` | `true`, `false`, or `"explicit"` (delegate only when asked) | `true` |
 | `subagent_max_parallel` | sub-agents running at once | `6` |
 | `subagent_max_depth` | how deep sub-agents nest | `1` |
@@ -56,7 +57,7 @@ The CLI saves changes made with `/model`, `/effort` and `/fast`, including in ep
 
 Ada keeps its startup configuration when you resume a session from another directory. File tools and relative `@path` attachments use the session's saved directory. Relative file permission rules in `projects.json` are anchored to the project where they were saved.
 
-A repository's `.ada/config.json` can't run commands on its own: its hooks need your approval. See [Hooks](hooks.md).
+Check [hook permissions](hooks.md#trust) before trusting a project. Your own hooks can run even in read-only mode.
 
 ## Task settings
 

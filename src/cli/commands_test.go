@@ -254,7 +254,8 @@ func TestSubscriptionCommandsValidateTheirStartupDependencies(t *testing.T) {
 	t.Setenv("ADA_OFFLINE", "1")
 	model := "unavailable-provider/fixture"
 	signedOut := "codex  not signed in · `ada login codex` (ChatGPT Plus, Pro, Business, Enterprise or Edu)\n" +
-		"grok   not signed in · `ada login grok` (SuperGrok or X Premium)\n"
+		"grok   not signed in · `ada login grok` (SuperGrok or X Premium)\n" +
+		"magpie  not signed in · `ada login magpie` (gateway)\n"
 	for _, tc := range []struct {
 		args []string
 		exit int
@@ -263,7 +264,7 @@ func TestSubscriptionCommandsValidateTheirStartupDependencies(t *testing.T) {
 	}{
 		{[]string{"login"}, 0, signedOut, ""},
 		{[]string{"rpc", "login"}, 1, "", `ada: unknown model "unavailable-provider/fixture" (try ` + "`ada models`, or use provider/model)\n"},
-		{[]string{"-m", "grok/grok-build", "usage"}, 1, "", "ada: not signed in to a subscription (`ada login codex` or `ada login grok`)\n"},
+		{[]string{"-m", "grok/grok-build", "usage"}, 1, "", "ada: not signed in (`ada login codex` or `ada login grok` or `ada login magpie`)\n"},
 	} {
 		var out, stderr strings.Builder
 		args := append([]string{"--no-save", "-m", model}, tc.args...)
@@ -372,7 +373,7 @@ func TestOneShotPendingCheckpointReportsOnlyTheResult(t *testing.T) {
 		t.Fatalf("prompt before the parent is imported: exit %d, stderr %q", code, stderr.String())
 	}
 	var result ada.Result
-	if err := json.Unmarshal([]byte(out.String()), &result); err != nil || result.Type != "result" || result.Error != "not an error" || result.Steps != 0 {
+	if err := json.Unmarshal([]byte(out.String()), &result); err != nil || result.Type != "result" || result.Error != "missing parent event: import the parent checkpoint first" || result.Steps != 0 {
 		t.Fatalf("expected just the failed result, got %q", out.String())
 	}
 }
@@ -595,7 +596,7 @@ func TestProviderCatalogControlsModelResolutionAndDoctorInventory(t *testing.T) 
 		}
 		return out.String()
 	}
-	before := checkDoctor(ada.DefaultModel, "catalog     15 models in 10 providers (built-in only;")
+	before := checkDoctor(ada.DefaultModel, "catalog     15 models in 11 providers (built-in only;")
 	if strings.Contains(before, "xai(XAI_API_KEY)") {
 		t.Error("doctor listed the environment key of a provider outside the catalog")
 	}
@@ -609,7 +610,7 @@ func TestProviderCatalogControlsModelResolutionAndDoctorInventory(t *testing.T) 
 		t.Fatal(err)
 	}
 	checkDoctor("xai/fixture", "endpoint    https://api.x.ai/v1\n", "credential  XAI_API_KEY\n",
-		"catalog     16 models in 11 providers (catalog cache,", "xai(XAI_API_KEY)")
+		"catalog     16 models in 12 providers (catalog cache,", "xai(XAI_API_KEY)")
 }
 
 func TestModelsReportsFailedRefreshWithoutLosingTheCache(t *testing.T) {
@@ -643,6 +644,50 @@ func TestModelsReportsFailedRefreshWithoutLosingTheCache(t *testing.T) {
 		if err != nil || string(got) != modelRegistry {
 			t.Fatalf("%s: cache=%q, err=%v", tc.path, got, err)
 		}
+	}
+}
+
+func TestMagpieDiscoversModelsOnlyAtTheSavedGateway(t *testing.T) {
+	isolateModelCommandTest(t)
+	cfg := ada.Config{}
+	if base, token := cfg.GatewayDefaults("magpie"); base != "http://127.0.0.1:3425/v1" || token != "magpie" {
+		t.Fatalf("unexpected Magpie defaults %q %q", base, token)
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer fixture-access" {
+			t.Errorf("unexpected request to %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		switch calls.Add(1) {
+		case 1:
+			io.WriteString(w, `{"data":[{"id":"vendor/first"}]}`)
+		case 2:
+			io.WriteString(w, `{"data":[{"id":"group/second"}]}`)
+		default:
+			io.WriteString(w, `{"data":[]}`)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("ADA_MODELS_URL", server.URL+"/public")
+	if err := os.Mkdir(".ada", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(".ada/config.json", []byte(fmt.Sprintf(`{"providers":{"magpie":{"base_url":%q}}}`, server.URL+"/project")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ada.SetSecret("login:magpie", fmt.Sprintf(`{"access_token":"fixture-access","base_url":%q}`, server.URL+"/v1")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"vendor/first", "group/second", "group/second"} {
+		code, out, stderr := runModels(t, ada.DefaultModel, "magpie")
+		if code != 0 || !strings.Contains(out, "magpie/"+want) || (calls.Load() == 3) != strings.Contains(stderr, "no models") {
+			t.Fatalf("exit=%d, out=%q, err=%q", code, out, stderr)
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("model queries = %d", calls.Load())
 	}
 }
 
@@ -768,6 +813,7 @@ func TestStartupModelErrorsPrecedeMCPConfigErrors(t *testing.T) {
 }
 
 func TestMCPCommandReportsStdioLaunchFailures(t *testing.T) {
+	t.Setenv("ADA_TRUST_PROJECT", "1")
 	isolateModelCommandTest(t)
 	if err := os.Mkdir(".ada", 0700); err != nil {
 		t.Fatal(err)
@@ -807,10 +853,12 @@ func TestMCPCommandReportsStdioLaunchFailures(t *testing.T) {
 }
 
 func TestMCPCommandAdvertisesClientVersionAndProtocolCapabilities(t *testing.T) {
+	t.Setenv("ADA_TRUST_PROJECT", "1")
 	isolateModelCommandTest(t)
 	info := map[string]any{"name": "ada", "version": ada.Version}
-	modernCaps := map[string]any{"roots": map[string]any{}, "extensions": map[string]any{"io.modelcontextprotocol/tasks": map[string]any{}}}
-	legacyCaps := map[string]any{"roots": map[string]any{"listChanged": false}}
+	elicitation := map[string]any{"form": map[string]any{}, "url": map[string]any{}}
+	modernCaps := map[string]any{"elicitation": elicitation, "roots": map[string]any{}, "extensions": map[string]any{"io.modelcontextprotocol/tasks": map[string]any{}}}
+	legacyCaps := map[string]any{"elicitation": elicitation, "roots": map[string]any{"listChanged": false}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -905,6 +953,7 @@ func TestDoctorIsolatesBrokenDatabase(t *testing.T) {
 }
 
 func TestDoctorChecksPluginsIndependentlyOfMCP(t *testing.T) {
+	t.Setenv("ADA_TRUST_PROJECT", "1")
 	isolateModelCommandTest(t)
 	t.Setenv("ADA_OFFLINE", "1")
 	if err := os.MkdirAll(".ada/plugins", 0700); err != nil {
@@ -924,6 +973,7 @@ func TestDoctorChecksPluginsIndependentlyOfMCP(t *testing.T) {
 }
 
 func TestMCPDiagnosticsHideURLSecrets(t *testing.T) {
+	t.Setenv("ADA_TRUST_PROJECT", "1")
 	isolateModelCommandTest(t)
 	t.Setenv("ADA_OFFLINE", "1")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, r.URL.Path, http.StatusBadRequest) }))

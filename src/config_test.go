@@ -115,7 +115,7 @@ func TestSavingSettingsPreservesConfigAtSizeLimit(t *testing.T) {
 	} {
 		t.Run(check.name, func(t *testing.T) {
 			writeConfigFixture(t, path, check.document)
-			if err := SaveSetting(cwd, "effort", check.value); !errors.Is(err, errFileTooBig) {
+			if _, err := SaveSettingPath(cwd, "effort", check.value); !errors.Is(err, errFileTooBig) {
 				t.Fatalf("save error = %v, want FileTooBig", err)
 			}
 			got, err := os.ReadFile(path)
@@ -308,7 +308,10 @@ func TestUnchangedSettingsKeepExistingFiles(t *testing.T) {
 			t.Errorf("saving unchanged settings rewrote %s: %v", path, err)
 		}
 	}
-	unchanged(config, func() error { return SaveSetting(cwd, "effort", "low") })
+	unchanged(config, func() error {
+		_, err := SaveSettingPath(cwd, "effort", "low")
+		return err
+	})
 	unchanged(projects, func() error { return addPermissionRules(projects, cwd, rules) })
 	unchanged(keys, func() error {
 		_, err := environment{"ADA_KEYCHAIN_FILE": keys}.saveSecret("fixture", "same")
@@ -651,8 +654,10 @@ func TestEmbeddedOptionsResolveTheFinalProviderDefinitions(t *testing.T) {
 			configHome, cwd := t.TempDir(), t.TempDir()
 			writeConfigFixture(t, filepath.Join(configHome, "ada", "config.json"),
 				`{"model":"fixture","providers":{`+test.inherited+`}}`)
-			cfg, err := LoadWorkspaceConfigWithOptions(cwd, cwd, []string{"XDG_CONFIG_HOME=" + configHome},
-				[]byte(`{"providers":{`+test.options+`}}`))
+			cfg, err := readConfig(cwd, environment{"XDG_CONFIG_HOME": configHome})
+			if err == nil {
+				err = cfg.ApplyOptions([]byte(`{"providers":{` + test.options + `}}`))
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react"
 
-// Adapted from AsciiUI's Terminal window and Bracket button (MIT, /asciiui.LICENSE.txt).
+// Adapted from AsciiUI's Terminal window and Bracket button (MIT, /asciiui-license.txt).
 // https://asciiui.site/components/terminal-window/
 // Use a fluid frame so real commands wrap instead of being padded or cut to a column count.
 export function TerminalWindow({ title, children }: { title: string; children: ReactNode }) {

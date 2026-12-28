@@ -134,7 +134,7 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 			if err != nil || retry || result.Stop != "end_turn" || len(result.Content) != 1 {
 				t.Fatalf("decoded stream = %+v, retry = %t, error = %v", result, retry, err)
 			}
-			if reply := result.Content[0]; reply.Text != "First reply." || reply.ItemID != "msg_original" {
+			if reply := result.Content[0]; reply.Text != "First reply." || wire.Parse(wire.JSON(reply))["_openai_id"] != "msg_original" {
 				t.Fatalf("first reply = %+v", reply)
 			}
 		})
@@ -596,7 +596,7 @@ func TestModelReturnsRedirectAsProviderError(t *testing.T) {
 		fmt.Fprint(w, `{"error":{"message":"inference temporarily relocated"}}`)
 	}))
 	defer server.Close()
-	llm, err := NewLLM()
+	llm, err := newLLM(Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

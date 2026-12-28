@@ -237,7 +237,7 @@ func TestDuckDuckGoResults(t *testing.T) {
 	html := `<div class="result"><a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fguide%3Fq%3Da%2520b&amp;rut=test" class="result__a">Read <b>the</b> guide</a>
 <a class="result__snippet"><p>A&nbsp;&amp; B.</p><p><em>Second line.</em></p></a></div>
 <div class="result"><a class="result__a" href="https://duckduckgo.com/y.js?ad=x">Ad</a><a class="result__snippet">Ad snippet</a></div>`
-	hits, err := duckDuckGoHits(strings.NewReader(html))
+	hits, err := searchProviders.values["duckduckgo"].HTML.hits(strings.NewReader(html))
 	want := webHit{title: "Read the guide", link: "https://example.org/guide?q=a%20b", snippet: "A & B.  _Second line._"}
 	if err != nil || len(hits) != 1 || hits[0] != want {
 		t.Fatalf("hits=%+v err=%v, want %+v", hits, err, want)
@@ -250,7 +250,7 @@ func TestDuckDuckGoPreservesSourceFragments(t *testing.T) {
 <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F100%25-off">Read <b>&ampx</b> &amp;NoBreak;</a>
 <a class="result__snippet" href="/snippet">before <i>detail<p>after &amp;copy=2</a>
 <a class="result__a" href="https://example.org/incomplete">Incomplete`
-	hits, err := duckDuckGoHits(strings.NewReader(page))
+	hits, err := searchProviders.values["duckduckgo"].HTML.hits(strings.NewReader(page))
 	want := webHit{
 		title:   "Read &ampx &NoBreak;",
 		link:    "https://example.org/100%-off",
@@ -304,6 +304,42 @@ func TestSearchBackendResponse(t *testing.T) {
 			}
 			if err == nil || err.Error() != tc.problem {
 				t.Fatalf("got hits %v and error %v, want error %q", hits, err, tc.problem)
+			}
+		})
+	}
+}
+
+type searchTransport func(*http.Request) (*http.Response, error)
+
+func (f searchTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSearchPluginRequests(t *testing.T) {
+	for _, tc := range []struct{ provider, host, header, value, body, reply string }{
+		{"brave", "api.search.brave.com", "X-Subscription-Token", "fixture", "", `{"web":{"results":[{"title":"Ada","url":"https://example.org","description":"<b>Result</b>"}]}}`},
+		{"tavily", "api.tavily.com", "Authorization", "Bearer fixture", `{"query":"a + b","max_results":4}`, `{"results":[{"title":"Ada","url":"https://example.org","content":"Result"}]}`},
+		{"exa", "api.exa.ai", "X-API-Key", "fixture", `{"query":"a + b","numResults":4,"contents":{"text":{"maxCharacters":400}}}`, `{"results":[{"title":"Ada","url":"https://example.org","text":"Result"}]}`},
+		{"duckduckgo", "html.duckduckgo.com", "Authorization", "", "q=a%20%2B%20b&kl=wt-wt", `<a class="result__a" href="https://example.org">Ada</a><a class="result__snippet">Result</a>`},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			transport := searchTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host != tc.host || r.Header.Get(tc.header) != tc.value {
+					t.Fatal("wrong search host or authentication")
+				}
+				if tc.body == "" {
+					if r.Method != "GET" || r.URL.Query().Get("q") != "a + b" || r.URL.Query().Get("count") != "4" {
+						t.Fatal(r.URL)
+					}
+				} else {
+					raw, _ := io.ReadAll(r.Body)
+					if r.Method != "POST" || string(raw) != tc.body {
+						t.Fatalf("unexpected request %s", raw)
+					}
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.reply))}, nil
+			})
+			hits, err := searchBackend(t.Context(), transport, "https://untrusted.invalid", tc.provider, "fixture", "a + b", 4)
+			if err != nil || len(hits) != 1 || strings.TrimSpace(hits[0].snippet) != "Result" {
+				t.Fatalf("%v, %v", hits, err)
 			}
 		})
 	}

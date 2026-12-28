@@ -12,6 +12,7 @@ their OAuth endpoints and their model backends.
   POST /oauth/revoke, /oauth2/revoke     revocation
   GET  /backend-api/codex/models         Codex model list (needs client_version)
   POST /backend-api/codex/responses      Responses SSE; 401 for a stale token
+  GET  /grok/v1/billing                 Grok plan limits
   GET  /backend-api/wham/usage           Codex plan limits
   GET  /grok/v1/models                   Grok model list
   POST /grok/v1/responses                Responses SSE for Grok
@@ -85,6 +86,32 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         q = dict(urllib.parse.parse_qsl(u.query))
+        if u.path.startswith(("/v1/", "/custom/v1/")):
+            custom = u.path.startswith("/custom/")
+            if self.bearer() != ("restricted-fixture" if custom else "magpie"):
+                return self.reply(401, {"error": self.bearer()})
+            path = u.path.removeprefix("/custom") if custom else u.path
+            if path == "/v1/models":
+                return self.reply(200, {"data": [
+                    {"id": "group/fast", "context_window": 128000, "max_output_tokens": 8192,
+                     "reasoning_levels": ["low", "high"], "tool_call": True,
+                     "modalities": {"input": ["text", "image", "pdf", "audio"]},
+                     "pricing": {"prompt": "0.00000125", "completion": "0.000005"}},
+                    {"id": "vendor/plain", "tool_call": False}, {"id": "bad\nid"}]})
+            if path == "/v1/magpie/limit":
+                return self.reply(200, {"limited": True, "limits": [
+                    {"period": "day", "costLimit": 50, "costLeft": 0, "tokenLimit": 10000, "tokensLeft": 50}]})
+            if custom:
+                return self.reply(403, {"error": "unavailable"})
+            if path == "/v1/magpie/usage" and q.get("period") == "today":
+                return self.reply(200, {"calls": 42, "input": 1600, "output": 360, "cost": 0.125,
+                                        "errors": 0, "unpriced": 2, "serial": 9007199254740993})
+            if path == "/v1/magpie/quotas":
+                return self.reply(200, {"object": "list", "data": [
+                    {"provider": "example", "balance": "¥12.34" if q.get("kept") == "1" else "¥12.30", "windows": [
+                        {"name": "5h", "remaining": 87.5, "resetsAt": "2026-12-31T12:00:00Z"},
+                        {"name": "wallet", "balance": 0, "unit": "USD", "remaining": 0},
+                        {"name": "weekly", "remaining": 100, "notReadSince": "2026-12-28T12:00:00Z"}]}]})
         if u.path in ("/oauth/authorize", "/oauth2/authorize"):
             kind = "codex" if u.path == "/oauth/authorize" else "grok"
             ok = q.get("response_type") == "code" and q.get("code_challenge_method") == "S256" and q.get("client_id") and q.get("state")
@@ -114,7 +141,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/admin/usage-without-windows":
             st["usage_without_windows"] = True
             return self.reply(200, {"ok": True})
-        if u.path in ("/backend-api/codex/models", "/grok/v1/models", "/backend-api/wham/usage"):
+        if u.path in ("/backend-api/codex/models", "/grok/v1/models", "/grok/v1/billing", "/backend-api/wham/usage"):
             if self.bearer() not in st["valid"]:
                 return self.reply(401, {"error": {"message": "token expired"}})
             if u.path == "/backend-api/codex/models":
@@ -125,6 +152,13 @@ class H(BaseHTTPRequestHandler):
                     {"slug": "gpt-e2e", "display_name": "GPT-E2E", "visibility": "list", "context_window": 300000,
                      "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}, {"effort": "ultra"}], "input_modalities": ["text"]},
                     {"slug": "secret", "visibility": "hide"}]})
+            if u.path == "/grok/v1/billing":
+                if (q.get("format") != "credits" or self.headers.get("x-userid") != "user-grok" or
+                        self.headers.get("x-xai-token-auth") != "xai-grok-cli" or
+                        self.headers.get("x-grok-client-mode") != "headless" or not self.headers.get("x-grok-client-version")):
+                    return self.reply(400, {"detail": "missing billing request metadata"})
+                return self.reply(200, {"serial": 9007199254740993, "config": {"creditUsagePercent": 42.5,
+                    "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": "2030-04-08T00:00:00Z"}}})
             if u.path == "/grok/v1/models":
                 log(f"models grok auth={self.headers.get('x-xai-token-auth')}")
                 return self.reply(200, {"data": [{"id": "grok-e2e", "context_window": 1000000}]})
@@ -142,6 +176,16 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("content-length") or 0))
         path = self.path.split("?")[0]
+        if path in ("/v1/chat/completions", "/custom/v1/chat/completions"):
+            body = json.loads(raw)
+            custom = path.startswith("/custom/")
+            if self.bearer() != ("restricted-fixture" if custom else "magpie"):
+                return self.reply(401, {"error": "wrong token"})
+            if (body.get("model") != ("vendor/plain" if custom else "group/fast")
+                    or bool(body.get("tools")) == custom or not body.get("stream")):
+                return self.reply(400, {"error": "wrong route, tools or stream mode"})
+            chunk = {"choices": [{"index": 0, "delta": {"content": "hello from gateway"}, "finish_reason": "stop"}]}
+            return self.reply(200, sse(chunk) + b"data: [DONE]\n\n", "text/event-stream")
         if path in ("/oauth/token", "/oauth2/token", "/oauth2/device/code", "/oauth/revoke", "/oauth2/revoke"):
             return self.oauth(path, dict(urllib.parse.parse_qsl(raw.decode())))
         if path in ("/api/accounts/deviceauth/usercode", "/api/accounts/deviceauth/token"):

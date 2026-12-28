@@ -52,6 +52,7 @@ def measure(args, root):
     sample("acp_initialize", initialize)
     sample("prompt", lambda: run("--no-save", "-p", "hello", "--output-format", "json"))
     if not args.startup:
+        assert not db.exists(), "--no-save created the session database"
         run("-p", "hello", "--output-format", "json", ADA_MOCK_RECORD=str(record))
         request = json.loads(record.read_text(encoding="utf-8").splitlines()[0])
         prefix = {k: request[k] for k in ("system", "tools")}
@@ -83,6 +84,31 @@ def measure(args, root):
                     conn.execute("UPDATE sessions SET head=? WHERE id=?", (head, sid))
 
             sample(f"resume_{size}", resume, rewind)
+
+        # Pin a reader so checkpoints cannot recycle WAL frames between samples.
+        disk = root / "writes.db"
+        wal = root / "writes.db-wal"
+        (root / "short.txt").write_text("hello world\n" * 12, encoding="utf-8")
+        run("sessions", "--json", ADA_DB=str(disk))
+        with closing(sqlite3.connect(disk)) as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT count(*) FROM sessions").fetchone()
+
+            def wal_size():
+                return wal.stat().st_size if wal.exists() else 0
+
+            start = wal_size()
+            run("sessions", "--json", ADA_DB=str(disk))
+            assert wal_size() == start, "listing sessions wrote to the WAL"
+            for name, reads in (("prompt", 0), ("read_10", 10)):
+                script.write_text('{"tool":"read","input":{"path":"short.txt"}}\n' * reads
+                                  + '{"text":"ok"}\n', encoding="utf-8")
+                start = wal_size()
+                for _ in range(5):
+                    result = json.loads(run("-p", "hello", "--output-format", "json", ADA_DB=str(disk)))
+                    assert result["result"] == "ok" and result["steps"] == reads + 1, result
+                metrics[name + "_wal_bytes"] = round((wal_size() - start) / 5)
+
     if sys.platform != "win32":
         import resource
         peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
@@ -109,6 +135,8 @@ def main():
         if previous["target"] != target:
             parser.error("baseline platform mismatch")
         for key, value in metrics.items():
+            if key.endswith("_wal_bytes") and key not in previous["metrics"]:
+                continue
             before = previous["metrics"][key]
             if value > before * (1 + limits.get(key, .20)):
                 failed.append(f"{key} grew from {before} to {value}")

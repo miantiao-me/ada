@@ -99,7 +99,7 @@ func (k *Kernel) Rewind(sid, id string, files, force bool) (RewindResult, error)
 		id, r.Head = e.ID, e.ID
 	}
 	if !files {
-		return r, k.Store.MoveHead(s.ID, id)
+		return r, k.moveBranch(s, id)
 	}
 	from, err := k.Store.Events(s.ID, true)
 	if err != nil {
@@ -123,7 +123,7 @@ func (k *Kernel) Rewind(sid, id string, files, force bool) (RewindResult, error)
 		return r, err
 	}
 	if len(undo)+len(redo) == 0 {
-		return r, k.Store.MoveHead(s.ID, id)
+		return r, k.moveBranch(s, id)
 	}
 
 	cwd := k.sessionWorkspace(s.CWD)
@@ -191,7 +191,7 @@ func (k *Kernel) Rewind(sid, id string, files, force bool) (RewindResult, error)
 			r.Restored = append(r.Restored, location.reportPath)
 		}
 	}
-	return r, k.Store.MoveHead(s.ID, id)
+	return r, k.moveBranch(s, id)
 }
 
 func (k *Kernel) rewindChanges(events []Event, workspaces map[string]string) ([]Change, error) {

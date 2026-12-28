@@ -1,5 +1,7 @@
 # Permissions
 
+To review edits before they happen, start `ada` and enter `/mode ask`. To inspect a folder without changing files, try `ada --read-only -p "Summarize the documents here"`.
+
 ## Permission modes
 
 | Mode | Reads | Edits in the workspace | Shell, MCP, web |
@@ -7,17 +9,21 @@
 | `auto` (default) | run | run | a reviewer model approves or blocks each call |
 | `ask` | run | ask | ask |
 | `yolo` | run | run | run |
-| `read-only` | run | denied | denied (shell runs in a read-only sandbox) |
+| `read-only` | run | denied | shell and MCP tool calls denied in the main session, web requests ask by default |
+
+A read-only sub-agent may use a shell if its profile includes one and the operating system can sandbox it. Use `--no-net` to block web tools. Your own [hooks](hooks.md#trust) can still run in read-only mode.
 
 Writes outside the workspace and `write_roots` count as risky: `auto` sends them to the reviewer and `ask` asks you, whether they come from `write`, `edit` or a `bash` command that lists the directory in `write_paths`.
 
-Set the mode with `permission_mode` in config, `-y` (auto), `--yolo` or `--read-only`, or `/mode ask|auto|yolo|read-only`. ACP clients can change the mode during a turn. The next tool call uses the new mode. Every mode keeps your deny rules, and the OS sandbox when it's on. A repository's `.ada/config.json` can't set `yolo`: it gets `auto` instead.
+Set the mode with `permission_mode` in config, `-y` (auto), `--yolo` or `--read-only`, or `/mode ask|auto|yolo|read-only`. ACP clients can change their session mode during a turn. The next tool call uses the new mode. If Ada starts in read-only mode, every ACP session stays read-only. Every mode keeps your deny rules, and the OS sandbox when it's on. A repository's `.ada/config.json` can't set `yolo`: it gets `auto` instead.
+
+When Ada offers a session approval, press `s` to allow the same operation again in that session. Press `y` to approve just once, `a` to save the displayed rule or Enter to decline. Session approvals stay in memory. Other ACP sessions have their own permission mode and approvals.
 
 ## Auto mode
 
-In auto mode, reads and edits inside the write roots run without asking. Everything else goes to a reviewer model before it runs: shell commands, MCP tools, `web_fetch` and `web_search`, writes outside the write roots, and edits to files that change what ada, git or your shell runs (`.ada/`, `.git/`, `~/.config/ada/`, `~/.bashrc` and similar).
+In auto mode, reads and edits inside the write roots run without asking. A reviewer checks shell commands, MCP tools, web requests, writes outside those roots and edits to files that change what Ada, Git or your shell runs (`.ada/`, `.git/`, `~/.config/ada/`, `~/.bashrc` and similar).
 
-The reviewer sees your messages, the agent's replies and tool calls, and how each call ended. It never sees tool output, so instructions planted in a file or web page can't talk it into anything. It blocks actions like these unless your own message asks for that specific action:
+The reviewer sees your messages, the agent's replies and tool calls, and how each call ended. Raw tool output is excluded from the review. Check proposed changes yourself when working with untrusted files or web pages. It blocks actions like these unless your own message asks for that specific action:
 
 - deleting work that exists nowhere else (`rm -rf`, `git reset --hard`, `git clean -fd`)
 - force-pushing, or changing where code is pushed or published
@@ -25,9 +31,9 @@ The reviewer sees your messages, the agent's replies and tool calls, and how eac
 - deploying, publishing, or writing to production or shared systems
 - weakening security, or reading and copying credentials the task doesn't need
 
-Sending secrets or private code outside the project, and turning off ada's own review, permissions or sandbox, are blocked even when asked.
+Sending secrets or private code outside the project, and turning off Ada's own review, permissions or sandbox, are blocked even when asked.
 
-A blocked call doesn't run. The agent gets the reason and looks for another way. During a turn, ada asks you after 3 consecutive blocks or 20 total blocks. Approving the call resumes auto mode. If the reviewer fails or gives no verdict, ada asks you too. Ada denies calls that need confirmation when it has no interactive terminal or the CLI output format is `json` or `stream-json`.
+A blocked call doesn't run. The agent gets the reason and looks for another way. During a turn, Ada asks you after 3 consecutive blocks or 20 total blocks. Approving the call resumes auto mode. If the reviewer fails or gives no verdict, Ada asks you too. Ada denies calls that need confirmation when it has no interactive terminal or the CLI output format is `json` or `stream-json`.
 
 Set `model_routes.decision` in your [user configuration](tasks.md#model-routing) to choose a reviewer. This setting takes precedence over `auto_mode.model`. Both kinds of reviewer can allow the action, block it or leave the decision to you.
 
@@ -64,7 +70,7 @@ Rules under `permissions` in config allow, ask or deny tool calls ahead of time:
 
 ```json
 { "permissions": {
-    "allow": ["bash(git status *)", "bash(make build *)", "edit(src/**)", "web_fetch(domain:docs.rs)", "mcp__github__*"],
+    "allow": ["bash(git status *)", "bash(git diff *)", "edit(src/**)", "web_fetch(domain:docs.rs)", "mcp__github__*"],
     "ask":   ["bash(git push *)"],
     "deny":  ["read(.env)", "bash(rm -rf *)", "web_search"] } }
 ```

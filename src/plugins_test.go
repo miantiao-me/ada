@@ -186,6 +186,36 @@ ada.registerTool({name: "timer_probe"}, async (_, {session_id}) =>
 	}
 }
 
+func TestPluginLifecycleOnRemoval(t *testing.T) {
+	k, dir := mockKernel(t, "")
+	plugin := filepath.Join(dir, "lifecycle.js")
+	writeConfigFixture(t, plugin, `
+ada.on("plugin_load", () => ada.log("loaded"));
+ada.on("plugin_unload", () => ada.log("unloaded"));
+`)
+	var mu sync.Mutex
+	var got []string
+	unsubscribe := k.SubscribeNotices(func(u Update) {
+		if strings.HasPrefix(u.Text, "lifecycle: ") {
+			mu.Lock()
+			got = append(got, u.Text)
+			mu.Unlock()
+		}
+	})
+	defer unsubscribe()
+	k.PluginPaths = []string{plugin}
+	k.StartPlugins(t.Context())
+	k.PluginPaths = nil
+	if err := k.ReloadPlugins(t.Context(), "", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(got, []string{"lifecycle: loaded", "lifecycle: unloaded"}) {
+		t.Fatalf("plugin lifecycle notices %q", got)
+	}
+}
+
 func TestReloadRunsTimersOnlyForActivePlugins(t *testing.T) {
 	k, dir := mockKernel(t, "")
 	plugin := filepath.Join(dir, "fixture.js")
@@ -455,6 +485,7 @@ ada.registerTool({name: "validation"}, async () => {
 }
 
 func TestToolSearchQueryAndLimit(t *testing.T) {
+	t.Setenv("ADA_TRUST_PROJECT", "1")
 	catalog := strings.Fields("catalog_00 catalog_01 catalog_02 catalog_03 catalog_04 catalog_05 catalog_06 catalog_07")
 	tests := []struct {
 		query, limit string
@@ -607,6 +638,7 @@ func TestRewindRestoresValidToolActivationsFromTheSelectedBranch(t *testing.T) {
 }
 
 func TestToolSearchReportsMCPFailuresAndKeepsTheCachedCatalog(t *testing.T) {
+	t.Setenv("ADA_TRUST_PROJECT", "1")
 	const fixtureKey = "fixture-catalog-header-key"
 	t.Setenv("ADA_FIXTURE_MCP_KEY", fixtureKey)
 	var cachedLists, failedLists, promptOnlyLists atomic.Int32
@@ -726,6 +758,7 @@ func TestToolSearchReportsMCPFailuresAndKeepsTheCachedCatalog(t *testing.T) {
 }
 
 func TestToolSearchRefreshesMCPSchemaAcrossResume(t *testing.T) {
+	t.Setenv("ADA_TRUST_PROJECT", "1")
 	const toolName = "mcp__archive__lookup"
 	const minimum = json.Number("9007199254740993")
 	const updated = json.Number("9007199254740995")
@@ -890,6 +923,7 @@ func TestPluginToolJSONResult(t *testing.T) {
 }
 
 func TestInnerToolSnapshotsReachPluginsAndRewind(t *testing.T) {
+	t.Setenv("ADA_TRUST_PROJECT", "1")
 	k, dir := mockKernel(t, `{"tool":"snapshot_fixture","input":{}}
 {"tool":"codemode","input":{"code":"return await tools.write({path:'code.txt', content:'code'});"}}
 {"text":"Done."}
@@ -987,6 +1021,7 @@ ada.registerTool({name: "snapshot_fixture"}, async (_, ctx) => {
 }
 
 func TestPluginsShareLaunchWorkspaceAndRouteCallsBySession(t *testing.T) {
+	t.Setenv("ADA_TRUST_PROJECT", "1")
 	k, launch := mockKernel(t, strings.Repeat("{\"tool\":\"scope_fixture\",\"input\":{}}\n{\"text\":\"Done.\"}\n", 4), func(c *Config) {
 		c.Titles = false
 	})

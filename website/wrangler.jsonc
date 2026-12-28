@@ -9,7 +9,7 @@
   "compatibility_date": "2026-11-01",
   "dev": {
     "ip": "127.0.0.1",
-    "port": 4173
+    "port": 3232
   },
   // A static site: no Worker script, only the prerendered files.
   "assets": {

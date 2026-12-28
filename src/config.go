@@ -16,10 +16,11 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/miantiao-me/ada/plugins"
 	"github.com/miantiao-me/ada/src/wire"
 )
 
-const DefaultModel = "deepseek/deepseek-flash"
+var DefaultModel = defaults.Model
 
 const (
 	defaultModelContext   = 128000
@@ -139,6 +140,12 @@ func normalizePluginOptionNumbers(value any) any {
 }
 
 type Config struct {
+	MaxRetries          *int `json:"max_retries,omitempty"`
+	SkipProviderScripts bool `json:"-"`
+	extensions          map[string]*providerExtension
+	protocols           map[string]*plugins.Provider
+	routers             map[string]*plugins.Extension
+
 	Routes            ModelRoutes             `json:"model_routes"`
 	Task              TaskOptions             `json:"task"`
 	CacheReads        bool                    `json:"cache_reads"`
@@ -283,7 +290,6 @@ func (env environment) cacheDir() string { return env.homeDir("XDG_CACHE_HOME", 
 
 func ConfigDir() string { return environment(nil).configDir() }
 func DataDir() string   { return environment(nil).dataDir() }
-func CacheDir() string  { return environment(nil).cacheDir() }
 
 func DefaultDB() string { return (Config{}).DefaultDB() }
 
@@ -336,16 +342,21 @@ func (c Config) workspaceDirectory(cwd, workspace string) string {
 }
 
 func LoadConfig(cwd string) (Config, error) {
-	return loadConfig(cwd, cwd, nil, nil)
+	return loadConfig(cwd, nil)
 }
 
 // LoadCLIConfig reads settings before the command chooses when to open the model catalog.
 func LoadCLIConfig(cwd string) (Config, error) {
-	return readConfig(cwd, cwd, nil)
+	return readConfig(cwd, nil)
 }
 
 // PrepareCLIProviders validates provider definitions against the startup catalog.
 func (c *Config) PrepareCLIProviders(lazyCatalog bool) error {
+	if !c.SkipProviderScripts && c.extensions == nil {
+		if err := c.loadProviderScripts(); err != nil {
+			return err
+		}
+	}
 	if !lazyCatalog {
 		_ = c.applyCatalog()
 	}
@@ -354,25 +365,14 @@ func (c *Config) PrepareCLIProviders(lazyCatalog bool) error {
 
 // LoadConfigWithEnvironment uses the embedding host's environment at open time.
 func LoadConfigWithEnvironment(cwd string, entries []string) (Config, error) {
-	return LoadWorkspaceConfigWithEnvironment(cwd, cwd, entries)
-}
-
-// LoadWorkspaceConfigWithEnvironment uses the resolved cwd for file access and
-// looks up saved settings by the workspace path supplied by the host.
-func LoadWorkspaceConfigWithEnvironment(cwd, workspace string, entries []string) (Config, error) {
-	return LoadWorkspaceConfigWithOptions(cwd, workspace, entries, nil)
-}
-
-// LoadWorkspaceConfigWithOptions applies the host's JSON options as the final config layer.
-func LoadWorkspaceConfigWithOptions(cwd, workspace string, entries []string, options []byte) (Config, error) {
 	env := make(environment, len(entries))
 	for _, entry := range entries {
 		if name, value, ok := strings.Cut(entry, "="); ok {
 			env[name] = value
 		}
 	}
-	cfg, err := loadConfig(cwd, workspace, env, options)
-	cfg.launchWorkspace = &workspace
+	cfg, err := loadConfig(cwd, env)
+	cfg.launchWorkspace = &cwd
 	return cfg, err
 }
 
@@ -441,6 +441,13 @@ func (c *Config) decodeDocument(data []byte, trusted bool, ruleBase string) erro
 	}
 	c.Model = cmp.Or(configString(fields["model"]), c.Model)
 	if trusted {
+		if raw := fields["max_retries"]; raw != nil {
+			var n int
+			if string(raw) == "null" || json.Unmarshal(raw, &n) != nil || n < 0 || n >= maxModelAttempts {
+				return errors.New("max_retries must be between 0 and 7")
+			}
+			c.MaxRetries = &n
+		}
 		if raw := fields["model_routes"]; raw != nil {
 			if err := json.Unmarshal(raw, &c.Routes); err != nil {
 				return fmt.Errorf("model_routes: %w", err)
@@ -646,20 +653,15 @@ func configLimit[T int | int64](raw json.RawMessage, fallback T, upper int64) T 
 	return fallback
 }
 
-func loadConfig(cwd, workspace string, env environment, options []byte) (Config, error) {
-	c, err := readConfig(cwd, workspace, env)
-	if err != nil {
-		return c, err
-	}
-	if options != nil {
-		err = c.ApplyOptions(options)
-	} else {
+func loadConfig(cwd string, env environment) (Config, error) {
+	c, err := readConfig(cwd, env)
+	if err == nil {
 		err = c.PrepareCLIProviders(false)
 	}
 	return c, err
 }
 
-func readConfig(cwd, workspace string, env environment) (Config, error) {
+func readConfig(cwd string, env environment) (Config, error) {
 	c := Config{
 		env:    env,
 		Titles: true, PromptCache: "5m", CompactThreshold: 400000, Model: DefaultModel, Effort: "high", PermissionMode: "auto", Sandbox: "off",
@@ -687,7 +689,7 @@ func readConfig(cwd, workspace string, env environment) (Config, error) {
 	network, sandbox, mode := c.Network, c.Sandbox, c.PermissionMode
 	c.WriteRoots, c.Permissions = nil, Rules{}
 	c.PermissionMode = ""
-	projectPath := ProjectConfig(workspace)
+	projectPath := ProjectConfig(cwd)
 	projectData, err := readStartupConfig(projectPath)
 	if err != nil {
 		return c, err
@@ -700,26 +702,22 @@ func readConfig(cwd, workspace string, env environment) (Config, error) {
 	projectMode := c.PermissionMode
 
 	c.Plugins = mergePluginConfigs(trustedPlugins, c.Plugins)
-	if trustedSkills.Shared != nil && !*trustedSkills.Shared {
+	if c.Skills.Shared == nil || trustedSkills.Shared != nil && !*trustedSkills.Shared {
 		c.Skills.Shared = trustedSkills.Shared
 	}
-	if c.Skills.Shared == nil {
-		c.Skills.Shared = trustedSkills.Shared
-	}
-	projectDir := filepath.Clean(workspace)
+	projectDir := filepath.Clean(cwd)
 	projectPrefix := strings.TrimRight(projectDir, string(filepath.Separator)) + string(filepath.Separator)
 	for _, root := range c.Skills.Roots {
-		if workspace == "" || root == "" || filepath.IsAbs(root) || skillTildePath(root) {
+		if cwd == "" || root == "" || filepath.IsAbs(root) || skillTildePath(root) {
 			continue
 		}
 		path := filepath.Join(projectDir, root)
 		if path != projectDir && !strings.HasPrefix(path, projectPrefix) {
 			continue
 		}
-		source := filepath.Join(cwd, root)
 		p, err := c.env.resolvePath(cwd, root)
 		if err != nil {
-			if issue, ok := skillRootIssue(path, source, err, false); ok {
+			if issue, ok := skillRootIssue(path, path, err, false); ok {
 				c.Skills.issues = append(c.Skills.issues, issue)
 			}
 			continue
@@ -729,11 +727,11 @@ func readConfig(cwd, workspace string, env environment) (Config, error) {
 			continue
 		}
 		trustedSkills.Roots = append(trustedSkills.Roots, root)
-		if source != p {
+		if path != p {
 			if c.Skills.rootTargets == nil {
 				c.Skills.rootTargets = make(map[string]string)
 			}
-			c.Skills.rootTargets[source] = p
+			c.Skills.rootTargets[path] = p
 		}
 	}
 	c.Skills.Roots = trustedSkills.Roots
@@ -778,7 +776,7 @@ func readConfig(cwd, workspace string, env environment) (Config, error) {
 			return c, fmt.Errorf("%s: %w", projectsPath, err)
 		}
 	}
-	if project := projects[workspace]; project != nil {
+	if project := projects[cwd]; project != nil {
 		if err := c.applyTrustedConfig(project, cwd); err != nil {
 			return c, fmt.Errorf("%s: %w", projectsPath, err)
 		}
@@ -875,8 +873,8 @@ func (e ProviderConfigError) Error() string { return string(e) }
 func (c *Config) finalize() error {
 	for _, name := range orderedKeys(c.Providers, c.providerOrder) {
 		provider := c.Providers[name]
-		if provider.API != "" && registryAPI(provider.API) == "unsupported" {
-			return ProviderConfigError(fmt.Sprintf("provider %s: unknown api %q (anthropic-messages, openai-responses, openai-completions, google-generative-ai)", name, provider.API))
+		if provider.API != "" && c.protocols[provider.API] == nil && registryAPI(provider.API) == "unsupported" {
+			return ProviderConfigError(fmt.Sprintf("provider %s: unknown api %q (see ada models and the provider protocol list)", name, provider.API))
 		}
 		if providerConfig(*c, name).BaseURL == "" {
 			return ProviderConfigError(fmt.Sprintf("provider %s: base_url is required", name))
@@ -896,7 +894,7 @@ func (c Config) FastMode() bool { return c.Fast == true || c.Fast == "on" || c.F
 func SplitModel(ref string) (string, string) {
 	p, m, ok := strings.Cut(ref, "/")
 	if !ok {
-		return "anthropic", ref
+		return defaults.Unqualified, ref
 	}
 	return p, m
 }

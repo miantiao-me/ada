@@ -223,7 +223,7 @@ func (c MediaCaps) filterToolResult(b Block) (Block, bool) {
 	}
 	filtered := b
 	filtered.Content, filtered.Images, filtered.Attachments = text, keptImages, keptAttachments
-	if raw := b.nativeAnthropicContent(); raw != nil {
+	if raw := b.nativeContent(); raw != nil {
 		// Replace just the filtered fields so the encoder can still use the plugin's metadata.
 		fields := maps.Clone(raw)
 		fields["content"] = filtered.Content

@@ -2,6 +2,7 @@ package ada
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/miantiao-me/ada/plugins"
 	"github.com/miantiao-me/ada/src/wire"
 )
 
@@ -223,12 +225,12 @@ func readModelResponse(res *http.Response, kind, provider, key string, subscribe
 		return wire.Response{}, true, fmt.Errorf("network error: %w", err)
 	}
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
-		if kind == "decisions" || kind == "typesafe-system-one" {
+		if p := plugins.Lookup(kind); p != nil && p.Decision {
 			data, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
 			if err != nil || len(data) > 1<<20 {
 				return wire.Response{}, false, errors.New("unreadable decision response")
 			}
-			answer, err := decodeDecision(data)
+			answer, err := wire.Decode(kind, bytes.NewReader(data), false, nil)
 			return answer, false, err
 		}
 		var body io.Reader = res.Body
@@ -244,7 +246,11 @@ func readModelResponse(res *http.Response, kind, provider, key string, subscribe
 			}
 			body = buffered
 		}
-		result, err := wire.Decode(kind, body, stream, emit)
+		ctx := context.Background()
+		if res.Request != nil {
+			ctx = res.Request.Context()
+		}
+		result, err := wire.DecodeContext(ctx, kind, body, stream, emit)
 		if err == nil {
 			return result, false, nil
 		}
@@ -282,7 +288,7 @@ func readModelResponse(res *http.Response, kind, provider, key string, subscribe
 		problem.unsupportedOutputLimit = unsupportedOutputLimit || explicit && strings.Trim(parameter, " \t\"'.") == "max_output_tokens"
 		problem.modelNotFound = fields["code"] == "model_not_found"
 	}
-	if subscribed && status == http.StatusTooManyRequests && subscriptionUsageLimit(raw) {
+	if subscribed && status == http.StatusTooManyRequests && subscriptions[provider].Quota != "" && strings.Contains(raw, subscriptions[provider].Quota) {
 		problem.detail += " (your " + SubscriptionLabel(provider) + " plan's usage limit; `ada usage` shows when it resets)"
 		return wire.Response{}, false, problem
 	}

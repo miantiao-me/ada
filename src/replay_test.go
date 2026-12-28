@@ -160,7 +160,7 @@ func TestReplayAndResumePreserveNativeProviderAnnotations(t *testing.T) {
 }
 
 func TestDeepReplayKeepsTheRecordedChildBranch(t *testing.T) {
-	k, dir := mockKernel(t, `{"tools":[{"name":"agent","input":{"task":"Read the first fixture."}},{"name":"agent","input":{"type":"explore","task":"Read the second fixture."}}]}
+	k, dir := mockKernel(t, `{"tools":[{"name":"agent","input":{"task":"Read the first fixture."}},{"name":"agent","input":{"profile":"explore","task":"Read the second fixture."}}]}
 {"agent":"general","text":"First child fixture reply."}
 {"agent":"explore","text":"Second child fixture reply."}
 {"text":"Parent fixture reply."}
@@ -400,8 +400,8 @@ ada.on("after_tool", async ({name}) => {
 }
 
 func TestDeepReplayFollowsRewoundNestedReport(t *testing.T) {
-	k, dir := mockKernel(t, `{"tool":"agent","input":{"type":"manager","task":"Delegate."}}
-{"agent":"manager","tool":"agent","input":{"type":"general","task":"Report what you found.","background":true}}
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"profile":"manager","task":"Delegate."}}
+{"agent":"manager","tool":"agent","input":{"profile":"general","task":"Report what you found.","background":true}}
 {"agent":"manager","text":"Delegated."}
 {"agent":"general","text":"Nested report.","delay_ms":150}
 {"text":"Parent done."}
@@ -455,8 +455,8 @@ func TestDeepReplayFollowsRewoundNestedReport(t *testing.T) {
 }
 
 func TestDeepReplayLetsQueuedChildDeliverItsReport(t *testing.T) {
-	k, dir := mockKernel(t, `{"tool":"agent","input":{"type":"manager","task":"Delegate."}}
-{"agent":"manager","tool":"agent","input":{"type":"general","task":"Report what you found.","background":true}}
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"profile":"manager","task":"Delegate."}}
+{"agent":"manager","tool":"agent","input":{"profile":"general","task":"Report what you found.","background":true}}
 {"agent":"general","text":"Nested report.","delay_ms":20}
 {"agent":"manager","tool":"read","input":{"path":"fixture.txt"},"delay_ms":250}
 {"agent":"manager","text":"I saw the nested report."}

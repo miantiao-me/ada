@@ -143,7 +143,7 @@ func TestTurnCostBudgetMatchesWorkAlreadyDone(t *testing.T) {
 				if a.tool != "" {
 					input := wire.Object{"path": "note.txt"}
 					if a.tool == "agent" {
-						input = wire.Object{"type": "budget-child", "task": "Read the local fixture."}
+						input = wire.Object{"profile": "budget-child", "task": "Read the local fixture."}
 					}
 					message = wire.Object{"tool_calls": []wire.Object{{
 						"id": "fixture", "function": wire.Object{"name": a.tool, "arguments": wire.JSON(input)},
@@ -331,7 +331,7 @@ func TestAgentWorktreeLifecycle(t *testing.T) {
 }
 
 func TestBackgroundAgentProfileDeliversReport(t *testing.T) {
-	k, dir := mockKernel(t, `{"tool":"agent","input":{"type":"survey","task":"Check the workspace."}}
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"profile":"survey","task":"Check the workspace."}}
 {"text":"Launch acknowledged.","delay_ms":150}
 {"agent":"survey","tool":"write","input":{"path":"survey.txt","content":"changed"}}
 {"agent":"survey","text":"Report: all clear.","delay_ms":50}
@@ -429,7 +429,7 @@ func TestParallelBackgroundReportsFollowSpawnOrder(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is required")
 	}
-	k, dir := mockKernel(t, `{"tools":[{"name":"agent","input":{"description":"First launched","task":"Run in a worktree.","background":true,"isolation":"worktree"}},{"name":"agent","input":{"description":"Second launched","task":"Run in the current workspace.","type":"explore","background":true}}]}
+	k, dir := mockKernel(t, `{"tools":[{"name":"agent","input":{"description":"First launched","task":"Run in a worktree.","background":true,"isolation":"worktree"}},{"name":"agent","input":{"description":"Second launched","task":"Run in the current workspace.","profile":"explore","background":true}}]}
 {"text":"Parent waits"}
 {"agent":"general","text":"First report"}
 {"agent":"explore","text":"Fast report"}
@@ -546,7 +546,7 @@ func TestParallelBackgroundReportsFollowSpawnOrder(t *testing.T) {
 }
 
 func TestReportArrivingDuringTurnStartWaitsForTheNextTurn(t *testing.T) {
-	k, dir := mockKernel(t, `{"tools":[{"name":"agent","input":{"task":"Read the fixture.","background":true}},{"name":"agent","input":{"type":"explore","task":"Check the fixture.","background":true}}]}
+	k, dir := mockKernel(t, `{"tools":[{"name":"agent","input":{"task":"Read the fixture.","background":true}},{"name":"agent","input":{"profile":"explore","task":"Check the fixture.","background":true}}]}
 {"text":"Started both checks."}
 {"agent":"general","text":"First background report."}
 {"agent":"explore","text":"Second background report."}
@@ -740,7 +740,7 @@ func TestTerminalOrdersAnImmediateBackgroundReply(t *testing.T) {
 	}
 }
 
-const queuedAgentReportFixture = `{"tools":[{"name":"agent","input":{"task":"Read the fixture.","background":true}},{"name":"agent","input":{"type":"explore","task":"Check the fixture.","background":true}}]}
+const queuedAgentReportFixture = `{"tools":[{"name":"agent","input":{"task":"Read the fixture.","background":true}},{"name":"agent","input":{"profile":"explore","task":"Check the fixture.","background":true}}]}
 {"text":"Parent done."}
 {"agent":"general","text":"First done.","delay_ms":200}
 {"agent":"explore","text":"Second done."}
@@ -1084,7 +1084,7 @@ ada.on("before_model", async ({messages}) => {
 }
 
 func TestBackgroundAgentOutlivesParentTurn(t *testing.T) {
-	k, _ := mockKernel(t, `{"tool":"agent","input":{"type":"explore","task":"Report an answer.","background":true}}
+	k, _ := mockKernel(t, `{"tool":"agent","input":{"profile":"explore","task":"Report an answer.","background":true}}
 {"text":"First answer."}
 {"agent":"explore","text":"Ready."}
 {"text":"Wait.","tool":"read","input":{"path":"fixture.txt"}}
@@ -1195,7 +1195,8 @@ func TestBackgroundAgentOutlivesParentTurn(t *testing.T) {
 }
 
 func TestBackgroundAgentUsesReloadedPlugins(t *testing.T) {
-	k, launch := mockKernel(t, `{"tool":"agent","input":{"type":"general","task":"Read the local fixture.","background":true}}
+	t.Setenv("ADA_TRUST_PROJECT", "1")
+	k, launch := mockKernel(t, `{"tool":"agent","input":{"profile":"general","task":"Read the local fixture.","background":true}}
 {"agent":"general","tool":"tool_search","input":{"query":"fixture_deferred"}}
 {"agent":"general","tool":"old_probe","input":{}}
 {"agent":"general","text":"Ready.","tool":"read","input":{"path":"missing.txt"}}
@@ -1981,7 +1982,7 @@ func TestFreshAgentTaskIsPassedThrough(t *testing.T) {
 }
 
 func TestFinishedAgentFollowUpUsesItsCurrentProfile(t *testing.T) {
-	k, dir := mockKernel(t, `{"tool":"agent","input":{"type":"auditor","task":"First check.","description":"Saved child"}}
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"profile":"auditor","task":"First check.","description":"Saved child"}}
 {"agent":"auditor","text":"First report."}
 {"text":"Parent done."}
 `, func(c *Config) {
@@ -2094,7 +2095,8 @@ func TestFinishedAgentFollowUpUsesItsCurrentProfile(t *testing.T) {
 }
 
 func TestAgentProfilesMatchAdvertisedTypes(t *testing.T) {
-	k, dir := mockKernel(t, `{"tools":[{"name":"agent","input":{"type":"","task":"Check the profile name."}},{"name":"agent","input":{"type":"custom","task":"Answer with no tools."}}]}
+	t.Setenv("ADA_TRUST_PROJECT", "1")
+	k, dir := mockKernel(t, `{"tools":[{"name":"agent","input":{"profile":"","task":"Check the profile name."}},{"name":"agent","input":{"profile":"custom","task":"Answer with no tools."}}]}
 {"agent":"custom","tool":"bash","input":{"command":"printf 'unexpected'"}}
 {"agent":"custom","text":"Child report."}
 {"text":"Parent answer."}
@@ -2163,10 +2165,10 @@ try {
 		meta := wire.Obj(tool)
 		if meta["name"] == "agent" {
 			schema := wire.Obj(meta["input_schema"])
-			advertised = wire.JSON(wire.Obj(wire.Obj(schema["properties"])["type"])["enum"])
+			advertised = wire.JSON(wire.Obj(wire.Obj(schema["properties"])["profile"])["enum"])
 		}
 	}
-	if advertised != `["general","explore","custom","renamed"]` || len(wire.Arr(wire.Parse(child)["tools"])) != 0 {
+	if advertised != `["tiny","coding","research","general","explore","custom","renamed"]` || len(wire.Arr(wire.Parse(child)["tools"])) != 0 {
 		t.Fatalf("unexpected advertised profiles %s or child tool list", advertised)
 	}
 	events, err := k.Store.Events(children[0].ID, true)
@@ -2182,12 +2184,12 @@ try {
 }
 
 func TestAgentProfileRegistrationOrderAndUnload(t *testing.T) {
-	k, dir := mockKernel(t, `{"tool":"agent","input":{"type":"auditor","task":"First check."}}
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"profile":"auditor","task":"First check."}}
 {"agent":"auditor","text":"First child."}
 {"text":"First turn."}
 {"tool":"update_profile","input":{}}
 {"text":"Updated."}
-{"tool":"agent","input":{"type":"auditor","task":"Second check."}}
+{"tool":"agent","input":{"profile":"auditor","task":"Second check."}}
 {"agent":"auditor","text":"Second child."}
 {"text":"Second turn."}
 `)
@@ -2283,12 +2285,12 @@ throw Error("fixture profile load failed");
 }
 
 func TestAgentQueueAcrossSessions(t *testing.T) {
-	k, _ := mockKernel(t, `{"tool":"agent","input":{"description":"A","task":"Hold.","type":"explore","background":true}}
+	k, _ := mockKernel(t, `{"tool":"agent","input":{"description":"A","task":"Hold.","profile":"explore","background":true}}
 {"text":"A acknowledged."}
-{"tool":"agent","input":{"description":"B","task":"Skip.","type":"explore","background":true}}
+{"tool":"agent","input":{"description":"B","task":"Skip.","profile":"explore","background":true}}
 {"text":"B acknowledged."}
-{"tool":"agent","input":{"description":"C","task":"Wait in front.","type":"explore"}}
-{"tool":"agent","input":{"description":"D","task":"Wait in back.","type":"explore","background":true}}
+{"tool":"agent","input":{"description":"C","task":"Wait in front.","profile":"explore"}}
+{"tool":"agent","input":{"description":"D","task":"Wait in back.","profile":"explore","background":true}}
 {"text":"D acknowledged."}
 {"agent":"explore","text":"Holding."}
 {"agent":"explore","text":"C report."}
@@ -2500,7 +2502,7 @@ func TestQueuedAgentPublishesStartAndPreviousResultBeforeWorking(t *testing.T) {
 
 func TestQueuedFollowUpOnlyAnnouncesItsStartAndEnd(t *testing.T) {
 	const childID = "s_000000000000000000000001"
-	k, dir := mockKernel(t, `{"tools":[{"name":"agent","input":{"type":"explore","task":"Hold the slot."}},{"name":"agent","input":{"type":"explore","task":"Start another child."}},{"name":"agent","input":{"to":"`+childID+`","task":"Continue the check."}}]}
+	k, dir := mockKernel(t, `{"tools":[{"name":"agent","input":{"profile":"explore","task":"Hold the slot."}},{"name":"agent","input":{"profile":"explore","task":"Start another child."}},{"name":"agent","input":{"to":"`+childID+`","task":"Continue the check."}}]}
 {"agent":"explore","text":"Holding","delay_ms":250}
 {"agent":"explore","text":"New check complete."}
 {"agent":"general","text":"Continued check complete."}
@@ -2543,8 +2545,8 @@ func TestQueuedFollowUpOnlyAnnouncesItsStartAndEnd(t *testing.T) {
 }
 
 func TestNestedBackgroundAgentReleasesQueueSlot(t *testing.T) {
-	k, dir := mockKernel(t, `{"tool":"agent","input":{"type":"manager","task":"Delegate."}}
-{"agent":"manager","tool":"agent","input":{"type":"explore","task":"Look around.","background":true}}
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"profile":"manager","task":"Delegate."}}
+{"agent":"manager","tool":"agent","input":{"profile":"explore","task":"Look around.","background":true}}
 {"agent":"manager","text":"Delegated."}
 {"agent":"explore","tool":"read","input":{"path":"README.md"}}
 {"agent":"explore","text":"All clear.","delay_ms":200}
@@ -2595,7 +2597,7 @@ func TestNestedBackgroundAgentReleasesQueueSlot(t *testing.T) {
 }
 
 func TestBlockingPromptResumesDetachedReportOnTheNextCall(t *testing.T) {
-	k, dir := mockKernel(t, `{"tool":"agent","input":{"type":"manager","task":"Delegate the check."}}
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"profile":"manager","task":"Delegate the check."}}
 {"agent":"manager","tool":"agent","input":{"task":"Write a local note.","background":true}}
 {"agent":"manager","text":"Delegated."}
 {"agent":"general","tool":"write","input":{"path":"note.txt","content":"Checked."},"delay_ms":100}
@@ -2650,7 +2652,7 @@ func TestBlockingPromptResumesDetachedReportOnTheNextCall(t *testing.T) {
 func TestBlockingPromptSavesReadyNestedReportBeforeReturning(t *testing.T) {
 	for _, client := range []string{"full-id", "prefix"} {
 		t.Run(client, func(t *testing.T) {
-			k, dir := mockKernel(t, `{"tool":"agent","input":{"type":"manager","task":"Delegate the check."}}
+			k, dir := mockKernel(t, `{"tool":"agent","input":{"profile":"manager","task":"Delegate the check."}}
 {"agent":"manager","tool":"agent","input":{"task":"Check the note.","background":true}}
 {"agent":"manager","text":"Delegated."}
 {"agent":"general","text":"Note checked."}
@@ -2718,8 +2720,8 @@ func TestBlockingPromptSavesReadyNestedReportBeforeReturning(t *testing.T) {
 }
 
 func TestNestedAgentWithZeroStepsUsesConfiguredBudget(t *testing.T) {
-	k, dir := mockKernel(t, `{"tool":"agent","input":{"type":"manager","task":"Delegate the fixture."}}
-{"agent":"manager","tool":"agent","input":{"type":"worker","task":"Read the fixtures."}}
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"profile":"manager","task":"Delegate the fixture."}}
+{"agent":"manager","tool":"agent","input":{"profile":"worker","task":"Read the fixtures."}}
 {"agent":"worker","tool":"read","input":{"path":"a.txt"}}
 {"agent":"worker","tool":"read","input":{"path":"b.txt"}}
 {"agent":"worker","tool":"read","input":{"path":"c.txt"}}
@@ -2789,7 +2791,7 @@ func TestAgentReportJSONValidation(t *testing.T) {
 }
 
 func TestAgentStructuredReportAndUsage(t *testing.T) {
-	k, dir := mockKernel(t, `{"content":[{"type":"tool_use","name":"glob","id":"sibling","input":{"pattern":"*"},"_provider_fixture":1e400},{"type":"tool_use","name":"agent","id":"fork-call","input":{"task":"/compact","type":"auditor","output_schema":true}}]}
+	k, dir := mockKernel(t, `{"content":[{"type":"tool_use","name":"glob","id":"sibling","input":{"pattern":"*"},"_provider_fixture":1e400},{"type":"tool_use","name":"agent","id":"fork-call","input":{"task":"/compact","profile":"auditor","output_schema":true}}]}
 {"agent":"auditor","tool":"write","input":{"path":"blocked.txt","content":"fixture"}}
 {"agent":"auditor","content":[{"type":"text","text":"Found","_provider_fixture":1e400},{"type":"text","text":"seven."}]}
 {"text":"Done."}
@@ -2890,7 +2892,7 @@ ada.on("user_prompt", ({agent}) => agent === "auditor" ? {block:"unexpected fork
 }
 
 func TestForkReadsUpdatedParentInstructions(t *testing.T) {
-	k, dir := mockKernel(t, `{"tool":"agent","input":{"type":"fixture","task":"Update the local instruction fixture."}}
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"profile":"fixture","task":"Update the local instruction fixture."}}
 {"agent":"fixture","tool":"write","input":{"path":"AGENTS.md","content":"Current fork instructions.\n"}}
 {"agent":"fixture","text":"Child finished."}
 {"text":"Parent finished."}

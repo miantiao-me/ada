@@ -8,12 +8,16 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/miantiao-me/ada/src/wire"
 )
 
 // The reader and completed turns use dispatchMu to advance each session in FIFO order.
 type rpcSession struct {
+	wake       *time.Timer
+	mode       atomic.Pointer[string]
 	ctx        context.Context
 	cancel     context.CancelFunc
 	commandCWD string // Set by the editor when the session is activated.
@@ -69,6 +73,9 @@ func (r *rpc) activate(ctx context.Context, session Session, commandCWD string, 
 		ctx: ctx, cancel: cancel, commandCWD: commandCWD, base: cfg,
 		config: Prompt{Model: model, Effort: cfg.Effort, Fast: &fast},
 	}
+	if resume {
+		r.scheduleWake(session.ID, r.sessions[session.ID])
+	}
 }
 
 func (r *rpc) closeSession(ctx context.Context, sid string) {
@@ -98,6 +105,9 @@ func (r *rpc) deactivate(sid string, session *rpcSession) {
 		} else if turn.messageID == "" && turn.id != nil {
 			r.fail(turn.id, -32800, "the session was closed", nil)
 		}
+	}
+	if session.wake != nil {
+		session.wake.Stop()
 	}
 	delete(r.sessions, sid)
 	r.k.DetachSession(sid)
@@ -319,7 +329,10 @@ func (r *rpc) startPrompt(sid string, session *rpcSession, request *rpcPrompt) b
 			r.send(wire.Object{"method": "_ada/task", "params": wire.Object{"sessionId": sid, "state": state}})
 		}
 	}
-	input.ActivePermissionMode = r.activePermissionMode
+	if r.questions {
+		input.Question = r.question
+	}
+	input.ActivePermissionMode = session.activePermissionMode
 	input.lockReplyCommit = r.turnLocks.lock
 	input.Text, input.Blocks = request.input.Text, request.input.Blocks
 	blocks := request.blocks
@@ -476,6 +489,9 @@ func (r *rpc) promptDone(sid string, session *rpcSession, turn *rpcTurn, result 
 	if session.closing != nil {
 		r.deactivate(sid, session)
 		return
+	}
+	if result.Stop == "waiting" {
+		r.scheduleWake(sid, session)
 	}
 	// A held prompt starts before the kernel schedules an automatic report turn.
 	r.drainPrompts(sid, session, true)

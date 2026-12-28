@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,31 @@ import (
 	"testing"
 	"testing/iotest"
 )
+
+func providerBody(api string) func(Request) Object {
+	return func(r Request) Object {
+		plan, err := EncodeProvider(context.Background(), ProviderRequest{Request: r, API: api})
+		if err != nil {
+			panic(err)
+		}
+		return plan.Body
+	}
+}
+
+var (
+	Anthropic   = providerBody("anthropic")
+	Completions = providerBody("completions")
+	Gemini      = providerBody("gemini")
+	Responses   = providerBody("responses")
+)
+
+func objects(value any) []Object {
+	var values []Object
+	for _, v := range Arr(value) {
+		values = append(values, Obj(v))
+	}
+	return values
+}
 
 func TestIntOr(t *testing.T) {
 	for _, tc := range []struct {
@@ -506,10 +532,10 @@ data: {"response":{"status":"completed"}}
 		t.Fatalf("unexpected result: %+v, %v", result, err)
 	}
 	if thought := result.Content[0]; thought.Type != "thinking" || thought.Thinking != "" ||
-		thought.Opaque["encrypted_content"] != "opaque" || JSON(thought.Opaque["summary"]) != `[{"text":"Final reasoning","type":"summary_text"}]` {
+		Obj(thought.providerFields["_openai_item"])["encrypted_content"] != "opaque" || JSON(Obj(thought.providerFields["_openai_item"])["summary"]) != `[{"text":"Final reasoning","type":"summary_text"}]` {
 		t.Errorf("reasoning item lost its provider data: %+v", thought)
 	}
-	if answer := result.Content[1]; answer.Text != "Final answer." || answer.ItemID != "msg_1" {
+	if answer := result.Content[1]; answer.Text != "Final answer." || answer.providerFields["_openai_id"] != "msg_1" {
 		t.Errorf("final message item = %+v", answer)
 	}
 }
@@ -539,7 +565,7 @@ func TestCompletionsPreservesSavedUserTextBoundaries(t *testing.T) {
 			{Type: "text"},
 		}},
 	}})
-	messages := request["messages"].([]Object)
+	messages := objects(request["messages"])
 	const want = "First paragraph.\n\n\n\nSecond paragraph.\n\n"
 	if len(messages) != 2 || messages[1]["content"] != want {
 		t.Fatalf("expected one user message containing %q, got %s", want, JSON(messages))
@@ -633,7 +659,7 @@ data: {"type":"response.incomplete","response":{"status":"incomplete","incomplet
 
 `
 	result, err := Decode("responses", strings.NewReader(sse), true, nil)
-	if err != nil || result.Stop != "max_tokens" || len(result.Content) != 1 || result.Content[0].Text != "saved" || result.Content[0].ItemID != "msg_1" {
+	if err != nil || result.Stop != "max_tokens" || len(result.Content) != 1 || result.Content[0].Text != "saved" || result.Content[0].providerFields["_openai_id"] != "msg_1" {
 		t.Fatalf("unexpected completed output: %+v, %v", result, err)
 	}
 }
@@ -844,11 +870,11 @@ func TestGeminiReturnsTheResultOfAnUnnamedCall(t *testing.T) {
 	if got := ParseExact([]byte(JSON(call))); call.Type != "tool_use" || call.ID != "call__1" || got["name"] != "" || JSON(got["input"]) != "{}" {
 		t.Fatalf("unexpected stored call: %v", got)
 	}
-	contents := Gemini(Request{Messages: []Message{
+	contents := objects(Gemini(Request{Messages: []Message{
 		{Role: "assistant", Content: result.Content},
 		{Role: "user", Content: []Block{{Type: "tool_result", ToolID: call.ID, IsError: true, Content: "unknown tool"}}},
-	}})["contents"].([]Object)
-	response := Obj(contents[1]["parts"].([]Object)[0]["functionResponse"])
+	}})["contents"])
+	response := Obj(objects(contents[1]["parts"])[0]["functionResponse"])
 	if response["name"] != "" || Obj(response["response"])["error"] != "unknown tool" {
 		t.Fatalf("unexpected function error response: %v", response)
 	}
@@ -883,7 +909,7 @@ func TestGeminiKeepsSegmentsAndLateSignaturesInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := Request{ModelRef: "gemini/test", Messages: []Message{{Role: "assistant", Model: "gemini/test", Content: replayed}}}
-	got := Gemini(req)["contents"].([]Object)[0]["parts"]
+	got := objects(Gemini(req)["contents"])[0]["parts"]
 	want := []Object{
 		{"text": "First reply.", "thoughtSignature": "text-1"},
 		{"text": "Reasoning.", "thought": true, "thoughtSignature": "thought-1"},
@@ -907,7 +933,7 @@ func TestGeminiCopiesAndCleansToolSchema(t *testing.T) {
 	}
 	original := JSON(schema)
 	body := Gemini(Request{Tools: []Tool{{Name: "example", Schema: schema}}})
-	decl := body["tools"].([]Object)[0]["functionDeclarations"].([]Object)[0]
+	decl := objects(objects(body["tools"])[0]["functionDeclarations"])[0]
 	want := `{"properties":{"name":{"type":"string"},"nested":{"anyOf":[{"type":"integer"}],"type":"object"}},"required":["name"],"type":"object"}`
 	if got := JSON(decl["parametersJsonSchema"]); got != want {
 		t.Errorf("Gemini schema got %s, want %s", got, want)
@@ -985,12 +1011,12 @@ func TestCompletionsReplaysProviderReasoningField(t *testing.T) {
 			req := Request{ModelRef: "provider/model", Messages: []Message{
 				{Role: "assistant", Model: "provider/model", Content: blocks},
 			}}
-			same := Completions(req)["messages"].([]Object)[1]
+			same := objects(Completions(req)["messages"])[1]
 			if same[field] != "plan" {
 				t.Fatalf("stored reasoning was lost: %v", same)
 			}
 			req.ModelRef = "another/model"
-			other := Completions(req)["messages"].([]Object)[1]
+			other := objects(Completions(req)["messages"])[1]
 			for _, key := range fields {
 				if _, ok := other[key]; ok {
 					t.Fatalf("reasoning was sent to a different model: %v", other)
@@ -1004,16 +1030,16 @@ func TestDeepSeekToolRoundTripRetainsReasoningForSameModel(t *testing.T) {
 	req := Request{
 		Model: "deepseek-flash", ModelRef: "deepseek/deepseek-flash", AllowReasoning: true,
 		Messages: []Message{{Role: "assistant", Model: "deepseek/deepseek-flash", Content: []Block{
-			{Type: "thinking", Thinking: "Use the read tool.", ReasoningField: "reasoning_content"},
+			{Type: "thinking", Thinking: "Use the read tool.", providerFields: Object{"_reasoning_field": "reasoning_content"}},
 			{Type: "tool_use", ID: "call_0", Name: "read", Input: Object{"path": "probe.txt"}},
 		}}},
 	}
-	same := Completions(req)["messages"].([]Object)
+	same := objects(Completions(req)["messages"])
 	if got := same[1]["reasoning_content"]; got != "Use the read tool." {
 		t.Fatalf("reasoning was lost: %v", got)
 	}
 	req.Model, req.ModelRef = "another-model", "another/another-model"
-	different := Completions(req)["messages"].([]Object)
+	different := objects(Completions(req)["messages"])
 	if _, ok := different[1]["reasoning_content"]; ok {
 		t.Fatal("reasoning leaked across model switch")
 	}
@@ -1025,13 +1051,15 @@ func TestToolCallAndResultIDsMatchProviderLimits(t *testing.T) {
 		{Role: "assistant", Content: []Block{{Type: "tool_use", ID: id, Name: "read"}}},
 		{Role: "user", Content: []Block{{Type: "tool_result", ToolID: id, Content: "file contents"}}},
 	}}
-	openAI := req
-	openAI.OpenAIChat = true
+	openAI, err := EncodeProvider(t.Context(), ProviderRequest{API: "completions", BaseURL: "https://api.openai.com/v1", Request: req})
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		name, id string
 		body     Object
 	}{
-		{"OpenAI Chat Completions", "call____" + strings.Repeat("x", 23) + "_b5cb2445", Completions(openAI)},
+		{"OpenAI Chat Completions", "call____" + strings.Repeat("x", 23) + "_b5cb2445", openAI.Body},
 		{"compatible Chat Completions", "call____" + strings.Repeat("x", 47) + "_b5cb2445", Completions(req)},
 		{"Responses", "call____" + strings.Repeat("x", 47) + "_b5cb2445", Responses(req)},
 		{"Messages", "call____" + strings.Repeat("x", 56), Anthropic(req)},
@@ -1052,9 +1080,9 @@ func TestToolCallArgumentsUseAdaJSONEscapes(t *testing.T) {
 		Input: Object{"comment": "\b\f\x7f<ok>", "literal": `\b`, "path": "note.txt"},
 	}}}}}
 
-	responses := Responses(req)["input"].([]Object)
-	chat := Completions(req)["messages"].([]Object)
-	calls := chat[1]["tool_calls"].([]Object)
+	responses := objects(Responses(req)["input"])
+	chat := objects(Completions(req)["messages"])
+	calls := objects(chat[1]["tool_calls"])
 	want := `{"comment":"\u0008\u000c\u007f<ok>","literal":"\\b","path":"note.txt"}`
 	if got := responses[0]["arguments"]; got != want {
 		t.Errorf("Responses arguments = %q, want %q", got, want)
@@ -1091,12 +1119,38 @@ func TestGeminiReplaysOnlyTheSameModelsNativeCallID(t *testing.T) {
 				{Role: "assistant", Model: "gemini/first", Content: saved},
 				{Role: "user", Content: []Block{{Type: "tool_result", ToolID: saved[0].ID, Content: "file contents"}}},
 			}}
-			content := Gemini(req)["contents"].([]Object)
-			fn := Obj(content[0]["parts"].([]Object)[0]["functionCall"])
-			result := Obj(content[1]["parts"].([]Object)[0]["functionResponse"])
+			content := objects(Gemini(req)["contents"])
+			fn := Obj(objects(content[0]["parts"])[0]["functionCall"])
+			result := Obj(objects(content[1]["parts"])[0]["functionResponse"])
 			if Str(fn["id"]) != tc.want || Str(result["id"]) != tc.want || result["name"] != "read" {
 				t.Errorf("unexpected call and result: %v, %v", fn, result)
 			}
 		})
+	}
+}
+
+func TestProviderMetadataDoesNotMutateHistory(t *testing.T) {
+	raw := Object{"type": "tool_use", "id": "call", "name": "lookup", "input": Object{"id": json.Number("9007199254740993")}}
+	blocks, err := DecodePluginContent([]any{raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := Request{Messages: []Message{
+		{Role: "assistant", Content: blocks},
+		{Role: "user", Content: []Block{ToolResultBlock("call", "", false, nil)}},
+	}}
+	history := JSON(req.Messages)
+	for _, api := range []string{"responses", "completions", "gemini", "anthropic"} {
+		plan, err := EncodeProvider(t.Context(), ProviderRequest{API: api, Request: req})
+		if err != nil {
+			t.Fatal(api, err)
+		}
+		body := JSON(plan.Body)
+		if !strings.Contains(body, "9007199254740993") || strings.Contains(body, `"_native"`) || strings.Contains(body, `"_media"`) {
+			t.Fatalf("%s request: %s", api, body)
+		}
+		if JSON(req.Messages) != history {
+			t.Fatalf("%s modified recorded tool calls", api)
+		}
 	}
 }

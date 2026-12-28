@@ -339,7 +339,7 @@ func TestCheckpointPromptBeforeInheritedHistoryIsImported(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := k.Prompt(ctx, childID, Prompt{Text: "Continue the fork."})
-	if err == nil || !result.IsError || result.Stop != "error" || result.Error != "not an error" || result.Steps != 0 {
+	if err == nil || !result.IsError || result.Stop != "error" || result.Error != "missing parent event: import the parent checkpoint first" || result.Steps != 0 {
 		t.Fatalf("prompt before importing the parent: %+v, %v", result, err)
 	}
 	if events, err := k.Store.Events(childID, false); err != nil || len(events) != 0 {
@@ -361,20 +361,20 @@ func TestCheckpointPromptBeforeInheritedHistoryIsImported(t *testing.T) {
 func TestCheckpointContinuesWithNativeModelHistory(t *testing.T) {
 	for _, tc := range []struct {
 		name, model, source, portable, sent string
-		request                             func(wire.Request) wire.Object
+		api                                 string
 	}{
 		{"Messages", "claude-fixture", "anthropic-messages|anthropic/claude-fixture",
 			`{"type":"redacted_thinking","data":"encrypted-fixture"}`,
-			`"data":"encrypted-fixture"`, wire.Anthropic},
+			`"data":"encrypted-fixture"`, "anthropic"},
 		{"Responses", "gpt-fixture", "openai-responses|openai/gpt-fixture",
 			`{"type":"thinking","thinking":"Plan","_openai_item":{"type":"reasoning","id":"rs_1","encrypted_content":"encrypted-fixture"}}`,
-			`"encrypted_content":"encrypted-fixture"`, wire.Responses},
+			`"encrypted_content":"encrypted-fixture"`, "responses"},
 		{"Gemini", "gemini-fixture", "google-generative-ai|google/gemini-fixture",
 			`{"type":"thinking","thinking":"Plan","_gemini_sig":"signed-fixture"}`,
-			`"thoughtSignature":"signed-fixture"`, wire.Gemini},
+			`"thoughtSignature":"signed-fixture"`, "gemini"},
 		{"Messages before provenance", "claude-fixture", "",
 			`{"type":"thinking","thinking":"Plan","signature":"signed-fixture"}`,
-			`"signature":"signed-fixture"`, wire.Anthropic},
+			`"signature":"signed-fixture"`, "anthropic"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := tc.portable
@@ -413,12 +413,19 @@ func TestCheckpointContinuesWithNativeModelHistory(t *testing.T) {
 				ref = "anthropic/" + tc.model
 			}
 			request := wire.Request{Model: tc.model, ModelRef: ref, Messages: history(path)}
-			if got := wire.JSON(tc.request(request)); !strings.Contains(got, tc.sent) || !strings.Contains(got, "Saved answer.") ||
+			encode := func() string {
+				plan, err := wire.EncodeProvider(t.Context(), wire.ProviderRequest{Request: request, API: tc.api})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return wire.JSON(plan.Body)
+			}
+			if got := encode(); !strings.Contains(got, tc.sent) || !strings.Contains(got, "Saved answer.") ||
 				!strings.Contains(got, "[9007199254740993,-9223372036854775808]") {
 				t.Fatalf("saved model history is missing from the resumed request: %s", got)
 			}
 			request.ModelRef += "-other"
-			if got := wire.JSON(tc.request(request)); strings.Contains(got, tc.sent) || !strings.Contains(got, "Saved answer.") ||
+			if got := encode(); strings.Contains(got, tc.sent) || !strings.Contains(got, "Saved answer.") ||
 				!strings.Contains(got, "[9007199254740993,-9223372036854775808]") {
 				t.Fatalf("the model switch did not preserve only portable history: %s", got)
 			}

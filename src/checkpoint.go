@@ -786,7 +786,11 @@ func EventSummaryWithLimit(e Event, limit int) string {
 		if v["background"] == true {
 			agent += " (background)"
 		}
-		return fmt.Sprintf("%s · %s → %s", agent, firstLine(wire.Str(v["description"]), 50), wire.Str(v["child"]))
+		description := agent + " · " + firstLine(wire.Str(v["description"]), 50)
+		if child := wire.Str(v["child"]); child != "" {
+			description += " → " + child
+		}
+		return description
 	case "agent_report":
 		return fmt.Sprintf("%s %s (%s): %s", wire.Str(v["agent"]), wire.Str(v["agent_id"]), wire.Str(v["status"]), firstLine(wire.Str(v["report"]), max(0, limit-50)))
 	default:

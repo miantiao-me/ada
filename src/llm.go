@@ -19,10 +19,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/miantiao-me/ada/plugins"
 	"github.com/miantiao-me/ada/src/wire"
 )
 
 type LLM struct {
+	maxAttempts int
 	mu          sync.Mutex
 	mock        []json.RawMessage
 	used        []bool
@@ -36,10 +38,6 @@ type LLM struct {
 	retryNotice func(string)
 }
 
-func NewLLM() (*LLM, error) {
-	return newLLM(Config{})
-}
-
 func newLLM(cfg Config) (*LLM, error) {
 	env := cfg.env
 	transport := env.newHTTPTransport()
@@ -47,6 +45,9 @@ func newLLM(cfg Config) (*LLM, error) {
 		Transport:     newModelTransport(transport),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+	if cfg.MaxRetries != nil {
+		l.maxAttempts = max(1, min(*cfg.MaxRetries+1, maxModelAttempts))
+	}
 	if cfg.UsesMockProvider() {
 		path := env.get("ADA_MOCK_SCRIPT")
 		if path == "" {
@@ -69,11 +70,27 @@ func newLLM(cfg Config) (*LLM, error) {
 	return l, nil
 }
 
+type providerDefaults struct {
+	Base, BaseEnv, BaseSuffix, BearerEnv, KeyEnv, FreeKey, Review string
+	Auxiliary                                                     []string
+	Priority, FreeNative                                          string
+	Gateway                                                       bool
+	Fixed                                                         *Provider
+}
+
+var defaults = func() (d struct {
+	Model, Unqualified, Compatible string
+	Lookup, Diagnostics            []string
+	Rank                           [][]string
+	Providers                      map[string]providerDefaults
+}) {
+	plugins.Load("providers/defaults.json", &d)
+	return
+}()
+
 var providers, builtinProviderOrder = func() (map[string]Provider, []string) {
 	var result orderedObject[Provider]
-	if err := json.Unmarshal([]byte(builtinCatalog), &result); err != nil {
-		panic(err)
-	}
+	plugins.Load("providers/catalog.json", &result)
 	for name, provider := range result.values {
 		for id, spec := range provider.Models {
 			provider.Models[id] = spec.withInferredMedia(name, provider.API)
@@ -81,11 +98,6 @@ var providers, builtinProviderOrder = func() (map[string]Provider, []string) {
 	}
 	return result.values, result.order
 }()
-
-func ResolveProvider(c Config, name string) (Provider, string) {
-	p := providerConfig(c, name)
-	return p, c.env.providerKey(p, name).value
-}
 
 type modelCredential struct {
 	value, source string
@@ -109,11 +121,14 @@ func (env environment) resolveProviderKey(p Provider, name string, getSecret fun
 			if key, err := getSecret(name); err == nil && key != "" {
 				return modelCredential{value: key, source: "stored key"}
 			}
+			if strings.HasPrefix(name, "provider:") {
+				return modelCredential{}
+			}
 		}
 	}
-	if name == "anthropic" && env.get("ANTHROPIC_API_KEY") == "" {
-		if token := env.get("ANTHROPIC_AUTH_TOKEN"); token != "" {
-			return modelCredential{value: token, source: "ANTHROPIC_AUTH_TOKEN", bearer: true}
+	if d := defaults.Providers[name]; d.BearerEnv != "" && env.get(d.KeyEnv) == "" {
+		if token := env.get(d.BearerEnv); token != "" {
+			return modelCredential{value: token, source: d.BearerEnv, bearer: true}
 		}
 	}
 	for _, variable := range providerEnvs(p) {
@@ -141,10 +156,12 @@ func localModelURL(base string) bool {
 }
 
 func keylessModelCredential(p Provider, provider string, model ModelSpec) modelCredential {
+	d := defaults.Providers[provider]
+	free := d.FreeKey
 	switch {
-	case provider == "opencode" && model.Cost.Input == 0 && model.Cost.Output == 0:
-		return modelCredential{value: "public", source: "none (free tier)", bearer: apiKind(p.API) != "anthropic"}
-	case provider != "opencode" && localModelURL(p.BaseURL):
+	case free != "" && model.Cost.Input == 0 && model.Cost.Output == 0:
+		return modelCredential{value: free, source: "none (free tier)", bearer: apiKind(p.API) != d.FreeNative}
+	case free == "" && localModelURL(p.BaseURL):
 		return modelCredential{value: "local", source: "none (local)", bearer: true}
 	default:
 		return modelCredential{}
@@ -175,12 +192,19 @@ func providerEnvs(p Provider) []string {
 }
 
 func providerConfig(c Config, name string) Provider {
+	if c.extensions[name] != nil {
+		return c.Providers[name]
+	}
 	p := providers[name]
-	if name == "typesafeai" {
-		p = Provider{Name: "TypeSafe", API: "typesafe-system-one", BaseURL: "https://api.typesafe.ai/v1", Env: []string{"TYPESAFE_API_KEY"}}
-	} else if _, ok := subscriptions[name]; ok {
+	if fixed := defaults.Providers[name].Fixed; fixed != nil {
+		p = *fixed
+	} else if sub, ok := subscriptions[name]; ok {
 		if cached := c.env.subscriptionModels(name); len(cached.values) > 0 {
 			p.Models, p.modelOrder = cached.values, cached.order
+		}
+		if sub.Gateway != nil {
+			// Only the endpoint saved alongside the token is trusted for a gateway.
+			return p
 		}
 	} else if cached, ok := c.catalog[name]; ok {
 		p = cached
@@ -191,8 +215,8 @@ func providerConfig(c Config, name string) Provider {
 		p.BaseURL = sdkBase
 	}
 	if u, ok := c.Providers[name]; ok {
-		if !supportedWireAPI(p.API) && p.API != "typesafe-system-one" && p.API != "decisions" && u.API == "" {
-			p.API = "openai-completions"
+		if plugins.Lookup(p.API) == nil && u.API == "" {
+			p.API = defaults.Compatible
 		}
 		if u.API != "" || u.BaseURL != "" {
 			p.Models = inheritedModelRoutes(p, u.API, false)
@@ -201,27 +225,22 @@ func providerConfig(c Config, name string) Provider {
 	}
 	p.BaseURL = strings.TrimRight(p.BaseURL, "/")
 	if p.API == "" && p.BaseURL != "" {
-		p.API = "openai-completions"
+		p.API = defaults.Compatible
 	}
 	p.API = canonicalWireAPI(p.API)
 	return p
 }
 
 func (env environment) sdkProviderBaseURL(name string) string {
-	switch name {
-	case "anthropic":
-		base := strings.TrimRight(env.get("ANTHROPIC_BASE_URL"), "/")
-		if base != "" && !strings.HasSuffix(base, "/v1") {
-			base += "/v1"
-		}
-		return base
-	case "openai":
-		return strings.TrimRight(env.get("OPENAI_BASE_URL"), "/")
-	case "google":
-		return strings.TrimRight(env.get("GOOGLE_GEMINI_BASE_URL"), "/")
-	default:
+	d := defaults.Providers[name]
+	if d.BaseEnv == "" {
 		return ""
 	}
+	base := strings.TrimRight(env.get(d.BaseEnv), "/")
+	if base != "" && !strings.HasSuffix(base, d.BaseSuffix) {
+		base += d.BaseSuffix
+	}
+	return base
 }
 
 func inheritedModelRoutes(p Provider, api string, allEndpoints bool) map[string]ModelSpec {
@@ -262,50 +281,40 @@ func mergeProvider(base, override Provider) Provider {
 }
 
 func apiKind(api string) string {
-	switch api {
-	case "anthropic", "anthropic-messages", "messages":
-		return "anthropic"
-	case "openai", "openai-responses", "responses":
-		return "responses"
-	case "openai-compatible", "openai-completions", "chat-completions", "completions", "chat":
-		return "completions"
-	case "gemini", "google", "google-generative-ai", "generate-content":
-		return "gemini"
+	if p := plugins.Lookup(api); p != nil && !p.Decision {
+		return p.Name
 	}
 	return api
 }
 
 func canonicalWireAPI(api string) string {
-	switch apiKind(api) {
-	case "anthropic":
-		return "anthropic-messages"
-	case "responses":
-		return "openai-responses"
-	case "completions":
-		return "openai-completions"
-	case "gemini":
-		return "google-generative-ai"
+	if p := plugins.Lookup(api); p != nil && !p.Decision {
+		return p.API
 	}
 	return api
 }
 
 func supportedWireAPI(api string) bool {
-	switch apiKind(api) {
-	case "anthropic", "completions", "responses", "gemini":
-		return true
-	}
-	return false
+	p := plugins.Lookup(api)
+	return p != nil && !p.Decision || strings.HasPrefix(api, "moejs:")
 }
 
 const mockFallbackRef = "mock/mock"
 
 var mockFallbackSpec = ModelSpec{
-	API: "anthropic-messages", Reasoning: true, MaxOutput: 64000,
+	API: providers[defaults.Unqualified].API, Reasoning: true, MaxOutput: 64000,
 	Images: true, PDF: true, Audio: true,
 }
 
 func (c Config) usesMockFallback(ref string) bool {
 	return c.mockFallbackModel != nil && ref == *c.mockFallbackModel
+}
+
+func (c Config) checkProviderPlugin(name string) error {
+	if enabled := c.Plugins["provider."+name].Enabled; enabled != nil && !*enabled {
+		return fmt.Errorf("provider plugin %s is disabled", name)
+	}
+	return nil
 }
 
 func (c Config) modelEndpoint(provider, model string, fallback bool) (Provider, ModelSpec) {
@@ -347,21 +356,27 @@ func modelFastMode(provider, api, tier string) (fastMode, string) {
 	if tier != "fast" && tier != "priority" {
 		tier = ""
 	}
-	kind := apiKind(api)
-	switch {
-	case provider == "codex" && kind == "responses":
+	adapter := plugins.Lookup(api)
+	d := defaults.Providers[provider]
+	if adapter != nil && adapter.Name == d.Priority {
 		return fastServiceTier, cmp.Or(tier, "priority")
-	case tier == "":
-		return fastNone, ""
-	case provider == "vercel":
-		return fastGateway, tier
-	case kind == "anthropic" && tier == "fast":
-		return fastSpeed, tier
-	case kind == "responses" || kind == "completions":
-		return fastServiceTier, tier
-	default:
-		return fastNone, ""
 	}
+	if tier != "" {
+		if d.Gateway {
+			return fastGateway, tier
+		}
+		if adapter != nil {
+			switch adapter.Fast {
+			case "speed":
+				if tier == "fast" {
+					return fastSpeed, tier
+				}
+			case "tier":
+				return fastServiceTier, tier
+			}
+		}
+	}
+	return fastNone, ""
 }
 
 func (m ModelSpec) outputLimit(requested int) int {
@@ -396,12 +411,14 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 	r.Model = model
 	r.ModelRef = ref
 	p, meta := c.modelEndpoint(provider, model, fallback)
+	if meta.NoTools {
+		r.Tools = nil
+	}
 	r.AllowReasoning = meta.Reasoning
 	r.Effort = meta.ReasoningEffort(r.Effort)
-	_, subscribed := subscriptions[provider]
+	sub, subscribed := subscriptions[provider]
 	if subscribed {
 		r.Stream = true
-		r.SkipReasoningEffort = provider == "grok" && len(meta.Efforts) == 0
 	}
 	r.MaxTokens = meta.outputLimit(r.MaxTokens)
 	if meta.Context > 0 && r.InputEstimate > 0 {
@@ -413,14 +430,25 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 	base := p.BaseURL
 	kind := apiKind(p.API)
 	if r.Decision != nil {
-		kind = decisionAPI(ref, p.API)
+		kind = plugins.DecisionAPI(ref, p.API)
 		if kind == "" {
 			return wire.Response{}, fmt.Errorf("unknown decision API for %s", ref)
 		}
-		if ref == "typesafeai/jev" {
-			model = "jev-latest"
+	}
+	adapter := plugins.Lookup(kind)
+	if custom := c.protocols[kind]; custom != nil {
+		adapter = custom
+		ctx = plugins.WithProtocol(ctx, custom)
+	}
+	if subscribed {
+		if err := c.checkProviderPlugin(provider); err != nil {
+			return wire.Response{}, err
 		}
-		r.Decision["model"] = model
+	}
+	if adapter != nil {
+		if err := c.checkProviderPlugin(adapter.Name); err != nil {
+			return wire.Response{}, err
+		}
 	}
 	var mode fastMode
 	var tier string
@@ -428,7 +456,7 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 		mode, tier = modelFastMode(provider, p.API, meta.Fast.Tier)
 	}
 	r.FastTier = ""
-	if mode == fastSpeed {
+	if mode == fastSpeed || mode == fastServiceTier {
 		r.FastTier = tier
 	}
 	r.ModelAPI = cmp.Or(canonicalWireAPI(kind), "ada")
@@ -450,12 +478,19 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 			return wire.Response{}, fmt.Errorf("unknown provider %q", provider)
 		}
 	}
+	if adapter == nil {
+		if l.replay == nil {
+			return wire.Response{}, fmt.Errorf("unknown model protocol %q", kind)
+		}
+		kind = apiKind(mockFallbackSpec.API)
+		adapter = plugins.Lookup(kind)
+	}
 	media := wire.MediaCaps{Images: meta.Images, PDF: meta.PDF}
 	if meta.Audio {
-		switch kind {
-		case "completions":
+		switch adapter.Audio {
+		case "wav-mp3":
 			media.Audio = wire.AudioWAVMP3
-		case "gemini":
+		case "all":
 			media.Audio = wire.AudioAll
 		}
 	}
@@ -463,100 +498,43 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 	r.Messages = wire.FilterMedia(canonicalMessages, media)
 	rootCacheKey := r.CacheKey
 	r.CacheKey = firstLine(r.CacheKey, 64)
-	var data wire.Object
-	var endpoint string
-	openRouterChat := kind == "completions" && strings.Contains(base, "openrouter.ai")
-	switch kind {
-	case "typesafe-system-one":
-		data, endpoint = r.Decision, base+"/systemone"
-	case "decisions":
-		data, endpoint = r.Decision, base+"/decisions"
-	case "anthropic":
-		data = wire.Anthropic(r)
-		endpoint = base + "/messages"
-	case "completions":
-		r.OpenAIChat = strings.Contains(base, "api.openai.com")
-		openRouterCompat := openRouterChat && !r.OpenAIChat
-		data = wire.Completions(r)
-		messages := data["messages"].([]wire.Object)
-		if r.OpenAIChat {
-			data["store"] = false
-			if r.AllowReasoning {
-				messages[0]["role"] = "developer"
-			}
-			if r.PromptCache != "off" && r.CacheKey != "" {
-				data["prompt_cache_key"] = r.CacheKey
-				if r.PromptCache == "1h" {
-					data["prompt_cache_retention"] = "24h"
-				}
-			}
-		} else {
-			data["max_tokens"] = r.MaxTokens
-			delete(data, "max_completion_tokens")
+	var credential modelCredential
+	var login Login
+	if l.replay == nil && subscribed {
+		var err error
+		login, err = c.env.subscriptionToken(ctx, provider, "")
+		if err != nil {
+			return wire.Response{}, loginError(provider, err)
 		}
-		if r.PromptCache != "off" && (p.CacheControl || (openRouterCompat && strings.HasPrefix(model, "anthropic/"))) {
-			wire.MarkCompletionsCache(messages, r.PromptCache)
+		if sub.Gateway != nil {
+			base = login.BaseURL
 		}
-		if r.AllowReasoning && r.Effort != "" {
-			switch {
-			case openRouterCompat:
-				data["reasoning"] = wire.Object{"effort": r.Effort}
-			case r.OpenAIChat, strings.Contains(base, "opencode.ai"), strings.Contains(base, "groq.com"),
-				strings.Contains(base, "api.mistral.ai"), strings.Contains(base, "cerebras.ai"):
-				data["reasoning_effort"] = r.Effort
-			case strings.Contains(base, "x.ai"), strings.Contains(base, "together"),
-				strings.Contains(base, "moonshot"), strings.Contains(base, "z.ai"), strings.Contains(base, "bigmodel"):
-				// These providers use intrinsic reasoning or a different option.
-			default:
-				data["reasoning_effort"] = r.Effort
-			}
-		}
-		switch mode {
-		case fastGateway:
-			data["providerOptions"] = wire.Object{"gateway": wire.Object{"serviceTier": tier}}
-		case fastServiceTier:
-			data["service_tier"] = tier
-		}
-		endpoint = base + "/chat/completions"
-	case "responses":
-		if mode == fastServiceTier {
-			r.FastTier = tier
-		}
-		data = wire.Responses(r)
-		endpoint = base + "/responses"
-		if provider == "grok" {
-			delete(data, "prompt_cache_key")
-		}
-		if provider == "openai" && r.PromptCache == "1h" {
-			data["prompt_cache_retention"] = "24h"
-		}
-	case "gemini":
-		data = wire.Gemini(r)
-		if r.AllowReasoning {
-			thinking := wire.Object{"includeThoughts": true}
-			if len(meta.Efforts) > 0 {
-				thinking["thinkingLevel"] = strings.Map(func(ch rune) rune {
-					if ch >= 'a' && ch <= 'z' {
-						return ch - 'a' + 'A'
-					}
-					return ch
-				}, r.Effort)
-			} else {
-				thinking["thinkingBudget"] = -1
-			}
-			wire.Obj(data["generationConfig"])["thinkingConfig"] = thinking
-		}
-		resource := base + "/models/" + geminiModelPath(model)
-		endpoint = resource + ":generateContent"
-		if r.Stream {
-			endpoint = resource + ":streamGenerateContent?alt=sse"
-		}
-	default:
-		data = wire.Anthropic(r)
+		l.secrets.addLogin(provider, login)
+		credential = modelCredential{value: login.Access, bearer: true}
+	} else if l.replay == nil {
+		credential = c.env.providerKey(p, provider)
+		l.secrets.addProvider(provider, credential)
 	}
-	body := wire.EscapedJSON(data)
+	secret := credential.value
+	if l.replay == nil && credential.value == "" {
+		credential = keylessModelCredential(p, provider, meta)
+		if credential.value == "" {
+			return wire.Response{}, missingModelCredential(p, provider)
+		}
+	}
+
+	input := wire.ProviderRequest{Request: r, API: kind, Provider: provider, BaseURL: base, RootKey: rootCacheKey,
+		EffortLevels: len(meta.Efforts) > 0, CacheControl: p.CacheControl, Bearer: credential.bearer,
+		ModelPath: modelURLPath(model)}
+	if mode == fastGateway {
+		input.GatewayTier = tier
+	}
+	plan, err := wire.EncodeProvider(ctx, input)
+	if err != nil {
+		return wire.Response{}, err
+	}
+	body := wire.EscapedJSON(plan.Body)
 	if l.replay != nil {
-		// Compare plugin context before the model's media limits hide differences.
 		r.Messages = canonicalMessages
 		response, err := l.replay.complete(ctx, r, len(body))
 		if yield != nil {
@@ -564,27 +542,12 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 		}
 		return response, err
 	}
-	var credential modelCredential
-	var login Login
-	if subscribed {
-		var err error
-		login, err = c.env.subscriptionToken(ctx, provider, "")
-		if err != nil {
-			return wire.Response{}, loginError(provider, err)
-		}
-		l.secrets.addLogin(provider, login)
-		credential = modelCredential{value: login.Access, bearer: true}
-	} else {
-		credential = c.env.providerKey(p, provider)
-		l.secrets.addProvider(provider, credential)
-	}
-	secret := credential.value
-	if credential.value == "" {
-		credential = keylessModelCredential(p, provider, meta)
-		if credential.value == "" {
-			return wire.Response{}, missingModelCredential(p, provider)
+	if c.extensions[provider] != nil {
+		if !strings.HasPrefix(plan.Path, "/") || strings.HasPrefix(plan.Path, "//") {
+			return wire.Response{}, errors.New("expected a relative provider path")
 		}
 	}
+	endpoint := base + plan.Path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body))
 	if err != nil {
 		return wire.Response{}, err
@@ -594,59 +557,19 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 	if r.Stream {
 		req.Header.Set("Accept", "text/event-stream")
 	}
-	if kind == "anthropic" {
-		req.Header.Set("anthropic-version", "2026-10-21")
-		_, fallbacks := wire.AnthropicFeatures(r.ModelRef)
-		var betas []string
-		for _, msg := range data["messages"].([]wire.Object) {
-			if msg["role"] == "system" {
-				betas = append(betas, "inline-tools-2026-09-15")
-				break
-			}
-		}
-		if fallbacks {
-			betas = append(betas, "server-side-fallback-2026-07-01")
-		}
-		if credential.bearer && provider == "anthropic" {
-			betas = append(betas, "oauth-2025-04-20")
-		}
-		if len(betas) > 0 {
-			req.Header.Set("anthropic-beta", strings.Join(betas, ","))
-		}
+	for name, value := range sub.Headers {
+		req.Header.Set(name, value)
 	}
-	switch {
-	case r.Decision != nil || credential.bearer || kind == "responses" || kind == "completions":
+	for name, value := range plan.Headers {
+		req.Header.Set(name, value)
+	}
+	if credential.bearer || plan.KeyHeader == "" {
 		req.Header.Set("Authorization", "Bearer "+credential.value)
-	case kind == "anthropic":
-		req.Header.Set("x-api-key", credential.value)
-	case kind == "gemini":
-		req.Header.Set("x-goog-api-key", credential.value)
+	} else {
+		req.Header.Set(plan.KeyHeader, credential.value)
 	}
-	if openRouterChat && rootCacheKey != "" {
-		req.Header.Set("x-session-id", rootCacheKey)
-	}
-	if strings.Contains(base, "opencode.ai/inference") {
-		if session := cmp.Or(rootCacheKey, r.Session); session != "" {
-			req.Header.Set("x-opencode-session", session)
-		}
-	}
-	if provider == "codex" {
-		if login.Account != "" {
-			req.Header.Set("chatgpt-account-id", login.Account)
-		}
-		req.Header.Set("originator", "ada")
-		req.Header.Set("OpenAI-Beta", "responses=experimental")
-		if r.CacheKey != "" {
-			req.Header.Set("session_id", r.CacheKey)
-		}
-	}
-	if provider == "grok" {
-		req.Header.Set("X-XAI-Token-Auth", "xai-grok-cli")
-		req.Header.Set("x-grok-client-version", grokClientVersion)
-		req.Header.Set("x-grok-model-override", model)
-		if r.CacheKey != "" {
-			req.Header.Set("x-grok-conv-id", r.CacheKey)
-		}
+	if sub.AccountHeader != "" && login.Account != "" {
+		req.Header.Set(sub.AccountHeader, login.Account)
 	}
 	for k, v := range p.Headers {
 		switch http.CanonicalHeaderKey(k) {
@@ -659,10 +582,10 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 		}
 	}
 	var omitOutputLimit func() string
-	if subscribed && kind == "responses" {
+	if subscribed && plan.OutputLimit != "" {
 		omitOutputLimit = func() string {
-			delete(data, "max_output_tokens")
-			body = wire.EscapedJSON(data)
+			delete(plan.Body, plan.OutputLimit)
+			body = wire.EscapedJSON(plan.Body)
 			return body
 		}
 	}
@@ -697,12 +620,16 @@ func (l *LLM) completeMock(ctx context.Context, agent string, r wire.Request, em
 	if err := ctx.Err(); err != nil && !r.Compaction && !hookSettled {
 		return wire.Response{}, err
 	}
-	l.mu.Lock()
-	payload := r.Decision
-	if payload == nil {
-		payload = wire.Anthropic(r)
+	api := apiKind(mockFallbackSpec.API)
+	if r.Decision != nil {
+		api = "decisions"
 	}
-	req := wire.EscapedJSON(payload)
+	plan, err := wire.EncodeProvider(ctx, wire.ProviderRequest{API: api, Request: r})
+	if err != nil {
+		return wire.Response{}, err
+	}
+	req := wire.EscapedJSON(plan.Body)
+	l.mu.Lock()
 	// Recording is best-effort so filesystem failures do not change the scripted response.
 	if l.record != "" {
 		f, err := os.OpenFile(l.record, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
@@ -751,7 +678,7 @@ func (l *LLM) completeMock(ctx context.Context, agent string, r wire.Request, em
 		}
 	}
 	if r.Decision != nil {
-		return decodeDecision(l.mock[idx])
+		return wire.Decode("decisions", bytes.NewReader(l.mock[idx]), false, nil)
 	}
 	stop := wire.Str(fixture["stop_reason"])
 	response := wire.Response{
@@ -842,11 +769,12 @@ func (l *LLM) send(req *http.Request, kind, provider, key string, configuredHead
 	if req.Header.Get("Accept-Encoding") == "" {
 		req.Header.Set("Accept-Encoding", wire.DefaultAcceptEncoding)
 	}
-	_, subscribed := subscriptions[provider]
+	sub, subscribed := subscriptions[provider]
 	reauthed := false
+	limit := cmp.Or(l.maxAttempts, maxModelAttempts)
 	for attempt := 1; ; {
 		res, err := l.client.Do(req)
-		if err == nil && res.StatusCode == http.StatusUnauthorized && subscribed && key != "" && !reauthed {
+		if attempt < limit && err == nil && res.StatusCode == http.StatusUnauthorized && subscribed && sub.Gateway == nil && key != "" && !reauthed {
 			res.Body.Close()
 			fresh, err := l.env.subscriptionToken(ctx, provider, key)
 			if err != nil {
@@ -867,10 +795,11 @@ func (l *LLM) send(req *http.Request, kind, provider, key string, configuredHead
 				req.Header.Set(name, value)
 			}
 			updateHeader("Authorization", "Bearer "+key)
-			if provider == "codex" && fresh.Account != "" {
-				updateHeader("chatgpt-account-id", fresh.Account)
+			if sub.AccountHeader != "" && fresh.Account != "" {
+				updateHeader(sub.AccountHeader, fresh.Account)
 			}
 			reauthed = true
+			attempt++
 			continue
 		}
 		var result wire.Response
@@ -885,12 +814,13 @@ func (l *LLM) send(req *http.Request, kind, provider, key string, configuredHead
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		if problem, ok := errors.AsType[*modelHTTPError](err); ok && problem.unsupportedOutputLimit && omitOutputLimit != nil {
+		if problem, ok := errors.AsType[*modelHTTPError](err); ok && attempt < limit && problem.unsupportedOutputLimit && omitOutputLimit != nil {
 			// Some subscription endpoints reject the cap that Ada sends with Responses requests.
 			body := omitOutputLimit()
 			omitOutputLimit = nil
 			req = req.Clone(ctx)
 			req.Body = io.NopCloser(strings.NewReader(body))
+			attempt++
 			req.ContentLength = int64(len(body))
 			req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
 			continue
@@ -907,7 +837,7 @@ func (l *LLM) send(req *http.Request, kind, provider, key string, configuredHead
 				err = modelRequestFailure(outbound.Err)
 			}
 		}
-		if !retry {
+		if !retry || attempt >= limit {
 			return result, err
 		}
 		state := recoveryState{attempts: attempt, after: after, cancelled: ctx.Err() != nil}
@@ -921,7 +851,7 @@ func (l *LLM) send(req *http.Request, kind, provider, key string, configuredHead
 		if l.retryNotice != nil || emit != nil {
 			detail := l.env.redact(l.secrets.redact(err.Error()))
 			text := fmt.Sprintf("retrying model request in %.1fs (attempt %d of %d): %s",
-				delay.Seconds(), attempt+1, maxModelAttempts, firstLine(detail, 160))
+				delay.Seconds(), attempt+1, limit, firstLine(detail, 160))
 			if l.retryNotice != nil {
 				l.retryNotice(text)
 			} else {
@@ -953,7 +883,7 @@ func replayModelRequest(req *http.Request) (*http.Request, error) {
 	return retry, nil
 }
 
-func geminiModelPath(model string) string {
+func modelURLPath(model string) string {
 	// Escape each segment so an encoded slash stays inside its segment.
 	segments := strings.Split(model, "/")
 	for i, segment := range segments {
@@ -968,10 +898,4 @@ func geminiModelPath(model string) string {
 		}
 	}
 	return strings.Join(segments, "/")
-}
-
-func ModelTransport(c Config, ref string) (string, string) {
-	_ = c.applyCatalog()
-	meta := ModelDetails(c, ref)
-	return meta.API, meta.BaseURL
 }

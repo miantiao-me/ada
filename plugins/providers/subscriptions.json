@@ -1,0 +1,36 @@
+{
+  "codex":{
+    "protocol":"responses","label":"ChatGPT","plans":"ChatGPT Plus, Pro, Business, Enterprise or Edu","alias":"chatgpt",
+    "issuer":"https://auth.openai.com","auth":"/oauth/authorize","token":"/oauth/token",
+    "client":"app_EMoamEEZ73f0CkXaXp7hrann","scope":"openid profile email offline_access","refreshScope":"openid profile email",
+    "host":"localhost","listen":"127.0.0.1:1455","callback":"/auth/callback",
+    "params":{"id_token_add_organizations":"true","codex_cli_simplified_flow":"true","originator":"ada"},
+    "device":{"id":"device_auth_id","alternateCode":"usercode","pending":[403,404],"start":"/api/accounts/deviceauth/usercode","poll":"/api/accounts/deviceauth/token","verify":"/codex/device","callback":"/deviceauth/callback","unavailable":"device code login is not enabled for this ChatGPT server; run `ada login codex` or enable device code sign-in in ChatGPT security settings"},
+    "claims":"https://api.openai.com/auth","account":"chatgpt_account_id","plan":"chatgpt_plan_type",
+    "accountHeader":"ChatGPT-Account-Id","accountError":"the ChatGPT token names no account (is this a ChatGPT plan login?)",
+    "headers":{"originator":"ada"},"models":"/models?client_version=0.172.0",
+    "usage":"/wham/usage","trimBase":"/codex","quota":"usage_limit_reached"
+  },
+  "grok":{
+    "protocol":"responses","label":"Grok","plans":"SuperGrok or X Premium","alias":"supergrok",
+    "issuer":"https://auth.x.ai","auth":"/oauth2/authorize","token":"/oauth2/token",
+    "client":"b1a00492-073a-47ea-816f-4c329264a828","scope":"openid profile email offline_access grok-cli:access api:access",
+    "host":"127.0.0.1","listen":"127.0.0.1:0","callback":"/callback","nonce":true,
+    "device":{"id":"device_code","start":"/oauth2/device/code"},"account":"sub",
+    "headers":{"X-XAI-Token-Auth":"xai-grok-cli","x-grok-client-version":"1.0.106"},
+    "models":"/models","usage":"/billing?format=credits","usageAccountHeader":"x-userid",
+    "usageHeaders":{"x-grok-client-mode":"headless"},"quota":"usage_not_included",
+    "replacements":{"grok-build":"grok-4.7"}
+  },
+  "magpie":{
+    "protocol":"completions","label":"Magpie","plans":"gateway","models":"/models",
+    "gateway":{
+      "defaultToken":"magpie","portFile":"magpie/settings.json",
+      "reports":{
+        "usage":{"path":"/magpie/usage?period=today"},
+        "quotas":{"path":"/magpie/quotas","onLogin":"/magpie/quotas?kept=1&holds=0"},
+        "limit":{"path":"/magpie/limit"}
+      }
+    }
+  }
+}

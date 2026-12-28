@@ -3,7 +3,7 @@ import { use, type ComponentProps } from "react"
 import { RootProvider } from "fumadocs-ui/provider/tanstack"
 import { DocsLayout } from "fumadocs-ui/layouts/notebook"
 import { SidebarTrigger } from "fumadocs-ui/layouts/notebook/slots/sidebar"
-import { DocsBody, DocsPage, DocsTitle, EditOnGitHub } from "fumadocs-ui/layouts/notebook/page"
+import { DocsBody, DocsPage, DocsTitle } from "fumadocs-ui/layouts/notebook/page"
 import mdx from "fumadocs-ui/mdx"
 import { Header } from "../../components/header"
 import { useInstallBase } from "../../components/install"
@@ -54,11 +54,7 @@ const components = {
   ...mdx,
   pre: Code,
   a({ href = "", ...props }: ComponentProps<"a">) {
-    const match = /^([\w-]+)\.md(#.*)?$/.exec(href)
-    if (match) {
-      const chapter = chapters.find(p => p.slug === match[1])
-      href = chapter ? chapter.url + (match[2] ?? "") : site.repo + "/blob/master/docs/" + href
-    }
+    href = href.replace(/^([\w-]+)\.md(?=#|$)/, "/docs/$1")
     return <mdx.a href={href} {...props} />
   },
 }
@@ -89,7 +85,6 @@ function Documentation() {
         </noscript>
         <DocsTitle>{name}</DocsTitle>
         <DocsBody><Body components={components} /></DocsBody>
-        <EditOnGitHub href={`${site.repo}/edit/master/docs/${slug}.md`} />
       </DocsPage>
     </DocsLayout>
   </RootProvider>

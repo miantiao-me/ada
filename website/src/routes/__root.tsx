@@ -2,7 +2,7 @@ import { createRootRoute, HeadContent, Outlet, Scripts, useRouterState } from "@
 import { NotFound } from "../components/not-found"
 import { site } from "../site"
 import appCss from "../styles/app.css?url"
-import archivo from "@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2?url"
+import archivo from "@fontsource-variable/archivo/files/archivo-latin-wght-normal.woff2?url"
 import plex from "@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2?url"
 
 export const Route = createRootRoute({

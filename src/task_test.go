@@ -379,3 +379,116 @@ func TestReportKeepsOriginatingProfileAcrossPrompts(t *testing.T) {
 		t.Fatal("later prompt changed the report's privileges", err)
 	}
 }
+
+func TestRecoveryReplaysOnlyPendingRead(t *testing.T) {
+	k, dir := mockKernel(t, `{"text":"continued"}`)
+	s, _ := k.NewSession(dir)
+	if err := os.WriteFile(filepath.Join(dir, "recover.txt"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	anchor, err := k.Store.Append(ctx, s.ID, "user", wire.Object{"text": "start", "task_policy": taskPolicy{Sandbox: "off", Network: true}, "task_options": TaskOptions{MaxSteps: 3}}, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = k.Store.Append(ctx, s.ID, "assistant", wire.Object{"budget": taskBudget{Steps: 1, Tools: 1, Tokens: 123}, "executions": wire.Object{"read": "stable"}, "content": []wire.Block{
+		{Type: "tool_use", ID: "write", Name: "write", Input: wire.Object{"path": "no", "content": "never"}},
+		{Type: "tool_use", ID: "read", Name: "read", Input: wire.Object{"path": "recover.txt"}}}}, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = k.Store.Append(ctx, s.ID, "tool_result", wire.Object{"tool_use_id": "write", "content": "done"}, 0, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = k.Store.Append(ctx, s.ID, "steer_queued", wire.Object{"message_id": "pending", "text": "inspect more"}, 0, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = k.Store.db.Exec("INSERT INTO ada_activity(owner,pid,session,parent,state,anchor) VALUES(?,1,?,'','running',?)", NewID("run"), s.ID, anchor.ID); err != nil {
+		t.Fatal(err)
+	}
+	r, err := k.Prompt(ctx, s.ID, Prompt{Recover: true})
+	if err != nil || r.Text != "continued" {
+		t.Fatal(r, err)
+	}
+	events, err := k.Store.Events(s.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(wire.JSON(history(events)), "outcome is unknown") {
+		t.Fatal("recovered read still has a missing result")
+	}
+	var count, notes int
+	for _, e := range events {
+		p := wire.ParseExact(e.Payload)
+		if e.Kind == "steer" && p["message_id"] == "pending" {
+			notes++
+		}
+		if e.Kind == "tool_result" && p["execution_id"] == "stable" && strings.Contains(wire.Str(p["content"]), "data") {
+			if wire.Int(wire.Obj(p["budget"])["Tokens"]) != 123 {
+				t.Fatal("lost usage", p)
+			}
+			count++
+		}
+	}
+	if count != 1 || notes != 1 {
+		t.Fatalf("replays %d notes %d", count, notes)
+	}
+	if _, err = os.Stat(filepath.Join(dir, "no")); !os.IsNotExist(err) {
+		t.Fatal("repeated a completed write")
+	}
+}
+func TestCompactionCarriesUserCorrectionsAndIDs(t *testing.T) {
+	events := []Event{{ID: "original", Kind: "user", Payload: json.RawMessage(`{"text":"first"}`)}, {ID: "change", Kind: "steer", Payload: json.RawMessage(`{"text":"corrected","from":"user"}`)}, {ID: "system", Kind: "steer", Payload: json.RawMessage(`{"text":"runtime"}`)}}
+	first := carryContext(compactionPayload{}, events, 0, 1, -1, "")
+	next := carryContext(first, events, 1, 3, -1, "")
+	if strings.Join(next.Users, ",") != "first,corrected" || strings.Join(next.References, ",") != "original,change" {
+		t.Fatal(next)
+	}
+}
+
+func TestWaitSurvivesUndeliveredInput(t *testing.T) {
+	k, dir := mockKernel(t, "{\"text\":\"done\"}")
+	s, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	for _, kind := range []string{"waiting", "steer_queued", "steer_undelivered", "plugin_state"} {
+		payload := wire.Object{"message_id": "late"}
+		if kind == "waiting" {
+			payload = wire.Object{"reason": "pick a file", "policy": taskPolicy{Sandbox: "off", Network: true}}
+		}
+		if _, err := k.Store.Append(ctx, s.ID, kind, payload, 0, 0, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waits, err := k.Store.Waiting(ctx)
+	if err != nil || len(waits) != 1 || waits[0]["reason"] != "pick a file" {
+		t.Errorf("lost wait: %v %v", waits, err)
+	}
+	if _, err := k.Prompt(ctx, s.ID, Prompt{Recover: true}); err == nil || !strings.Contains(err.Error(), "needs an answer") {
+		t.Errorf("unexpected recovery: %v", err)
+	}
+	if r, err := k.Prompt(ctx, s.ID, Prompt{Text: "README.md"}); err != nil || r.Text != "done" {
+		t.Fatal(r, err)
+	}
+	if waits, err := k.Store.Waiting(ctx); err != nil || len(waits) != 0 {
+		t.Fatal(waits, err)
+	}
+}
+
+func TestReadOnlyHostLimitsLiveMode(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"write","input":{"path":"limited.txt","content":"not allowed"}}
+{"text":"done"}`, func(c *Config) { c.PermissionMode = "read-only" })
+	s, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = k.Prompt(t.Context(), s.ID, Prompt{Text: "create file", ActivePermissionMode: func() string { return "yolo" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "limited.txt")); !os.IsNotExist(err) {
+		t.Fatal("a live mode relaxed the host's read-only policy")
+	}
+}

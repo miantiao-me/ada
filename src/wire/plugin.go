@@ -10,7 +10,11 @@ func DecodePluginMessages(values []any) ([]Message, error) {
 		Message
 		Content []any `json:"content"`
 	}
-	if err := UnmarshalExact([]byte(JSON(values)), &decoded); err != nil {
+	data, err := EncodeJSON(values)
+	if err != nil {
+		return nil, err
+	}
+	if err := UnmarshalExact(data, &decoded); err != nil {
 		return nil, err
 	}
 	messages := make([]Message, len(decoded))
@@ -39,7 +43,11 @@ func DecodePluginContent(values []any) ([]Block, error) {
 			delete(fields, "citations")
 			canonical = fields
 		}
-		if err := json.Unmarshal([]byte(JSON(canonical)), &blocks[i]); err != nil {
+		data, err := EncodeJSON(canonical)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(data, &blocks[i]); err != nil {
 			return nil, err
 		}
 		if blocks[i].Type != "" {

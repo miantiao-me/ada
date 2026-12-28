@@ -15,6 +15,7 @@ import (
 )
 
 func TestMCPCacheSurvivesOAuthRefresh(t *testing.T) {
+
 	for _, method := range []string{"tools/list", "resources/read", "resources/list", "prompts/list"} {
 		t.Run(method, func(t *testing.T) {
 			for _, expired := range []bool{true, false} {
@@ -97,7 +98,7 @@ func testMCPCacheSurvivesOAuthRefresh(t *testing.T, method string, expired bool)
 	writeConfigFixture(t, filepath.Join(cwd, ".ada", "mcp.json"), wire.JSON(wire.Object{
 		"servers": wire.Object{"fixture": wire.Object{"url": resource}},
 	}))
-	cfg, err := LoadConfigWithEnvironment(cwd, []string{"HOME=" + cwd, "USERPROFILE=" + cwd, "ADA_OFFLINE=1", "ADA_KEYCHAIN_FILE=" + keyFile})
+	cfg, err := LoadConfigWithEnvironment(cwd, []string{"ADA_TRUST_PROJECT=1", "HOME=" + cwd, "USERPROFILE=" + cwd, "ADA_OFFLINE=1", "ADA_KEYCHAIN_FILE=" + keyFile})
 	if err != nil {
 		t.Fatal(err)
 	}

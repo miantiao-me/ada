@@ -115,7 +115,7 @@ func pollMCPTask(ctx context.Context, c *mcp.ClientSession, method, server, cwd 
 		case "cancelled":
 			return nil, errors.New(cmp.Or(task.Message, "MCP task cancelled"))
 		case "input_required":
-			responses, err := fulfillMCPInputs(task.InputRequests, server, cwd)
+			responses, err := fulfillMCPInputs(ctx, task.InputRequests, server, cwd)
 			if err != nil {
 				cancelMCPTask(ctx, c, id)
 				return nil, err
@@ -144,8 +144,15 @@ func pollMCPTask(ctx context.Context, c *mcp.ClientSession, method, server, cwd 
 	}
 }
 
-func fulfillMCPInputs(raw json.RawMessage, server, cwd string) (mcp.InputResponseMap, error) {
+type elicitationKey struct{}
+type Elicit func(context.Context, string, mcp.ElicitParams) (*mcp.ElicitResult, error)
+
+func WithElicitation(ctx context.Context, callback Elicit) context.Context {
+	return context.WithValue(ctx, elicitationKey{}, callback)
+}
+func fulfillMCPInputs(ctx context.Context, raw json.RawMessage, server, cwd string) (mcp.InputResponseMap, error) {
 	var requests map[string]struct {
+		Params mcp.ElicitParams
 		Method string `json:"method"`
 	}
 	if err := json.Unmarshal(raw, &requests); err != nil || requests == nil {
@@ -153,6 +160,18 @@ func fulfillMCPInputs(raw json.RawMessage, server, cwd string) (mcp.InputRespons
 	}
 	responses := make(mcp.InputResponseMap, len(requests))
 	for id, request := range requests {
+		if ask, _ := ctx.Value(elicitationKey{}).(Elicit); ask != nil && request.Method == "elicitation/create" {
+			answer, err := ask(ctx, server, request.Params)
+			if err != nil {
+				return nil, err
+			}
+			responses[id] = answer
+			continue
+		}
+		if request.Method == "elicitation/create" {
+			responses[id] = &mcp.ElicitResult{Action: "decline"}
+			continue
+		}
 		if request.Method != "roots/list" {
 			return nil, fmt.Errorf("MCP server %s requested unsupported client input %q", server, request.Method)
 		}

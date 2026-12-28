@@ -116,7 +116,11 @@ def run(binary, version, root, server):
             message.get("id") == "prompt" if version == 1 else
             message.get("params", {}).get("update", {}).get("state") == "idle"
         ), start)
-        assert terminal.get("method") != "session/request_permission", terminal
+        assert terminal.get("method") == "session/request_permission", terminal
+        assert terminal["params"]["sessionId"] == client.params["sessionId"]
+        client.write({"jsonrpc":"2.0","id":terminal["id"],"result":{"outcome":{"outcome":"selected","optionId":"session"}}})
+        terminal = client.reply("prompt") if version == 1 else client.until(
+            lambda m: m.get("params", {}).get("update", {}).get("state") == "idle", start)
         if version == 1:
             assert terminal.get("result") == {"stopReason": "end_turn"}, terminal
         assert reported_context(start) == 1048576

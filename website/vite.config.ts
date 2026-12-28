@@ -7,9 +7,11 @@ import { fumadocsMdx } from "fumadocs-mdx/vite"
 import { defineConfig } from "vite"
 import { site, sourceInstallBase } from "./src/site.ts"
 
+const port = 3232
+
 export default defineConfig({
-  server: { port: 3000 },
-  preview: { host: "127.0.0.1" },
+  server: { port, strictPort: true },
+  preview: { host: "127.0.0.1", port, strictPort: true },
   define: {
     "process.env.ADA_SITE_URL": JSON.stringify(site.url),
     "process.env.ADA_VERSION": JSON.stringify(site.version),

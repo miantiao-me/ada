@@ -36,7 +36,7 @@ export function createAda(options = {}) {
     const { signal } = controller
     hostCalls.set(id, controller)
     try {
-      const result = await options.tools[params.name].execute(params.input, { sessionId: params.sessionId, signal })
+      const result = await options.tools[params.name].execute(params.input, { sessionId: params.sessionId, executionId: params.executionId, signal })
       if (!signal.aborted) send({ id, result: { content: typeof result === "string" ? result : encode(result ?? null) } })
     } catch {
       if (!signal.aborted) send({ id, result: { isError: true, content: "Host tool failed" } })
@@ -120,6 +120,15 @@ export function createAda(options = {}) {
       return
     }
     if (frame.method === "$/cancel_request") return hostCalls.get(frame.params.requestId)?.abort()
+    if (frame.method === "_ada/question") {
+      const controller = new AbortController()
+      hostCalls.set(frame.id, controller)
+      void Promise.resolve().then(() => options.onQuestion(frame.params, controller.signal))
+        .then(result => send({ id: frame.id, result: result ?? { cancelled: true } }))
+        .catch(() => send({ id: frame.id, result: { cancelled: true } }))
+        .finally(() => hostCalls.delete(frame.id))
+      return
+    }
     if (frame.method === "_ada/tool") return void host(frame)
     if (frame.method === "_ada/task") {
       publish({ type: "task", ...frame.params })
@@ -153,7 +162,7 @@ export function createAda(options = {}) {
   const tools = Object.entries(options.tools ?? {}).map(([name, tool]) => ({
     name, description: tool.description, inputSchema: tool.inputSchema ?? { type: "object" },
   }))
-  const ready = call("initialize", { protocolVersion: 2, capabilities: {}, _meta: { taskEvents: true, tools } })
+  const ready = call("initialize", { protocolVersion: 2, capabilities: {}, _meta: { taskEvents: true, questions: !!options.onQuestion, tools } })
   ready.catch(stop)
 
   async function open(sessionId, settings = {}) {
@@ -182,6 +191,10 @@ export function createAda(options = {}) {
         error => { if (turns.get(id) === turn) finish(id, error) },
       )
     }
+    async function control(method, params) {
+      if (sessions.get(id) !== handle) throw new Error("Session closed")
+      return call("_ada/" + method, { ...params, sessionId: id })
+    }
     async function close() {
       if (sessions.get(id) !== handle) return
       sessions.delete(id)
@@ -200,8 +213,14 @@ export function createAda(options = {}) {
       id, interrupted: info._meta?.interrupted === true, cancel, close,
       async steer(text) {
         if (sessions.get(id) !== handle) throw new Error("Session closed")
-        await call("_ada/steer", { sessionId: id, text })
+        return (await call("_ada/steer", { sessionId: id, text })).messageId
       },
+      async interrupt(text) { return (await control("interrupt", { text })).messageId },
+      async followUp(text) { return (await control("follow_up", { text })).messageId },
+      async withdraw(messageId) { await control("withdraw", { messageId }) },
+      async inputStatus(messageId) { return (await control("input_status", { messageId })).state },
+      async fork(eventId, summary = false) { return open((await control("fork", { eventId, summary })).sessionId) },
+      async clone() { return open((await control("clone", {})).sessionId) },
       async export(format = "markdown") {
         if (sessions.get(id) !== handle) throw new Error("Session closed")
         return (await call("_ada/export", { sessionId: id, format })).text

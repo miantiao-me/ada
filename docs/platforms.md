@@ -1,32 +1,25 @@
 # Platforms and limitations
 
-ada runs on Linux (x64, arm64), macOS (arm64) and Windows (x64, arm64). The Linux binaries are fully static and run on any distribution.
+| Platform | Supported processors | Shell | Sandbox |
+| --- | --- | --- | --- |
+| macOS | Apple silicon | Bash or sh | Seatbelt |
+| Linux | x64, arm64 | Bash or sh | Landlock where available |
+| Windows | x64, arm64 | Git Bash or PowerShell | Unavailable |
 
-On Linux and macOS, the `bash` tool uses `ADA_SHELL` if set, otherwise `bash` from `PATH` (or `/bin/bash`), falling back to `sh` (from `PATH` or `/bin/sh`) when `bash` isn't installed.
-
-On Linux and macOS, keychain items use `service=ada` and the credential name as `account`. Saved keys and sign-ins from earlier Ada builds still work.
+See [installation options](getting-started.md#install). The standalone download includes everything Ada needs to start. Set `ADA_SHELL` to choose a different shell. Run `ada doctor sandbox` to check whether your machine can isolate commands.
 
 ## Windows
 
-- Keys are stored in Credential Manager as `ada:<name>`. Saved keys and sign-ins from earlier Ada builds still work.
-- The `bash` tool uses Git for Windows' bash if installed (or `ADA_SHELL`), otherwise PowerShell.
-- **There is no sandbox.** `sandbox: "require"` refuses to run shell commands or MCP servers, and the `explore` agent has no shell.
-- Config and data live in `%USERPROFILE%\.config\ada` and `%USERPROFILE%\.local\share\ada`.
-- Ctrl+Z does not suspend.
+- Configuration lives in `%USERPROFILE%\.config\ada` and data in `%USERPROFILE%\.local\share\ada`.
+- Credentials appear in Credential Manager as `ada:<name>`.
+- With `"sandbox": "require"`, Ada refuses shell commands and local MCP processes. The `explore` sub-agent has no shell.
+- Ctrl+Z does not suspend Ada.
 
 ## Limitations
 
-- **Network** is all or nothing; there is no per-host allowlist.
-- **Rewind** only tracks `write` and `edit`, not files changed by shell commands, and only restores files inside the write roots.
-- **Images** are sent as-is, up to 5 MB and 8000×8000 pixels. Pass a path with `--image` or attach an image via ACP.
-- **MCP:** sampling and elicitation requests are declined.
-- **Sub-agents** can be started by plugins and the `agent` tool.
-- **ACP v2** is still a preview spec and may change.
-- **macOS:** the Seatbelt sandbox doesn't run in CI yet.
-- **Subscriptions:** ChatGPT and Grok only (see [Providers](providers.md)). `ada usage` doesn't report Grok plans yet, and the Codex browser sign-in needs port 1455 free.
-- **Not supported:** Bedrock, Vertex, Azure OpenAI, and Claude Pro/Max or Copilot subscriptions.
-
-## Compatibility
-
-
-The [development test commands](development.md#testing) cover providers, shell tools, file rewind, CLI input and ACP clients.
+- [Rewind](rewind.md) restores tracked files inside writable folders. It cannot undo shell commands.
+- Images must fit within 5 MB and 8000 × 8000 pixels. Attach them with `--image FILE` or an ACP editor.
+- [MCP](mcp.md) servers cannot request model sampling or user input through elicitation.
+- [ACP](integrations.md#acp) v2 is a preview. Use v1 if your editor requires it.
+- [Subscription sign-in](providers.md#subscriptions) supports ChatGPT and Grok. For ChatGPT browser login, keep port 1455 free or use `ada login codex --device`.
+- Bedrock, Vertex and Azure OpenAI require a compatible gateway. Claude Pro, Claude Max and Copilot subscriptions are unsupported.

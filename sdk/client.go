@@ -23,6 +23,7 @@ type Tool struct {
 }
 
 type Options struct {
+	OnQuestion               func(context.Context, Object) Object
 	Binary, CWD, Mode, Model string
 	Env                      map[string]string
 	NoSave                   bool
@@ -134,7 +135,7 @@ func New(ctx context.Context, o Options) (*Client, error) {
 	life, cancel := context.WithCancel(context.Background())
 	c := &Client{opts: o, cmd: cmd, input: input, ctx: life, stop: cancel, closed: make(chan struct{}), calls: map[int]chan Object{}, sessions: map[string]*Session{}, listeners: map[int]*inbox{}}
 	go c.read(out)
-	_, err = c.call(ctx, "initialize", Object{"protocolVersion": 2, "capabilities": Object{}, "_meta": Object{"taskEvents": true, "tools": defs}})
+	_, err = c.call(ctx, "initialize", Object{"protocolVersion": 2, "capabilities": Object{}, "_meta": Object{"taskEvents": true, "questions": o.OnQuestion != nil, "tools": defs}})
 	if err != nil {
 		c.Close()
 		return nil, err
@@ -200,7 +201,7 @@ func (c *Client) read(out io.Reader) {
 			if ch != nil {
 				ch <- f
 			}
-		case "_ada/tool", "session/request_permission":
+		case "_ada/question", "_ada/tool", "session/request_permission":
 			id, _ := f["id"].(string)
 			ctx, cancel := context.WithCancel(c.ctx)
 			handlers.Store(id, cancel)
@@ -237,7 +238,14 @@ func (c *Client) read(out io.Reader) {
 
 func (c *Client) handle(ctx context.Context, id, method string, p Object) {
 	var result Object
-	if method == "session/request_permission" {
+	if method == "_ada/question" {
+		if c.opts.OnQuestion != nil {
+			result = c.opts.OnQuestion(ctx, p)
+		}
+		if result == nil {
+			result = Object{"cancelled": true}
+		}
+	} else if method == "session/request_permission" {
 		choice := "reject"
 		if c.opts.OnPermission != nil && c.opts.OnPermission(ctx, p) {
 			choice = "allow"
@@ -249,7 +257,7 @@ func (c *Client) handle(ctx context.Context, id, method string, p Object) {
 		args, _ := p["input"].(Object)
 		result = Object{"content": "Host tool failed", "isError": true}
 		if t, ok := c.opts.Tools[name]; ok {
-			value, err := t.Execute(ctx, sid, args)
+			value, err := t.Execute(context.WithValue(ctx, executionIDKey{}, p["executionId"]), sid, args)
 			if err == nil {
 				if text, ok := value.(string); ok {
 					result = Object{"content": text}
@@ -388,6 +396,46 @@ func (s *Session) request(ctx context.Context, method string, p Object) (Object,
 	return s.c.call(ctx, method, p)
 }
 
+type executionIDKey struct{}
+
+func ExecutionID(ctx context.Context) string {
+	id, _ := ctx.Value(executionIDKey{}).(string)
+	return id
+}
+
+func (s *Session) SendInput(ctx context.Context, mode, text string) (string, error) {
+	switch mode {
+	case "steer", "interrupt", "follow_up":
+	default:
+		return "", errors.New("unknown input mode")
+	}
+	r, err := s.request(ctx, "_ada/"+mode, Object{"text": text})
+	id, _ := r["messageId"].(string)
+	return id, err
+}
+func (s *Session) Withdraw(ctx context.Context, id string) error {
+	_, err := s.request(ctx, "_ada/withdraw", Object{"messageId": id})
+	return err
+}
+func (s *Session) InputStatus(ctx context.Context, id string) (string, error) {
+	r, err := s.request(ctx, "_ada/input_status", Object{"messageId": id})
+	state, _ := r["state"].(string)
+	return state, err
+}
+func (s *Session) Fork(ctx context.Context, event string, summary bool) (*Session, error) {
+	return s.branch(ctx, "_ada/fork", Object{"eventId": event, "summary": summary})
+}
+func (s *Session) Clone(ctx context.Context) (*Session, error) {
+	return s.branch(ctx, "_ada/clone", Object{})
+}
+func (s *Session) branch(ctx context.Context, method string, p Object) (*Session, error) {
+	r, err := s.request(ctx, method, p)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := r["sessionId"].(string)
+	return s.c.ResumeSession(ctx, id, "")
+}
 func (s *Session) Steer(ctx context.Context, text string) error {
 	_, err := s.request(ctx, "_ada/steer", Object{"text": text})
 	return err

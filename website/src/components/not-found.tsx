@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router"
 import { Header } from "./header"
 
-// AsciiUI · 404 screen · https://asciiui.site/components/not-found/ (MIT, /asciiui.LICENSE.txt)
+// AsciiUI · 404 screen · https://asciiui.site/components/not-found/ (MIT, /asciiui-license.txt)
 const art = [
   "██     ██   ▄███████▄   ██     ██",
   "██     ██   ██     ██   ██     ██",

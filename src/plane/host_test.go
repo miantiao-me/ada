@@ -51,7 +51,11 @@ func TestPluginModelRequestKeepsAnthropicContentBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	messages := wire.Anthropic(request)["messages"]
+	plan, err := wire.EncodeProvider(t.Context(), wire.ProviderRequest{API: "anthropic", Request: request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := plan.Body["messages"]
 	var got, want []wire.Object
 	if err := json.Unmarshal([]byte(wire.JSON(messages)), &got); err != nil {
 		t.Fatal(err)

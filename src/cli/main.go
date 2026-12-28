@@ -22,7 +22,7 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
-const usage = `ada — a headless agent for the CLI and ACP
+var usage = `ada — a headless agent for the CLI and ACP
 
 usage:
   ada [flags]                      read prompts one line at a time
@@ -32,6 +32,9 @@ usage:
   ada export <session> [markdown|json|html]
   ada --recover -s <session>       continue an interrupted task at a safe boundary
   ada sessions [--live]            list recent or live sessions
+  ada waits [--json]               show saved tasks waiting for time or input
+  ada fork <session> [event]       copy a conversation up to an event
+  ada clone <session>              copy all conversation branches
   ada log [session]                show a session's event tree (● on head path, ◉ head)
   ada rewind <event> [-s session] [--no-files] [--force]
                                   move the head to an earlier event and restore the files
@@ -40,13 +43,15 @@ usage:
   ada checkpoint import <file>     restore a session exported elsewhere
   ada replay <session> [--plugin a.js ...] [--vs b.js ...] [--deep]
                                   re-run a recorded session against other plugins
+  ada serve [port|loopback:port]   authenticated ACP over HTTP and SSE (default ` + defaultServeAddress + `)
+  ada trust [list|revoke]          manage project plugin and MCP trust
   ada acp                          ACP v1/v2 over stdio for editors and automation
   ada secret set <name>            store a secret in the OS keychain (reads stdin)
   ada mcp list|login|logout [server]
                                   MCP servers and their status; OAuth login for HTTP servers
-  ada login [codex|grok]           sign in with a ChatGPT or SuperGrok subscription
-  ada logout <codex|grok>          sign out of a subscription
-  ada usage [codex] [--json]       a subscription's usage limits
+  ada login [` + subscriptionOptions + `]    sign in to a subscription or gateway
+  ada logout <` + subscriptionOptions + `>   remove a saved sign-in
+  ada usage [` + subscriptionOptions + `] [--json]  usage, limits and balances
   ada models [query] [--refresh]   list models (built-in + ada's catalog); --refresh re-downloads
   ada doctor [area ...] [--deep]   check models, mcp, plugins, skills, sandbox, sessions, runtime
                                   --deep also connects to servers and runs plugins
@@ -61,15 +66,14 @@ flags:
   -y, --yes            auto mode: a reviewer model approves or blocks risky calls
       --yolo           approve every call, unreviewed
       --read-only      deny writes, shell and MCP
-  -m, --model <ref>    provider/model (default deepseek/deepseek-flash), e.g.
+  -m, --model <ref>    provider/model (default ` + ada.DefaultModel + `), e.g.
                        openai/gpt-6.2-sol, google/gemini-pro-latest, opencode/claude-opus-5-5
       --effort <lvl>   low|medium|high|xhigh|max (default high)
-      --fast           fast mode where the model has it (Claude Opus 5.5, OpenAI):
-                       faster output at premium pricing
+      --fast           faster output at premium pricing on supported models
       --no-net         deny outbound network to shell / MCP children
       --sandbox <m>    on|require|off (default off)
       --write-root <d> extra writable root (repeatable)
-      --plugin <file>  load a plugin (repeatable); --no-plugins disables all
+      --plugin <file>  load a plugin (repeatable); --no-plugins skips external scripts
       --profile <name> use an agent profile for the task
       --steer-stdin    read guidance from stdin, one line at a time during -p
       --schema <json>  require a JSON answer matching this schema
@@ -256,8 +260,12 @@ func parse(args []string, c *ada.Config) (options, error) {
 	case "rpc":
 		o.command = "acp"
 	case "serve":
-		return o, errors.New("use ada acp for editor integration or ada -p for a single prompt")
-	case "", "export", "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "acp", "replay", "models", "update", "mcp", "login", "logout", "usage":
+		addr, err := serveAddress(o.args)
+		if err != nil {
+			return o, err
+		}
+		o.args = []string{addr}
+	case "", "waits", "fork", "clone", "export", "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "acp", "replay", "models", "update", "mcp", "login", "logout", "usage":
 	default:
 		o.prompt = strings.Join(append([]string{o.command}, o.args...), " ")
 		o.command = ""
@@ -311,6 +319,11 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	if err != nil {
 		return finish(err)
 	}
+	if len(args) > 0 && args[0] == "trust" {
+		return finish(ada.ManageTrust(cwd, args[1:], out))
+	}
+	serveToken := os.Getenv("ADA_SERVE_TOKEN")
+	_ = os.Unsetenv("ADA_SERVE_TOKEN")
 	cfg, err := ada.LoadCLIConfig(cwd)
 	if err != nil {
 		return usageError(err)
@@ -320,7 +333,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		return usageError(err)
 	}
 	switch opt.command {
-	case "export", "doctor", "models", "sessions", "log", "mcp":
+	case "waits", "export", "doctor", "models", "sessions", "log", "mcp":
 		if opt.command == "mcp" && len(opt.args) > 0 && opt.args[0] != "list" && opt.args[0] != "--json" {
 			break
 		}
@@ -398,6 +411,10 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}
 		return 0
 	}
+	if (opt.command == "" || opt.command == "acp" || opt.command == "serve" || opt.command == "mcp") && cfg.ProjectExtensionsSkipped(cwd) {
+		fmt.Fprintln(stderr, "Project extensions skipped. Review .ada/ and run ada trust to enable them.")
+	}
+	cfg.SkipProviderScripts = opt.noPlugins
 	kernelOptions := ada.OpenOptions{ValidateProviders: true, SkipMCPConfig: true}
 	switch opt.command {
 	case "":
@@ -406,10 +423,10 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		kernelOptions.ReportTerminalStalls = true
 		kernelOptions.OrderedTurnEvents = true
 		kernelOptions.ModelContext = ctx
-	case "acp":
+	case "serve", "acp":
 		kernelOptions.OrderedTurnEvents = true
 		kernelOptions.ModelContext = ctx
-		if len(opt.args) > 0 && opt.args[0] == "login" {
+		if opt.command == "acp" && len(opt.args) > 0 && opt.args[0] == "login" {
 			opt.command, opt.args = "login", opt.args[1:]
 		} else {
 			kernelOptions.SkipMCPConfig = false
@@ -460,7 +477,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		if opt.command == "logout" {
 			dst = stderr
 		}
-		if err := subscriptionCommand(ctx, k.Config, opt.command, opt.args, dst); err != nil {
+		if err := subscriptionCommand(ctx, k.Config, opt.command, opt.args, dst, loginInput{file: in}); err != nil {
 			if invalid, ok := errors.AsType[subscriptionArgumentError](err); ok {
 				fmt.Fprintln(stderr, invalid)
 				return 2
@@ -474,6 +491,10 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		return 0
 	case "doctor":
 		return runDoctor(ctx, k, opt, out, stderr)
+	case "serve":
+		unsubscribe := startPlugins()
+		defer unsubscribe()
+		return finish(serveACP(ctx, k, opt.args[0], stderr, serveToken))
 	case "acp":
 		unsubscribe := startPlugins()
 		defer unsubscribe()
@@ -503,6 +524,34 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			return finish(sessionJSON(k, out))
 		}
 		return finish(listSessions(k.Store, out, stderr))
+	case "waits":
+		if len(opt.args) > 0 {
+			return usageError(errors.New("usage: ada waits [--json]"))
+		}
+		waits, err := k.Store.Waiting(ctx)
+		if err != nil {
+			return finish(err)
+		}
+		if opt.output == "json" {
+			return finish(json.NewEncoder(out).Encode(waits))
+		}
+		for _, w := range waits {
+			fmt.Fprintln(out, w["sessionId"], plain(wire.Str(w["reason"])), plain(wire.Str(w["until"])))
+		}
+		return 0
+	case "fork", "clone":
+		if len(opt.args) < 1 || len(opt.args) > 2 {
+			return usageError(errors.New("usage: ada fork SESSION [EVENT] or ada clone SESSION"))
+		}
+		target := ""
+		if len(opt.args) == 2 {
+			target = opt.args[1]
+		}
+		next, err := k.Branch(ctx, opt.args[0], target, opt.command == "clone", false)
+		if err == nil {
+			fmt.Fprintln(out, next.ID)
+		}
+		return finish(err)
 	case "rewind":
 		target, files, force := rewindOptions(opt.args)
 		if target == "" {
@@ -805,6 +854,7 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, format
 	finished := false
 	if format == "text" && p.OnTask == nil {
 		p.Approve = cliApproval(in, stderr)
+		p.Question = cliQuestion(in, stderr)
 	}
 	p.Emit = func(u ada.Update) {
 		printMu.Lock()
@@ -846,7 +896,7 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, format
 	defer printMu.Unlock()
 	finished = true
 	if format != "text" {
-		if len(k.Config.Routes.Fallback) == 0 && k.Config.Routes.Vision == "" && k.Config.Task.Profile == "" {
+		if !strings.HasPrefix(model, "router/") && len(k.Config.Routes.Fallback) == 0 && k.Config.Routes.Vision == "" && k.Config.Task.Profile == "" {
 			r.Model = model
 		}
 		writeErr := emitJSON(struct {

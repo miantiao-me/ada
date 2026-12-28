@@ -49,22 +49,21 @@ func (r *rpc) approve(ctx context.Context, turn *rpcTurn, children bool, root st
 	defer func() { r.mu.Lock(); delete(r.asks, requestID); r.mu.Unlock() }()
 	options := []wire.Object{{"optionId": "allow", "name": "Allow", "kind": "allow_once"}}
 	if len(a.Rules) > 0 {
-		options = append(options, wire.Object{"optionId": "always", "name": "Always allow " + strings.Join(a.Rules, ", "), "kind": "allow_always"})
+		options = append(options, wire.Object{"optionId": "session", "kind": "allow_once", "name": "Allow this action for this session"}, wire.Object{"optionId": "always", "name": "Always allow " + strings.Join(a.Rules, ", "), "kind": "allow_always"})
 	}
 	options = append(options, wire.Object{"optionId": "reject", "name": "Reject", "kind": "reject_once"})
 	summary, command := a.Summary+a.WritePathSummary(), ""
-	switch a.Tool {
-	case "bash":
+	spec := official().byName[a.Tool].Access
+	switch {
+	case spec.Policy == "process":
 		command = a.Summary
 		summary = a.ApprovalSummary()
-	case "hook":
+	case a.Tool == "hook":
 		command = a.command
-	case "read", "write", "edit", "grep", "glob", "web_fetch", "web_search":
+	case spec.Files == "read" || spec.Files == "write" || spec.Policy == "web" || (spec.Files == "workspace" && spec.Policy == "read"):
 		summary = a.ApprovalSummary() + a.WritePathSummary()
-	default:
-		if strings.HasPrefix(a.Tool, "mcp__") {
-			summary = a.ApprovalSummary()
-		}
+	case strings.HasPrefix(a.Tool, "mcp__"):
+		summary = a.ApprovalSummary()
 	}
 	title := firstLine(summary, 200)
 	tool := wire.Object{"toolCallId": id, "name": a.Tool, "title": summary, "kind": rpcToolKind(a.Tool)}
@@ -270,7 +269,7 @@ func acpStopReason(value string) string {
 		return value
 	case "max_steps":
 		return "max_turn_requests"
-	case "budget", "stuck", "blocked":
+	case "budget", "stuck", "blocked", "waiting":
 		return "_" + value
 	default:
 		return "end_turn"
@@ -281,7 +280,7 @@ func acpStopReasonV1(value string) string {
 	switch value {
 	case "blocked":
 		return "refusal"
-	case "budget", "stuck", "error":
+	case "budget", "stuck", "error", "waiting":
 		return "end_turn"
 	default:
 		return acpStopReason(value)

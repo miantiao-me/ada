@@ -5,18 +5,36 @@ ifneq (,$(filter windows,$(OS)))
 else
   BIN := ada
 endif
-LDFLAGS := -X github.com/miantiao-me/ada/src.Version=$(VERSION)
+LDFLAGS := -s -w -X github.com/miantiao-me/ada/src.Version=$(VERSION)
+OUTPUT ?= build/$(BIN)
+export CGO_ENABLED := 1
+TAGS := sqlite_omit_load_extension
+ifeq ($(OS),darwin)
+  TAGS := $(TAGS),libsqlite3
+  # Search the SDK before the driver's optional Homebrew paths.
+  SDK := $(shell xcrun --sdk macosx --show-sdk-path)
+  export CGO_CPPFLAGS := -I$(SDK)/usr/include $(CGO_CPPFLAGS)
+  export CGO_LDFLAGS := -L$(SDK)/usr/lib $(CGO_LDFLAGS)
+else ifeq ($(OS),linux)
+  TAGS := $(TAGS),netgo,osusergo
+  LDFLAGS += -linkmode=external '-extldflags=-static -s'
+endif
 MODFILE := -modfile=build/ada.mod
+GOARGS := $(MODFILE) -tags=$(TAGS)
+# Limit inlining outside the JS execution engine and the turn loop.
+SIZEFLAGS := -gcflags=github.com/MoeForge/moejs/...=-l -gcflags=github.com/MoeForge/moejs/engine= \
+	-gcflags=github.com/klauspost/compress/...=-l -gcflags=mvdan.cc/sh/v3/...=-l \
+	-gcflags=github.com/santhosh-tekuri/jsonschema/v6/...=-l -gcflags=github.com/modelcontextprotocol/go-sdk/...=-l
 
-.PHONY: prepare build test staticcheck smoke e2e bench bench-startup bench-check
+.PHONY: prepare build test staticcheck e2e bench bench-startup bench-check
 prepare:
-	GOOS="$$(go env GOHOSTOS)" GOARCH="$$(go env GOHOSTARCH)" go run ./third_party/moejs
+	CGO_ENABLED=0 GOOS="$$(go env GOHOSTOS)" GOARCH="$$(go env GOHOSTARCH)" go run ./third_party/moejs
 
 build: prepare
-	CGO_ENABLED=0 go build $(MODFILE) -trimpath -ldflags "$(LDFLAGS)" -o build/$(BIN) ./cmd/ada
+	go build $(GOARGS) $(SIZEFLAGS) -trimpath -ldflags "$(LDFLAGS)" -o "$(OUTPUT)" ./cmd/ada
 
 test: prepare
-	go test $(MODFILE) ./...
+	go test $(GOARGS) $(TESTFLAGS) ./...
 
 # Staticcheck loads packages through go list and cannot pass -modfile directly.
 staticcheck: prepare
@@ -24,17 +42,14 @@ staticcheck: prepare
 	moejs=$$(go list $(MODFILE) -m -f '{{.Dir}}' github.com/MoeForge/moejs); \
 	export GOWORK="$$work/go.work"; \
 	go work init "$$PWD" "$$moejs"; \
-	staticcheck ./...
-
-smoke: build
-	bash tests/smoke.sh ./build/$(BIN) "$(VERSION)"
+	staticcheck -tags=$(TAGS) ./...
 
 e2e: build
 	bash tests/e2e.sh ./build/$(BIN)
 
 bench: build
-	python3 benchmarks/run.py --binary build/$(BIN)
-	go test $(MODFILE) -bench . -benchmem ./benchmarks > build/bench-go.txt
+	python3 benchmarks/run.py --binary build/$(BIN) --runs 31
+	go test $(GOARGS) $(SIZEFLAGS) -run '^$$' -bench . -benchmem ./benchmarks ./src > build/bench-go.txt
 	cat build/bench-go.txt
 
 bench-startup: build
@@ -42,4 +57,4 @@ bench-startup: build
 
 bench-check: build
 	@test -n "$(BASELINE)" || (echo "Set BASELINE to a prior bench.json"; exit 2)
-	python3 benchmarks/run.py --binary build/$(BIN) --baseline "$(BASELINE)" --output build/bench-check.json
+	python3 benchmarks/run.py --binary build/$(BIN) --runs 31 --baseline "$(BASELINE)" --output build/bench-check.json

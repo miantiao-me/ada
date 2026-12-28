@@ -37,7 +37,7 @@ def run(binary, version):
             '{"titles":false,"auto_update":false,"model":"anthropic/claude-opus-5-5"}')
         mock, record = root / "responses.jsonl", root / "requests.jsonl"
         mock.write_text('{"text":"Probe complete."}\n' * 4)
-        env = dict(PATH=os.environ["PATH"], HOME=str(root), ADA_OFFLINE="1",
+        env = dict(PATH=os.environ["PATH"], HOME=str(root), ADA_TRUST_PROJECT="1", ADA_OFFLINE="1",
                    XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
                    XDG_CACHE_HOME=str(root / "cache"), ADA_DB=str(root / "store.db"),
                    ADA_MOCK_SCRIPT=str(mock), ADA_MOCK_RECORD=str(record))

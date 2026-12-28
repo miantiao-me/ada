@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/miantiao-me/ada/plugins"
 	"github.com/miantiao-me/ada/src/wire"
 )
 
@@ -17,6 +18,7 @@ type ModelSpec struct {
 	API       string   `json:"api"`
 	BaseURL   string   `json:"base_url"`
 	Reasoning bool     `json:"reasoning"`
+	NoTools   bool     `json:"no_tools,omitempty"`
 	Efforts   []string `json:"efforts,omitempty"`
 	Images    bool     `json:"images,omitempty"`
 	PDF       bool     `json:"pdf,omitempty"`
@@ -66,6 +68,8 @@ func (m *ModelSpec) readJSON(data []byte, defaultName string) error {
 			m.Context = int(min(max(configInt(value, defaultModelContext), 0), bound))
 		case "max_output":
 			m.MaxOutput = int(min(max(configInt(value, defaultModelMaxOutput), 0), bound))
+		case "no_tools":
+			m.NoTools = string(value) == "true"
 		case "reasoning":
 			m.Reasoning = string(value) == "true"
 		case "efforts":
@@ -214,12 +218,12 @@ func (p Provider) modelSpec(provider, id string) ModelSpec {
 
 func (m ModelSpec) withInferredMedia(provider, api string) ModelSpec {
 	if m.Images && (m.inferPDF || m.inferAudio) {
-		kind := apiKind(cmp.Or(m.API, api))
+		p := plugins.Lookup(cmp.Or(m.API, api))
 		if m.inferPDF {
-			m.PDF = kind == "anthropic" || kind == "gemini" || kind == "responses" && (provider == "openai" || provider == "codex")
+			m.PDF = p != nil && (p.PDF || slices.Contains(p.PDFProviders, provider))
 		}
 		if m.inferAudio {
-			m.Audio = kind == "gemini"
+			m.Audio = p != nil && p.InferAudio
 		}
 	}
 	m.inferPDF, m.inferAudio = false, false

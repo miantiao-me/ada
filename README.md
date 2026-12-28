@@ -1,6 +1,6 @@
 <img src="assets/icon.svg" width="64" height="64" alt="ada">
 
-Ada is a headless agent. Research a question, organize files or edit code from a shell, an ACP client or an application. One Go binary handles sessions, tools and permissions. It includes MoeJS for JavaScript plugins and Codemode.
+Ada is a headless agent for your terminal, editor and scripts. Ask it to compare documents, investigate a failing test or edit files. Choose a [profile](docs/tasks.md#profiles-and-workspaces) to control which tools it can use.
 
 ## Install
 
@@ -41,61 +41,53 @@ mise use -g github:miantiao-me/ada@latest
 
 Run `ada update` to see the upgrade command for your package manager. Standalone builds check for updates daily or when you run `ada update`.
 
-## Quick start
+## Run your first task
+
+Choose how to connect a model.
+
+| Account | What to do |
+| --- | --- |
+| DeepSeek | Set `DEEPSEEK_API_KEY` in your environment. Ada uses `deepseek/deepseek-flash` by default. |
+| ChatGPT | Run `ada login codex` and pick a model from the list. |
+| Grok | Run `ada login grok` and pick a model from the list. |
+| [Magpie](docs/providers.md#magpie) | Start Magpie, run `ada login magpie` and press Enter twice for local defaults. |
+| Another provider or a local model | Follow the [provider guide](docs/providers.md) and run `ada models`. |
+
+For the default model, try a question that needs no files.
 
 ```sh
-ada                              # chat one line at a time
-ada login codex                  # sign in with a ChatGPT subscription
-ada login grok                   # sign in with a Grok subscription
-ada -p "Summarize the meeting notes"    # one-shot; answer on stdout
-ada -c                           # continue the latest session in this directory
-ada -m openai/gpt-6.2-sol        # any provider/model
-ada --prompt-file - --output-format json < prompt.txt
-ada acp                          # editor integration over stdin and stdout
+ada --profile tiny -p "Explain recursion in one sentence"
 ```
 
-The default model is `deepseek/deepseek-flash`. Set `DEEPSEEK_API_KEY` or choose another model with `--model`.
+Signing in leaves the default model unchanged. For a signed-in account, add `-m provider/model` to the command. Copy the full ID from `ada models`. To save your choice, run `ada` and enter `/model provider/model`.
 
-After signing in, pass a listed `codex/` or `grok/` model to `-m provider/model` or type `/model provider/model` during a conversation.
+Run `ada doctor models` if you cannot connect. Check limits and balances with `ada usage codex`, `ada usage grok` or `ada usage magpie`.
 
-## Features
+## Choose a profile
 
-- **Any model.** Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, Ollama, LM Studio, and every provider on [models.dev](https://models.dev). Switch mid-session.
-- **Subscriptions.** Sign in with a ChatGPT or Grok plan (`ada login codex`, `ada login grok`) instead of an API key.
-- **Optional sandbox.** With `--sandbox on`, commands run under Landlock (Linux) or Seatbelt (macOS): writes stay in the workspace unless a command names another directory, which is approved like any write there.
-- **Approvals.** File changes show their diff first; permission rules allow, ask or deny ahead of time.
-- **Rewind.** Move back to any point in a session and the files follow. The next prompt starts a new branch.
-- **Sub-agents.** Delegate tasks to agents that run in parallel, in the background, or in their own git worktree.
-- **Extensible.** MCP servers, skills, custom commands, hooks and JavaScript plugins.
-- **Automation.** Read a prompt from stdin, stream JSON events or connect an editor over ACP v1 or v2.
+| To do this | Run |
+| --- | --- |
+| Chat using the text you supply | `ada --profile tiny` |
+| Compare documents without editing them | `ada --profile research -p "Compare the proposals in notes/ and cite the files"` |
+| Change code and run tests | `ada --profile coding -p "Fix the failing test and rerun it"` |
 
-## Use Ada from an application
+In a conversation, type `/mode ask` to review proposed changes before they run, `/help` for commands and `/exit` to quit. Run `ada -c` in the same directory to continue. You can [rewind](docs/rewind.md) edits made by the file tools. Shell changes require a separate backup or version control.
 
-[Node.js, Python and Go](docs/integrations.md) clients can run a task, subscribe to updates, register tools and guide an active session. Each client launches a local Ada process over stdio.
+## Guides
 
-Use a [task profile](docs/tasks.md) to give a research assistant access to specific tools, set a deadline or require a machine-readable answer.
-
-```sh
-ada --read-only --timeout-ms 60000 -p "Summarize the sources in notes.md"
-ada --schema '{"type":"array","items":{"type":"string"}}' -p "List the action items in notes.md"
-```
-
-## Documentation
-
-- [Getting started](docs/getting-started.md) · Installation, CLI and scripting
-- [Configuration](docs/configuration.md) · [Providers](docs/providers.md) · [Permissions](docs/permissions.md)
-- [Prompts, commands and skills](docs/prompts.md) · [Tools](docs/tools.md) · [Rewind](docs/rewind.md)
-- [Sub-agents](docs/subagents.md) · [Codemode](docs/codemode.md) · [MCP](docs/mcp.md) · [Hooks](docs/hooks.md) · [Plugins](docs/plugins.md)
-- [Integrations](docs/integrations.md) · JSON output and ACP
-- [Security model](docs/security.md) · [Architecture](docs/architecture.md) · [Platforms and limitations](docs/platforms.md)
-- [Development](docs/development.md): building, testing, releases · [Design](DESIGN.md)
-
-## Build
-
-```sh
-make build              # Go 1.26, build/ada
-```
+- [Get started](docs/getting-started.md) with installation, model selection and saved sessions.
+- [Choose a provider](docs/providers.md), [set defaults](docs/configuration.md) and [manage permissions](docs/permissions.md).
+- [Set task limits](docs/tasks.md), [delegate to sub-agents](docs/subagents.md) and [reuse prompts or skills](docs/prompts.md).
+- [Choose tools](docs/tools.md), [connect MCP servers](docs/mcp.md) and [combine calls with Codemode](docs/codemode.md).
+- [Review and trust a project](docs/security.md#trust-a-project), [load plugins](docs/plugins.md) and [run hooks](docs/hooks.md).
+- [Answer a paused task](docs/tasks.md#questions-and-waits), [copy a conversation](docs/rewind.md#copy-a-conversation) or [connect over HTTP](docs/integrations.md#connect-over-http).
+- [Connect an editor over ACP or automate tasks in CI](docs/integrations.md).
+- Check [security settings](docs/security.md) and [platform limits](docs/platforms.md).
 
 ## License
 
 [MIT](LICENSE)
+
+## Inspiration
+
+Ada draws inspiration from [oi](https://oi.egoist.dev/), [fx](https://fx.sh/) and [pi](https://pi.dev/).

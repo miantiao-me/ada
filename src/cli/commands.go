@@ -230,7 +230,17 @@ func listModels(ctx context.Context, cfg ada.Config, args []string, out, stderr 
 	}
 	provider, _, _ := strings.Cut(ada.ASCIILower(query), "/")
 	var refreshedAccount bool
-	if refresh && (provider == "codex" || provider == "grok") {
+	if cfg.ExternalProvider(provider) {
+		if err := cfg.RefreshExternal(ctx, provider, ""); err != nil {
+			fmt.Fprintln(stderr, "ada:", err)
+			if refresh {
+				return 1
+			}
+		}
+		refreshedAccount = true
+	}
+	gateway := ada.IsGatewayLogin(provider)
+	if gateway || (refresh && provider != "" && ada.SubscriptionID(provider) == provider) {
 		var err error
 		refreshedAccount, err = ada.RefreshSignedInModels(ctx, cfg.WithModelCatalog(), provider)
 		if ctx.Err() == context.Canceled {
@@ -238,10 +248,12 @@ func listModels(ctx context.Context, cfg ada.Config, args []string, out, stderr 
 		}
 		if err != nil {
 			fmt.Fprintln(stderr, "ada: could not refresh the "+provider+" model list:", ada.Redact(err.Error()))
-			return 1
+			if refresh {
+				return 1
+			}
 		}
 	}
-	if !refreshedAccount && (refresh || !cfg.HasModelCatalog()) {
+	if !gateway && !refreshedAccount && (refresh || !cfg.HasModelCatalog()) {
 		err := ada.RefreshModels(ctx)
 		if ctx.Err() == context.Canceled {
 			return 130
@@ -255,7 +267,7 @@ func listModels(ctx context.Context, cfg ada.Config, args []string, out, stderr 
 			fmt.Fprintln(stderr, "refreshed the model catalog →", ada.ModelCatalogPath())
 		}
 	}
-	if refresh && !refreshedAccount {
+	if refresh && !gateway && !refreshedAccount {
 		// Account model lists refresh independently and retain their saved lists on failure.
 		_ = ada.RefreshSubscriptionModels(ctx, cfg)
 	}
@@ -266,7 +278,7 @@ func listModels(ctx context.Context, cfg ada.Config, args []string, out, stderr 
 	if structured {
 		items := make([]map[string]any, 0, len(rows))
 		for _, row := range rows {
-			items = append(items, map[string]any{"id": row.ID, "api": row.Spec.API, "context": row.Spec.Context, "max_output": row.Spec.MaxOutput, "reasoning": row.Spec.Reasoning, "images": row.Spec.Images, "cost": row.Spec.Cost, "current": row.ID == cfg.Model})
+			items = append(items, map[string]any{"id": row.ID, "api": row.Spec.API, "context": row.Spec.Context, "max_output": row.Spec.MaxOutput, "reasoning": row.Spec.Reasoning, "images": row.Spec.Images, "pdf": row.Spec.PDF, "audio": row.Spec.Audio, "tools": !row.Spec.NoTools, "efforts": row.Spec.Efforts, "cost": row.Spec.Cost, "current": row.ID == cfg.Model})
 		}
 		if err := json.NewEncoder(out).Encode(items); err != nil || len(items) == 0 {
 			return 1

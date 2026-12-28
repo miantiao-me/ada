@@ -2,15 +2,12 @@ package ada
 
 import (
 	"context"
-	"errors"
-	"fmt"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/miantiao-me/ada/src/wire"
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 )
 
 type promptBlocked string
@@ -46,6 +43,16 @@ func (k *Kernel) appendPrompt(ctx context.Context, s Scope, p Prompt, typed stri
 			payload["task_options"] = p.Task
 		}
 		payload["task_policy"] = s.taskPolicy()
+		if s.task != nil {
+			payload["budget"] = s.task.snapshot()
+		}
+		if p.claim != nil && len(p.claim.notes) > 0 {
+			payload["queued_input"] = p.claim.notes
+		}
+		if p.claim != nil && len(p.claim.replay) > 0 {
+			payload["retry_calls"] = p.claim.replay
+			payload["executions"] = p.claim.executions
+		}
 	}
 	if p.requestKey != "" {
 		payload["key"] = p.requestKey
@@ -73,10 +80,6 @@ func (k *Kernel) appendPrompt(ctx context.Context, s Scope, p Prompt, typed stri
 	}
 	event, err := k.appendUserEvent(storeContext, s.Session.ID, payload, p.claim)
 	if err != nil {
-		if constraint, ok := errors.AsType[*sqlite.Error](err); ok && constraint.Code() == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY {
-			// Ada reads SQLite's message after rolling back a prompt with a missing parent event.
-			return errors.New("not an error")
-		}
 		return err
 	}
 	k.announcePlugins(storeContext, s)
@@ -125,44 +128,51 @@ func (k *Kernel) appendPrompt(ctx context.Context, s Scope, p Prompt, typed stri
 }
 
 func (k *Kernel) tools(ctx context.Context, s Scope) []wire.Tool {
+	// A fork reuses the parent's prompt prefix. Execution still checks the child's scope.
+	if s.fork != nil {
+		s.AllowedTools = s.fork.AllowedTools
+		s.toolLimits = s.fork.toolLimits
+	}
+	if s.AllowedTools != nil && len(s.AllowedTools) == 0 {
+		return nil
+	}
+	if s.codeOnly() {
+		if !s.toolAllowed("codemode") {
+			return nil
+		}
+		return []wire.Tool{s.describeTool(official().byName["codemode"].Tool)}
+	}
+	// Only the unfiltered root prefix is stable across permission changes.
+	// Dynamic user plugins and newly activated tools always use live definitions.
+	s = s.withPluginSnapshot()
+	live := s.plugins()
+	stable := len(live) == 0 && s.host == nil && s.turnDepth() == 0 && s.AllowedTools == nil
+	set := s.pluginSet()
 	s.state.mu.Lock()
+	if stable && len(s.state.tools) == 0 && s.state.promptTools != nil && s.state.promptPlugins == set {
+		tools := s.state.promptTools
+		s.state.mu.Unlock()
+		return tools
+	}
 	active := maps.Clone(s.state.tools)
 	s.state.mu.Unlock()
 	k.loadActivatedMCPTools(ctx, s, active)
-	tools := make([]wire.Tool, 0, len(builtinTools)+len(active))
-	for _, t := range builtinTools {
-		if t.Name == "agent" && !s.offersAgent() {
+	catalog := official()
+	tools := make([]wire.Tool, 0, len(catalog.eager)+len(active))
+	for _, t := range catalog.eager {
+		if !s.enabledTool(t.Name) || catalog.byName[t.Name].Access.Key == "agent" && !s.offersAgent() {
 			continue
 		}
 		// The root tool schema stays stable when the permission mode changes.
-		if s.Depth == 0 && s.AllowedTools == nil || s.fork != nil || s.toolAllowed(t.Name) {
-			switch t.Name {
-			case "bash":
-				t.Schema = wire.Parse(wire.JSON(t.Schema))
-				timeout := wire.Obj(wire.Obj(t.Schema["properties"])["timeout_ms"])
-				timeout["description"] = fmt.Sprintf("ms (default %d, max 1800000)", s.Config.BashTimeout)
-			case "codemode":
-				t.Description = fmt.Sprintf("Run async JS in an isolated sandbox (no fs/net; %d MB, %s wall clock incl. tools). Call tools via await tools.read({path}), tools.bash({command}), tools.call(name, input); returns text or throws. console.log and the return value come back. Use for loops, chaining, or filtering large outputs.", s.Config.CodemodeMemory, shortDuration(s.Config.CodemodeTimeout))
-			case "agent":
-				profiles := s.agentProfiles()
-				names := make([]string, 0, len(profiles))
-				t.Schema = wire.Parse(wire.JSON(t.Schema))
-				if s.Config.Subagents == "explicit" {
-					t.Description += " Only use this tool when the user explicitly asks for sub-agents or delegation."
-				}
-				t.Description += "\nTypes:"
-				for _, profile := range profiles {
-					names = append(names, profile.Name)
-					if len(profiles) > 8 {
-						t.Description += " " + profile.Name
-					} else {
-						t.Description += fmt.Sprintf("\n- %s: %s", profile.Name, firstLine(profile.Description, 160))
-					}
-				}
-				wire.Obj(wire.Obj(t.Schema["properties"])["type"])["enum"] = names
-			}
-			tools = append(tools, t)
+		if s.turnDepth() == 0 && s.AllowedTools == nil || s.toolAllowed(t.Name) {
+			tools = append(tools, s.describeTool(t))
 		}
+	}
+	if stable && len(active) == 0 {
+		s.state.mu.Lock()
+		s.state.promptTools, s.state.promptPlugins = tools, set
+		s.state.mu.Unlock()
+		return tools
 	}
 	eager := map[string]wire.Tool{}
 	if s.host != nil {
@@ -172,9 +182,9 @@ func (k *Kernel) tools(ctx context.Context, s Scope) []wire.Tool {
 			}
 		}
 	}
-	for _, p := range s.plugins() {
+	for _, p := range live {
 		for _, t := range p.Tools() {
-			if s.fork == nil && !s.toolAllowed(t.Tool.Name) {
+			if !s.toolAllowed(t.Tool.Name) {
 				continue
 			}
 			if t.Deferred {
@@ -191,7 +201,7 @@ func (k *Kernel) tools(ctx context.Context, s Scope) []wire.Tool {
 		tools = append(tools, eager[name])
 	}
 	for _, name := range slices.Sorted(maps.Keys(active)) {
-		if _, exists := eager[name]; !exists && active[name].Name != "" && (s.fork != nil || s.toolAllowed(name)) {
+		if _, exists := eager[name]; !exists && active[name].Name != "" && s.toolAllowed(name) {
 			tools = append(tools, active[name])
 		}
 	}
@@ -256,6 +266,17 @@ func (s Scope) addToolMessages(messages []wire.Message) []wire.Message {
 func promptAttachments(payload wire.Object) []wire.Block {
 	var blocks []wire.Block
 	for _, raw := range wire.Arr(payload["blocks"]) {
+		// Reuse the already decoded base64 string for plain media blocks.
+		fields := wire.Obj(raw)
+		kind := wire.Str(fields["type"])
+		if kind == "image" || kind == "audio" || kind == "document" {
+			source := wire.Obj(fields["source"])
+			title, hasTitle := fields["title"].(string)
+			if source != nil && (len(fields) == 2 || len(fields) == 3 && hasTitle) {
+				blocks = append(blocks, wire.Block{Type: kind, Title: title, Source: source})
+				continue
+			}
+		}
 		block := decodeStoredBlock([]byte(wire.JSON(raw)))
 		if block.Type != "" {
 			blocks = append(blocks, block)
@@ -276,51 +297,20 @@ func promptBlocks(payload wire.Object) []wire.Block {
 }
 
 func ToolPreview(b wire.Block) string {
-	switch b.Name {
-	case "read", "write", "edit":
-		return wire.Str(b.Input["path"])
-	case "bash":
-		return firstLine(wire.Str(b.Input["command"]), 200)
-	case "grep":
-		pattern, path := wire.Str(b.Input["pattern"]), wire.Str(b.Input["path"])
-		if path != "" {
-			pattern += " in " + path
+	entry := official().byName[b.Name]
+	switch field := entry.Access.Preview; field {
+	case "":
+	case "custom":
+		raw, err := entry.module.Call("preview", wire.JSON(b.Input))
+		var label string
+		if err == nil && json.Unmarshal([]byte(raw), &label) == nil {
+			return firstLine(label, 200)
 		}
-		return pattern
-	case "glob":
-		return wire.Str(b.Input["pattern"])
-	case "web_fetch":
-		return wire.Str(b.Input["url"])
-	case "web_search", "tool_search":
-		return wire.Str(b.Input["query"])
-	case "bash_output", "bash_kill":
-		return wire.Str(b.Input["id"])
-	case "codemode":
-		return firstLine(wire.Str(b.Input["code"]), 200)
-	case "agent":
-		if target := wire.Str(b.Input["to"]); target != "" {
-			if b.Input["stop"] == true {
-				target += " (stop)"
-			}
-			return "→ " + target
-		}
-		profile, ok := b.Input["type"].(string)
-		if !ok {
-			profile = "general"
-		}
-		if b.Input["background"] == true {
-			profile += " (background)"
-		}
-		description := wire.Str(b.Input["description"])
-		if description == "" {
-			description = firstLine(wire.Str(b.Input["task"]), 80)
-		}
-		return profile + " · " + description
 	default:
-		// Match Ada's display without changing the arguments sent to the tool.
-		input := wire.NormalizeJSONNumbers(b.ToolInput(), true)
-		return firstLine(wire.EscapedJSON(input), 200)
+		return firstLine(wire.Str(b.Input[field]), 200)
 	}
+	input := wire.NormalizeJSONNumbers(b.ToolInput(), true)
+	return firstLine(wire.EscapedJSON(input), 200)
 }
 
 func firstLine(value string, limit int) string {

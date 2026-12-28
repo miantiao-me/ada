@@ -123,3 +123,20 @@ class SDKTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0)
                 self.assertIn("cancelled", states)
                 self.assertFalse(Path(cwd, "unexpected").exists())
+
+    async def test_question_and_clone(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            script = Path(cwd, "questions")
+            script.write_text('{"tool":"ask_user","input":{"question":"Choose"}}\n{"text":"answered"}\n')
+            env = dict(HOME=cwd, USERPROFILE=cwd, XDG_CONFIG_HOME=cwd, XDG_DATA_HOME=cwd,
+                       XDG_CACHE_HOME=cwd, ADA_DB=str(Path(cwd, "test.db")), ADA_OFFLINE="1",
+                       ADA_MOCK_SCRIPT=str(script), ADA_KEYCHAIN_FILE=str(Path(cwd, "keys")))
+            requests = []
+            async with Ada(cwd=cwd, env=env, binary=os.environ["ADA_SDK_TEST_BINARY"],
+                           on_question=lambda p: requests.append(p) or {"answers":["yes"]}) as client:
+                result = await client.run("choose")
+                self.assertEqual(requests[0]["sessionId"], result["sessionId"])
+                session = await client.resume_session(result["sessionId"])
+                clone = await session.clone()
+                self.assertNotEqual(session.id, clone.id)
+                self.assertIn("answered", await clone.export())

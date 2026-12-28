@@ -4,11 +4,11 @@ import { defineDocs } from "fumadocs-mdx/macro"
 
 const docs = defineDocs({
   dir: "../docs",
-  docs: { files: ["*.md", "!development.md"] },
+  docs: { files: ["*.md"] },
 })
 export const content = docs.client()
 
-const titles = import.meta.glob<{ title: string }>(["../../docs/*.md", "!../../docs/development.md"], {
+const titles = import.meta.glob<{ title: string }>("../../docs/*.md", {
   eager: true, import: "frontmatter", query: "?only=frontmatter",
 })
 

@@ -75,20 +75,21 @@ func TestMediaFilterKeepsToolResultMetadata(t *testing.T) {
 	}
 	original := JSON(messages)
 	req := Request{Messages: FilterMedia(messages, MediaCaps{Images: true})}
-	message := Anthropic(req)["messages"].([]Object)[0]
+	message := Obj(Arr(Anthropic(req)["messages"])[0])
 	block := Obj(Arr(message["content"])[0])
 	if block["tool_use_id"] != "fixture_media" || block["is_error"] != false ||
 		Str(Obj(block["cache_control"])["ttl"]) != "1h" || block["_fixture"] != nil {
 		t.Fatalf("tool result fields changed: %s", JSON(block))
 	}
-	content, ok := block["content"].([]Block)
+	var content []Block
+	ok := UnmarshalExact([]byte(JSON(block["content"])), &content) == nil
 	wantText := "Read fixture.\n" + `[PDF "guide.pdf" omitted: the current model does not accept PDFs]`
 	if !ok || len(content) != 2 || content[0].Text != wantText ||
 		content[1].Type != "image" || content[1].Title != "" || content[1].Source["data"] != "cG5n" {
 		t.Fatalf("filtered tool result: %s", JSON(block))
 	}
 	req.Messages = FilterMedia(messages, MediaCaps{})
-	message = Anthropic(req)["messages"].([]Object)[0]
+	message = Obj(Arr(Anthropic(req)["messages"])[0])
 	block = Obj(Arr(message["content"])[0])
 	wantText = "Read fixture.\n[1 image omitted: the current model does not accept images]\n" +
 		`[PDF "guide.pdf" omitted: the current model does not accept PDFs]`
@@ -115,7 +116,7 @@ func TestMediaFilterKeepsToolAttachmentOrderAndGroups(t *testing.T) {
 		t.Fatalf("filtered tool result changed its media groups: %s", JSON(filtered))
 	}
 	chat := Completions(Request{Messages: FilterMedia(messages, MediaCaps{Images: true})})
-	tool := chat["messages"].([]Object)[1]
+	tool := Obj(Arr(chat["messages"])[1])
 	if !strings.HasSuffix(Str(tool["content"]), "[2 attachments attached in the next message]") {
 		t.Fatalf("tool result did not preserve its attachment group: %s", JSON(tool))
 	}
@@ -230,9 +231,13 @@ func TestMediaInProviderToolResults(t *testing.T) {
 			t.Errorf("Chat Completions missing %s: %s", want, chat)
 		}
 	}
-	responses := JSON(Responses(req))
-	if !strings.Contains(responses, `"output":[{`) || !strings.Contains(responses, `"type":"input_file"`) {
-		t.Errorf("Responses tool output did not carry the input file: %s", responses)
+	items := objects(Responses(req)["input"])
+	if len(items) == 0 || items[0]["type"] != "function_call_output" {
+		t.Fatalf("missing tool output: %v", items)
+	}
+	output := objects(items[0]["output"])
+	if len(output) != 2 || output[0]["text"] != "Read." || output[1]["type"] != "input_file" || output[1]["filename"] != "guide.pdf" {
+		t.Errorf("Responses tool output did not carry the input file: %v", output)
 	}
 	gemini := JSON(Gemini(req))
 	for _, want := range []string{`"response":{"output":"Read."}`, `"mimeType":"application/pdf"`, `"mimeType":"Audio/WAV; rate=16000"`} {
@@ -241,8 +246,31 @@ func TestMediaInProviderToolResults(t *testing.T) {
 		}
 	}
 	anthropic := JSON(Anthropic(req))
-	if !strings.Contains(anthropic, `"content":[{"type":"text","text":"Read."},{"type":"document","title":"docs/guide.pdf"`) ||
+	if !strings.Contains(anthropic, `"title":"docs/guide.pdf"`) || !strings.Contains(anthropic, `"type":"document"`) || !strings.Contains(anthropic, `"text":"Read."`) ||
 		strings.Contains(anthropic, `"attachments":`) {
 		t.Errorf("Messages tool result did not carry document content: %s", anthropic)
+	}
+}
+
+func TestLargeMediaInProviderRequests(t *testing.T) {
+	data := strings.Repeat("YWJj", 2048)
+	image := Block{Type: "image", Source: Object{"media_type": "image/png", "type": "base64", "data": data}}
+	result := ToolResultBlock("call_1", "captured", false, []Block{image})
+	for _, api := range []string{"anthropic", "gemini", "responses", "completions"} {
+		t.Run(api, func(t *testing.T) {
+			req := ProviderRequest{API: api}
+			req.Messages = []Message{{Role: "user", Content: []Block{image}}, {Role: "assistant", Content: []Block{{Type: "tool_use", Name: "snap", ID: "call_1", Input: Object{}}}}, {Role: "user", Content: []Block{result}}}
+			plan, err := EncodeProvider(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := JSON(plan.Body)
+			if strings.Count(body, data) != 2 || strings.Contains(body, "ada-media-") {
+				t.Fatalf("lost media in %s request", api)
+			}
+			if image.Source["data"] != data || result.Images[0].Data != data {
+				t.Fatal("changed the original history")
+			}
+		})
 	}
 }

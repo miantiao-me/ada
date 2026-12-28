@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -42,6 +43,27 @@ func (k *Kernel) loadActivatedMCPTools(ctx context.Context, s Scope, active map[
 	}
 }
 
+// Skip connections when every allowed tool pattern excludes this server.
+// Glob matches are still checked against the full names after discovery.
+func (s Scope) mayDiscoverMCP(server string) bool {
+	prefix := "mcp__" + server + "__"
+	permits := func(patterns []string) bool {
+		return patterns == nil || slices.ContainsFunc(patterns, func(pattern string) bool {
+			fixed, _, glob := strings.Cut(pattern, "*")
+			return strings.HasPrefix(fixed, prefix) || glob && strings.HasPrefix(prefix, fixed)
+		})
+	}
+	if !permits(s.AllowedTools) {
+		return false
+	}
+	for _, limit := range s.toolLimits {
+		if !permits(limit) {
+			return false
+		}
+	}
+	return true
+}
+
 func (k *Kernel) discoverMCP(ctx context.Context, s Scope, servers []mcpServer, query string) ([]wire.Tool, []string) {
 	type discovery struct {
 		catalog plane.Catalog
@@ -50,6 +72,9 @@ func (k *Kernel) discoverMCP(ctx context.Context, s Scope, servers []mcpServer, 
 	results := make([]discovery, len(servers))
 	var pending sync.WaitGroup
 	for i, server := range servers {
+		if !s.mayDiscoverMCP(server.name) {
+			continue
+		}
 		name := "mcp__" + server.name + "__list_tools"
 		if err := k.authorizeMeta(ctx, s, name, query); err != nil {
 			continue
@@ -164,6 +189,10 @@ func (k *Kernel) callMCP(ctx context.Context, s Scope, b wire.Block) ToolResult 
 	defer c.connection.Release()
 	params := &mcp.CallToolParams{Name: toolName, Arguments: b.Input}
 	call := k.mcpToolCaller(ctx, c, toolName)
+	if s.Question != nil {
+		ctx = plane.WithElicitation(ctx, s.elicit)
+		defer c.connection.EnableElicitation(ctx, s.elicit)()
+	}
 	r, err := call(ctx, params)
 	redact := s.Config.env.mcpRedactor(name, c.source)
 	if err != nil {
@@ -176,6 +205,15 @@ func (k *Kernel) callMCP(ctx context.Context, s Scope, b wire.Block) ToolResult 
 			msg += "; check the granted scopes with ada mcp login " + name + " --scope <scope>"
 		}
 		return failure(errors.New(msg))
+	}
+	if r.StructuredContent != nil {
+		// JSON escaping can hide credentials from a string replacement on the encoded document.
+		r.StructuredContent = redactMCPData(r.StructuredContent, func(text string) string {
+			return s.redact(redact(text))
+		})
+		if s.toolOrigin() == "codemode" && !r.IsError {
+			return ToolResult{Content: wire.JSON(r.StructuredContent), structured: true}
+		}
 	}
 	result := mcpToolResult(r)
 	result.Content = redact(result.Content)
@@ -208,13 +246,31 @@ func (k *Kernel) mcpToolCaller(ctx context.Context, c *mcpBinding, tool string) 
 	}
 }
 
+func redactMCPData(data any, redact func(string) string) any {
+	switch value := data.(type) {
+	case string:
+		return redact(value)
+	case []any:
+		for i, item := range value {
+			value[i] = redactMCPData(item, redact)
+		}
+	case map[string]any:
+		safe := make(map[string]any, len(value))
+		for key, item := range value {
+			safe[redact(key)] = redactMCPData(item, redact)
+		}
+		return safe
+	}
+	return data
+}
+
 func mcpToolResult(r *mcp.CallToolResult) ToolResult {
 	var rendered mcpRendered
 	for _, content := range r.Content {
 		rendered.block(content)
 	}
 	if rendered.text.Len() == 0 && len(rendered.images) == 0 && r.StructuredContent != nil {
-		data := wire.NormalizeJSONNumbers(r.StructuredContent, true)
+		data := wire.NormalizeJSONNumbers(r.StructuredContent, false)
 		rendered.line(wire.EscapedJSON(data))
 	}
 	return ToolResult{Content: rendered.text.String(), Media: mcpImageBlocks(rendered.images), IsError: r.IsError}
@@ -277,4 +333,40 @@ func (k *Kernel) listMCPResources(ctx context.Context, s Scope, name string) Too
 		fmt.Fprintf(&out, "note: %s\n", messages)
 	}
 	return ToolResult{Content: out.String()}
+}
+
+func (s Scope) elicit(ctx context.Context, server string, p mcp.ElicitParams) (*mcp.ElicitResult, error) {
+	declined := &mcp.ElicitResult{Action: "decline"}
+	text := "MCP " + server + ": " + p.Message
+	if p.URL != "" {
+		if !validMCPURL(p.URL) {
+			return declined, nil
+		}
+		text += "\n" + p.URL + "\nEnter yes after completing the action in your browser."
+	} else {
+		text += "\nEnter JSON matching " + wire.JSON(p.RequestedSchema)
+	}
+	a, err := s.ask(ctx, wire.Object{"server": server, "elicitation": p, "questions": []any{wire.Object{"question": text}}})
+	if err != nil || a == nil || a["cancelled"] == true {
+		return declined, err
+	}
+	var value any = a["content"]
+	if answers := wire.Arr(a["answers"]); len(answers) > 0 {
+		value = answers[0]
+	}
+	if p.URL != "" {
+		if value == "yes" || a["action"] == "accept" {
+			return &mcp.ElicitResult{Action: "accept"}, nil
+		}
+		return declined, nil
+	}
+	raw := wire.JSON(value)
+	if str, ok := value.(string); ok {
+		raw = str
+	}
+	schema, err := (TaskOptions{Schema: []byte(wire.JSON(p.RequestedSchema))}).validate()
+	if err != nil || schema == nil || checkOutput(schema, raw) != nil {
+		return declined, nil
+	}
+	return &mcp.ElicitResult{Action: "accept", Content: wire.ParseExact([]byte(raw))}, nil
 }

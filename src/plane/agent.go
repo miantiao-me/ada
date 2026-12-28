@@ -14,6 +14,7 @@ import (
 const agentProfileWhitespace = " \t\r\n"
 
 type AgentProfile struct {
+	Extend, Minimal                                                            bool
 	Name, Description, Model, Mode, Effort, Prompt, Context, Isolation, Source string
 	Tools                                                                      []string
 	MaxSteps                                                                   int

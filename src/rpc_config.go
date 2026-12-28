@@ -15,16 +15,19 @@ var rpcModes = []struct{ id, name, description string }{
 	{"read-only", "Read-only", "Writes, shell and MCP are denied"},
 }
 
-func (r *rpc) activePermissionMode() string {
+func (r *rpcSession) activePermissionMode() string {
 	if selected := r.mode.Load(); selected != nil {
 		return *selected
 	}
 	return ""
 }
 
-func permissionOptions(key string) []wire.Object {
+func (session *rpcSession) permissionOptions(key string) []wire.Object {
 	options := make([]wire.Object, 0, len(rpcModes))
 	for _, m := range rpcModes {
+		if session.base.PermissionMode == "read-only" && m.id != "read-only" {
+			continue
+		}
 		options = append(options, wire.Object{key: m.id, "name": m.name, "description": m.description})
 	}
 	return options
@@ -42,10 +45,10 @@ func (r *rpc) options(session *rpcSession) []wire.Object {
 	for _, level := range effortLevels {
 		efforts = append(efforts, wire.Object{"value": level, "name": level})
 	}
-	mode := cmp.Or(r.activePermissionMode(), cfg.PermissionMode)
+	mode := cmp.Or(session.activePermissionMode(), cfg.PermissionMode)
 	out := []wire.Object{
 		{key: "model", "name": "Model", "category": "model", "type": "select", "currentValue": p.Model, "options": rpcModelChoices(cfg, p.Model, spec.Name)},
-		{key: "mode", "name": "Permissions", "category": "mode", "type": "select", "currentValue": mode, "options": permissionOptions("value")},
+		{key: "mode", "name": "Permissions", "category": "mode", "type": "select", "currentValue": mode, "options": session.permissionOptions("value")},
 		{key: "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": p.Effort, "options": efforts},
 	}
 	if spec.Fast.Tier != "" {
@@ -104,10 +107,15 @@ func (r *rpc) sessionInfo(id string) wire.Object {
 	out := wire.Object{"sessionId": id, "configOptions": r.options(session)}
 	if r.k.Interrupted(id) {
 		out["_meta"] = wire.Object{"interrupted": true}
+	} else if current, err := r.readStore().Session(id); err == nil && current.Head != "" {
+		if e, err := r.readStore().waitEvent(current.Head); err == nil && e.Kind == "waiting" {
+			v := wire.ParseExact(e.Payload)
+			out["_meta"] = wire.Object{"waiting": wire.Object{"reason": v["reason"], "until": v["until"], "questions": v["questions"]}}
+		}
 	}
 	if r.protocol == 1 {
-		mode := cmp.Or(r.activePermissionMode(), session.base.PermissionMode)
-		out["modes"] = wire.Object{"currentModeId": mode, "availableModes": permissionOptions("id")}
+		mode := cmp.Or(session.activePermissionMode(), session.base.PermissionMode)
+		out["modes"] = wire.Object{"currentModeId": mode, "availableModes": session.permissionOptions("id")}
 	}
 	return out
 }
@@ -128,9 +136,12 @@ func (r *rpc) setConfigOption(id any, sid string, session *rpcSession, method st
 			r.fail(id, -32602, name+" must be ask, auto, yolo or read-only", nil)
 			return
 		}
+		if session.base.PermissionMode == "read-only" && mode != "read-only" {
+			r.fail(id, -32602, "Ada was started in read-only mode", nil)
+			return
+		}
 		value = mode
-		r.mode.Store(&mode)
-		r.k.SetLivePermissionMode(mode)
+		session.mode.Store(&mode)
 	case "model":
 		ref, ok := ResolveModel(session.base, value)
 		if !ok {

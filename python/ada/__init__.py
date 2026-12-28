@@ -18,10 +18,11 @@ async def _invoke(callback, *args):
 
 class Ada:
     def __init__(self, *, binary="ada", cwd=".", env=None, mode="ask", model=None,
-                 save=True, on_permission=None, tools=None, workspaces=()):
+                 save=True, on_permission=None, on_question=None, tools=None, workspaces=()):
         self.cwd = Path(cwd).resolve()
         self.model, self.mode = model, mode
         self.tools = dict(tools or {})
+        self.on_question = on_question
         self.on_permission = on_permission
         self._env = {**os.environ, **(env or {}), "ADA_NO_UPDATE": "1"}
         self._args = [binary]
@@ -48,7 +49,7 @@ class Ada:
                      "inputSchema": tool.get("input_schema", {"type": "object"})}
                     for name, tool in self.tools.items()]
             await self._call("initialize", protocolVersion=2, capabilities={},
-                             _meta={"taskEvents": True, "tools": defs})
+                             _meta={"taskEvents": True, "questions": bool(self.on_question), "tools": defs})
         except BaseException:
             await self.close()
             raise
@@ -86,10 +87,18 @@ class Ada:
 
     async def _answer(self, msg):
         params = msg["params"]
-        if msg["method"] == "_ada/tool":
+        if msg["method"] == "_ada/question":
+            try:
+                result = await _invoke(self.on_question, params) or {"cancelled": True}
+            except Exception:
+                result = {"cancelled": True}
+        elif msg["method"] == "_ada/tool":
             try:
                 tool = self.tools[params["name"]]
-                value = await _invoke(tool["execute"], params["input"], params["sessionId"])
+                args = [params["input"], params["sessionId"]]
+                if tool.get("execution_id"):
+                    args.append(params["executionId"])
+                value = await _invoke(tool["execute"], *args)
                 result = {"content": value if isinstance(value, str) else json.dumps(value, allow_nan=False)}
             except Exception:
                 result = {"content": "Host tool failed", "isError": True}
@@ -115,7 +124,7 @@ class Ada:
                             reply.set_exception(AdaError(frame["error"]["message"]))
                         else:
                             reply.set_result(frame.get("result"))
-                elif method in ("_ada/tool", "session/request_permission"):
+                elif method in ("_ada/question", "_ada/tool", "session/request_permission"):
                     self._spawn(self._answer(frame), frame["id"])
                 elif method == "$/cancel_request":
                     handler = self._handlers.get(frame["params"]["requestId"])
@@ -260,7 +269,33 @@ class Session:
 
     async def steer(self, text):
         self._check()
-        await self._client._call("_ada/steer", sessionId=self.id, text=text)
+        return (await self._client._call("_ada/steer", sessionId=self.id, text=text))["messageId"]
+
+    async def interrupt(self, text):
+        self._check()
+        return (await self._client._call("_ada/interrupt", sessionId=self.id, text=text))["messageId"]
+
+    async def follow_up(self, text):
+        self._check()
+        return (await self._client._call("_ada/follow_up", sessionId=self.id, text=text))["messageId"]
+
+    async def withdraw(self, message_id):
+        self._check()
+        await self._client._call("_ada/withdraw", sessionId=self.id, messageId=message_id)
+
+    async def input_status(self, message_id):
+        self._check()
+        return (await self._client._call("_ada/input_status", sessionId=self.id, messageId=message_id))["state"]
+
+    async def fork(self, event_id=None, *, summary=False):
+        self._check()
+        result = await self._client._call("_ada/fork", sessionId=self.id, eventId=event_id, summary=summary)
+        return await self._client.resume_session(result["sessionId"])
+
+    async def clone(self):
+        self._check()
+        result = await self._client._call("_ada/clone", sessionId=self.id)
+        return await self._client.resume_session(result["sessionId"])
 
     async def export(self, format="markdown"):
         self._check()

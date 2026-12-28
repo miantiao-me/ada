@@ -17,6 +17,8 @@ type hostTools struct {
 
 func (r *rpc) initHost(meta wire.Object) error {
 	r.taskEvents = meta["taskEvents"] == true
+	r.questions = meta["questions"] == true
+	r.autoResume = meta["autoResume"] == true
 	defs := map[string]wire.Tool{}
 	validators := map[string]*jsonschema.Schema{}
 	for _, raw := range wire.Arr(meta["tools"]) {
@@ -50,7 +52,7 @@ func (r *rpc) callHost(ctx context.Context, sid string, b wire.Block) ToolResult
 	if ctx.Err() != nil {
 		return failure(ctx.Err())
 	}
-	r.send(wire.Object{"method": "_ada/tool", "id": id, "params": wire.Object{"sessionId": sid, "name": b.Name, "input": b.Input}})
+	r.send(wire.Object{"method": "_ada/tool", "id": id, "params": wire.Object{"sessionId": sid, "executionId": b.ExecutionID, "name": b.Name, "input": b.Input}})
 	select {
 	case <-ctx.Done():
 		r.send(wire.Object{"method": "$/cancel_request", "params": wire.Object{"requestId": id}})

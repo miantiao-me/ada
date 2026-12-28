@@ -44,7 +44,7 @@ func TestReadOnlyToolListingIncludesCoreAndActivatedTools(t *testing.T) {
 		}
 		return names
 	}
-	core := []string{"read", "write", "edit", "bash", "grep", "glob", "agent", "tool_search", "codemode"}
+	core := []string{"read", "write", "edit", "bash", "grep", "glob", "agent", "tool_search", "codemode", "ask_user"}
 	if names := list(); !slices.Equal(names, core) {
 		t.Fatalf("initial tools = %v, want %v", names, core)
 	}
@@ -133,7 +133,7 @@ func TestProviderStatusUsesConfiguredCredentialAndSupportedAPI(t *testing.T) {
 	if p, ok := ProviderStatus(cfg, "fixture-env"); !ok || p.Connected || p.Credential != "config expects $TEST_PROVIDER_EXPLICIT_KEY" {
 		t.Fatalf("provider status = %+v, available = %t", p, ok)
 	}
-	if _, key := ResolveProvider(cfg, "fixture-env"); key != "fixture-fallback" {
+	if key := cfg.env.providerKey(providerConfig(cfg, "fixture-env"), "fixture-env").value; key != "fixture-fallback" {
 		t.Fatal("request credentials no longer fall back to the provider environment")
 	}
 	for _, id := range []string{"fixture-opaque", "xai", "unlisted"} {
@@ -155,7 +155,7 @@ func TestProviderStatusUsesConfiguredCredentialAndSupportedAPI(t *testing.T) {
 	if p, _ := ProviderStatus(cfg, "anthropic"); p.Credential != "ANTHROPIC_AUTH_TOKEN" {
 		t.Fatalf("Anthropic provider status = %q", p.Credential)
 	}
-	if _, key := ResolveProvider(cfg, "anthropic"); key != "fixture-api-key" {
+	if key := cfg.env.providerKey(providerConfig(cfg, "anthropic"), "anthropic").value; key != "fixture-api-key" {
 		t.Fatal("Anthropic requests no longer use the configured API key")
 	}
 }
@@ -178,7 +178,7 @@ func TestProviderStatusUsesSavedNamesWithoutReadingTheirValues(t *testing.T) {
 	if p, ok := ProviderStatus(cfg, "grok"); !ok || !p.Connected {
 		t.Fatal("saved Grok entry was missing from provider status")
 	}
-	if _, key := ResolveProvider(cfg, "fixture"); key != "" {
+	if key := cfg.env.providerKey(providerConfig(cfg, "fixture"), "fixture").value; key != "" {
 		t.Fatal("the saved alias has no credential value")
 	}
 	if _, err := cfg.env.loadLogin("grok"); err == nil {
@@ -350,6 +350,22 @@ try {
 	run("/text:format next", "Changed on disk\n\nnext", "anthropic/claude-opus-5-5")
 }
 
+func fixtureCommands(t *testing.T, cwd string) []Command {
+	t.Helper()
+	cfg, err := LoadConfigWithEnvironment(cwd, []string{
+		"HOME=" + t.TempDir(), "XDG_CONFIG_HOME=" + os.Getenv("XDG_CONFIG_HOME"), "ADA_OFFLINE=1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := Open(cwd, ":memory:", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	return k.AvailableCommands(t.Context())
+}
+
 func TestSlashCommandFromSymlinkedDirectory(t *testing.T) {
 	dir, target := t.TempDir(), t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -366,10 +382,10 @@ func TestSlashCommandFromSymlinkedDirectory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(target, "format.md"), []byte("---\ndescription: Format\n---\n\u00a0$1\u00a0\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := ExpandCommand(dir, `/format "two words"`); got != "\u00a0two words\u00a0" {
+	commands := fixtureCommands(t, dir)
+	if got, _, _ := expandCommand(`/format "two words"`, commands); got != "\u00a0two words\u00a0" {
 		t.Fatalf("expanded prompt = %q", got)
 	}
-	commands := Commands(dir)
 	i := slices.IndexFunc(commands, func(c Command) bool { return c.Name == "format" })
 	if i < 0 || commands[i].Source != filepath.Join(joined, "format.md") {
 		t.Fatalf("format source missing from commands: %#v", commands)
@@ -407,7 +423,7 @@ func TestSkillPromptStopsListingFilesAtAnUnreadableDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chmod(blocked, 0700)
-	prompt := ExpandCommand(workspace, "/review-fixture check the notes")
+	prompt, _, _ := expandCommand("/review-fixture check the notes", fixtureCommands(t, workspace))
 	if !strings.Contains(prompt, "Follow the review guide.") || !strings.HasSuffix(prompt, "Use this skill for: check the notes") ||
 		strings.Contains(prompt, "Files in this skill's folder") {
 		t.Fatalf("expanded skill prompt = %q", prompt)
@@ -456,7 +472,7 @@ func TestConfiguredSkillKeepsProjectAlias(t *testing.T) {
 	if err := cfg.ApplyOptions([]byte(`{"skills":{"exclude":["other"]}}`)); err != nil {
 		t.Fatal(err)
 	}
-	skills := DiscoverSkills(dir, cfg)
+	skills := discoverSkills(dir, cfg, nil).skills
 	var output strings.Builder
 	cfg.env.writeSkillPrompt(&output, dir, skills)
 	wantSkillPath := filepath.Join("team-skills", "review", "SKILL.md")
@@ -474,12 +490,12 @@ func TestConfiguredSkillKeepsProjectAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	link(outside)
-	commands := agentCommands(nil, DiscoverSkills(dir, cfg))
+	commands := agentCommands(nil, discoverSkills(dir, cfg, nil).skills)
 	prompt, _, ok := expandCommand("/review changes", commands)
 	if !ok || !strings.HasPrefix(prompt, `<skill name="review" dir="`+filepath.Join(alias, "review")+`">`+"\nProject instructions.\n") || !strings.Contains(prompt, "\n- examples.md\n") {
 		t.Fatalf("expanded prompt after alias was repointed = %q", prompt)
 	}
-	if got := DiscoverSkills(dir, load()); len(got) != 0 {
+	if got := discoverSkills(dir, load(), nil).skills; len(got) != 0 {
 		t.Fatalf("skills resolved outside the project: %#v", got)
 	}
 }

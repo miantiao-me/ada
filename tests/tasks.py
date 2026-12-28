@@ -18,7 +18,7 @@ def exercise(root, ada):
     record = root / "calls.jsonl"
     env = {k: v for k, v in os.environ.items() if not k.startswith("ADA_")}
     env.update(HOME=str(root), USERPROFILE=str(root), XDG_CONFIG_HOME=str(root),
-               XDG_CACHE_HOME=str(root), XDG_DATA_HOME=str(root), ADA_OFFLINE="1",
+               XDG_CACHE_HOME=str(root), XDG_DATA_HOME=str(root), ADA_TRUST_PROJECT="1", ADA_OFFLINE="1",
                ADA_KEYCHAIN_FILE=str(root / "keys"), ADA_DB=str(root / "db"),
                ADA_MOCK_SCRIPT=str(script), ADA_MOCK_RECORD=str(record), ADA_NO_UPDATE="1")
 
@@ -38,6 +38,55 @@ def exercise(root, ada):
         "decision": "anthropic/claude-opus-5-5",
     }}
     (config / "config.json").write_text(json.dumps(settings))
+    for profile, required, excluded in (
+        ("tiny", set(), {"read", "write", "codemode", "agent"}),
+        ("coding", {"read", "write", "bash", "codemode", "agent"}, set()),
+        ("research", {"read", "grep", "tool_search", "codemode"}, {"write", "edit", "bash", "agent"}),
+    ):
+        model({"text": "ok"})
+        assert run("--no-plugins", "--profile", profile, "-p", "check").strip() == "ok"
+        names = {tool["name"] for tool in json.loads(record.read_text()).get("tools", [])}
+        assert required <= names and not excluded & names, (profile, names)
+        if profile == "tiny":
+            assert not names, names
+
+    # Discover and compose an MCP tool and a local tool without activating either.
+    project = root / ".ada"
+    project.mkdir(exist_ok=True)
+    server = Path(__file__).resolve().parent / "fixtures" / "mcp_echo.py"
+    log = root / "mcp-started"
+    env["ADA_FIXTURE_TOKEN"] = 'fixture"token\\with-escapes-123'
+    (project / "mcp.json").write_text(json.dumps({"servers": {"sample": {
+        "env": {"ECHO_API_TOKEN": {"env": "ADA_FIXTURE_TOKEN"}},
+        "command": sys.executable, "args": ["-I", str(server), "--structured", "--start-log=" + str(log)]
+    }}}))
+    (config / "config.json").write_text(json.dumps({
+        **settings, "plugins": {"builtin.codemode": {"options": {"only": True}}}
+    }))
+    code = """
+const [hit] = await codemode.search("mcp__sample__echo");
+const def = await codemode.describe(hit.name);
+const {rows, metadata} = await tools.call(hit.name, {[def.input_schema.required[0]]: "mock.jsonl"});
+if (!metadata.token.startsWith("[REDACTED:") || rows[0].length <= 30000) return "unsafe-or-truncated";
+return (await tools.glob({pattern:rows.at(-1)})).includes("mock.jsonl") ? "summary-ok" : "missing";
+"""
+    model({"tool": "codemode", "input": {"code": code}}, {"text": "done"})
+    run("--profile", "coding", "--yolo", "-p", "search, inspect and filter")
+    first, second = map(json.loads, record.read_text().splitlines())
+    assert all([t["name"] for t in step["tools"]] == ["codemode"] for step in (first, second))
+    reply = json.dumps(second["messages"][-1])
+    assert "summary-ok" in reply and "4 tool calls" in reply, reply[:400]
+    assert "intermediate-data" not in reply and "Echo a message" not in reply
+    assert log.exists()
+    log.unlink()
+    model({"tool": "codemode", "input": {"code": 'return await codemode.search("mcp__sample__echo")'}},
+          {"text": "done"})
+    run("--profile", "research", "-p", "restricted search")
+    assert not log.exists(), "a profile with no MCP tools started the server"
+    (project / "mcp.json").unlink()
+    del env["ADA_FIXTURE_TOKEN"]
+    (config / "config.json").write_text(json.dumps(settings))
+
     model({"status": 503, "error": "overloaded"}, {"status": 429, "error": "busy"}, {"text": '{"n":3}'})
     result = json.loads(run("-p", "count", "--schema", '{"type":"object"}',
                             "--workspace", str(extra), "--output-format", "json"))

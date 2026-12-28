@@ -38,6 +38,7 @@ type ToolResult struct {
 	Child           string       `json:"child,omitempty"`
 	files           []checkpointChange
 	note            string
+	structured      bool
 	source          string
 	usage           wire.Object
 	startBackground backgroundStart
@@ -98,12 +99,7 @@ func (r ToolResult) message(id, name string) wire.Block {
 }
 
 func (r ToolResult) tainted(name string) bool {
-	switch name {
-	case "write", "edit", "bash_kill", "tool_search":
-		return r.source != ""
-	default:
-		return true
-	}
+	return r.source != "" || !official().byName[name].Access.Summary
 }
 
 func (r ToolResult) framed(name string) string {
@@ -137,84 +133,8 @@ func toolRejected(reason string) ToolResult {
 	return ToolResult{Content: reason, IsError: true, rejected: true}
 }
 
-func schema(required []string, props map[string]string) wire.Object {
-	out := wire.Object{}
-	for k, t := range props {
-		property := wire.Object{"type": t}
-		if t == "array" {
-			property["items"] = wire.Object{"type": "string"}
-		}
-		out[k] = property
-	}
-	if required == nil {
-		required = []string{}
-	}
-	return wire.Object{"type": "object", "properties": out, "required": required}
-}
-func tool(name, desc string, required []string, props map[string]string) wire.Tool {
-	return wire.Tool{Name: name, Description: desc, Schema: schema(required, props)}
-}
-
-func toolFields(t wire.Tool, fields map[string]wire.Object) wire.Tool {
-	properties := wire.Obj(t.Schema["properties"])
-	for name, details := range fields {
-		property := wire.Obj(properties[name])
-		for key, value := range details {
-			property[key] = value
-		}
-	}
-	return t
-}
-
-var builtinTools = []wire.Tool{
-	tool("read", "Read a text file (returns numbered lines), view an image, PDF or audio file, or list a directory. Use offset/limit (1-based lines) for large files.", []string{"path"}, map[string]string{"path": "string", "offset": "integer", "limit": "integer"}),
-	tool("write", "Create or overwrite a file with the given content. Parent directories are created.", []string{"path", "content"}, map[string]string{"path": "string", "content": "string"}),
-	tool("edit", "Replace an exact string in a file. old_string must match exactly once unless replace_all is true. Read the file first.", []string{"path", "old_string", "new_string"}, map[string]string{"path": "string", "old_string": "string", "new_string": "string", "replace_all": "boolean"}),
-	toolFields(tool("bash", "Run a shell command in the workspace. Returns combined stdout/stderr and the exit code. When the OS sandbox is on (see <env>), writes are limited to the workspace and temp dirs: list any other existing directory the command must write to in write_paths (the call is then reviewed like a write there). Set run_in_background for servers and watchers: it returns a shell id at once; read its output with bash_output and stop it with bash_kill.", []string{"command"}, map[string]string{
-		"command": "string", "write_paths": "array", "run_in_background": "boolean", "timeout_ms": "integer",
-	}), map[string]wire.Object{"write_paths": {"description": "directories outside the workspace the command writes to"}}),
-	toolFields(tool("grep", "Search file contents with a regex (Rust syntax). Respects .gitignore, skips binary files.", []string{"pattern"}, map[string]string{
-		"pattern": "string", "path": "string", "glob": "string", "type": "string", "output_mode": "string",
-		"case_insensitive": "boolean", "context": "integer", "multiline": "boolean", "head_limit": "integer", "offset": "integer",
-	}), map[string]wire.Object{
-		"glob":        {"description": "file filter, e.g. *.zig or src/**/*.ts"},
-		"type":        {"description": "file type: zig, c, rust, go, py, js, ts, md, ..."},
-		"output_mode": {"enum": []string{"files_with_matches", "content", "count"}},
-	}),
-	tool("glob", "Find files by glob, newest first: ** spans directories, {a,b} alternates (e.g. **/*.zig). Respects .gitignore.", []string{"pattern"}, map[string]string{"pattern": "string", "path": "string"}),
-	toolFields(tool("agent", "Delegate a self-contained task to a sub-agent (sees only `task`, returns one report; parallel within a turn). Use for broad searches or independent work; do small lookups yourself. Parallel writers need disjoint files or isolation \"worktree\". background reports arrive later. Follow up: {to, task} or {to, stop: true}.", []string{"task"}, map[string]string{
-		"type": "string", "task": "string", "description": "string", "background": "boolean", "to": "string",
-		"stop": "boolean", "isolation": "string", "context": "string", "effort": "string", "output_schema": "object",
-	}), map[string]wire.Object{
-		"description":   {"description": "3-6 words for the user"},
-		"task":          {"description": "complete instructions: goal, paths, constraints, what to report"},
-		"effort":        {"enum": effortLevels},
-		"context":       {"enum": []string{"fresh", "fork"}, "description": "fork: start from this whole conversation"},
-		"isolation":     {"enum": []string{"none", "worktree"}},
-		"output_schema": {"description": "JSON Schema for a structured report"},
-	}),
-	toolFields(tool("tool_search", "Find more tools: web_fetch and web_search, plugin and MCP tools are not loaded up front. Returns matching tools; they become callable on your next turn.", []string{"query"}, map[string]string{
-		"query": "string", "limit": "integer",
-	}), map[string]wire.Object{"query": {"description": "keywords, e.g. 'github issues' or 'database query'"}}),
-	toolFields(tool("codemode", "", []string{"code"}, map[string]string{"code": "string"}), map[string]wire.Object{
-		"code": {"description": "body of an async function"},
-	}),
-}
-var deferredTools = slices.Concat(shellTools, webTools, []wire.Tool{
-	tool("history_search", "Search earlier messages and results on the current branch, including before compaction. Pass query or an event id and byte offset.", nil, map[string]string{"query": "string", "id": "string", "offset": "integer"}),
-	{
-		Name:        "list_mcp_resources",
-		Description: "List the resources (files, records, docs) that MCP servers expose. Read one with read_mcp_resource.",
-		Schema: wire.Object{"type": "object", "properties": wire.Object{
-			"server": wire.Object{"type": "string", "description": "one server (default: all)"},
-		}},
-	},
-	tool("read_mcp_resource", "Read a resource from an MCP server by URI (see list_mcp_resources).", []string{"server", "uri"}, map[string]string{"server": "string", "uri": "string"}),
-})
-
 func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult {
 	a := b.Input
-	p := wire.Str(a["path"])
 	pluginScope := s.withPluginSnapshot()
 	if s.host != nil && s.host.defs[b.Name].Name != "" {
 		if err := checkOutput(s.host.validators[b.Name], wire.JSON(a)); err != nil {
@@ -225,18 +145,36 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 		}
 		return s.host.call(ctx, s.Session.ID, b)
 	}
-	if isMCPResourceTool(b.Name) {
-		if plugin := k.plugin(pluginScope, b.Name); plugin != nil {
-			return k.callPlugin(ctx, pluginScope, b, plugin)
-		}
+	if plugin := k.plugin(pluginScope, b.Name); plugin != nil {
+		return k.callPlugin(ctx, pluginScope, b, plugin)
 	}
-	switch b.Name {
-	case "read", "write", "edit":
-		if p == "" && b.Name == "read" {
+	if !builtinTool(b.Name) {
+		if strings.HasPrefix(b.Name, "mcp__") {
+			return k.callMCP(ctx, s, b)
+		}
+		return unknownTool(b.Name)
+	}
+	if !s.enabledTool(b.Name) {
+		return unavailableTool(b.Name, s.Session.Agent)
+	}
+	op, args, err := planOperation(b, s.Config.BashTimeout)
+	if err != nil {
+		return failure(err)
+	}
+	b.Input = args
+	return k.hostOperation(ctx, s, b, op)
+}
+
+func (k *Kernel) hostOperation(ctx context.Context, s Scope, b wire.Block, op string) ToolResult {
+	a := b.Input
+	p := wire.Str(a["path"])
+	switch op {
+	case "fs.read", "fs.write", "fs.transform":
+		if p == "" && op == "fs.read" {
 			return failure(errors.New("path is required"))
 		}
 		path, err := s.Config.env.resolveFileToolPath(s.Session.CWD, p, b.Name)
-		if b.Name == "edit" || b.Name == "write" {
+		if op != "fs.read" {
 			return k.changeFile(ctx, s, b, path, err)
 		}
 		if err != nil {
@@ -251,7 +189,7 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 			result.note = strings.TrimSpace(result.note + "\n" + warning)
 		}
 		return result
-	case "glob", "grep":
+	case "fs.list", "fs.search":
 		path, err := s.Config.env.resolvePath(s.Session.CWD, p)
 		if err != nil {
 			return searchError(b.Name, a, err)
@@ -261,7 +199,7 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 		}
 		_, warning := s.discoverInstructions(path)
 		search := globTool
-		if b.Name == "grep" {
+		if op == "fs.search" {
 			search = grepTool
 		}
 		result := search(ctx, s, path, a)
@@ -269,7 +207,7 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 			result.note = strings.TrimSpace(result.note + "\n" + warning)
 		}
 		return result
-	case "bash":
+	case "process.start":
 		cmd := wire.Str(a["command"])
 		extra, err := s.extraWriteRoots(wire.Arr(a["write_paths"]))
 		if err != nil {
@@ -278,18 +216,17 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 		if err = k.authorize(ctx, s, b.Name, cmd, "", "", true, extra...); err != nil {
 			return failure(err)
 		}
-		timeout := wire.IntOr(a["timeout_ms"], int64(s.Config.BashTimeout))
-		return k.bash(ctx, s, cmd, extra, int(min(max(timeout, 1000), 1_800_000)), a["run_in_background"] == true)
-	case "bash_output", "bash_kill":
+		return k.bash(ctx, s, cmd, extra, wire.Int(a["timeout_ms"]), a["run_in_background"] == true)
+	case "process.poll", "process.stop":
 		if err := k.authorizeMeta(ctx, s, b.Name, wire.Str(a["id"])); err != nil {
 			return failure(err)
 		}
 		return k.background(ctx, s, b.Name, a)
-	case "web_fetch":
+	case "http.document":
 		return k.webFetch(ctx, s, a)
-	case "web_search":
+	case "http.search":
 		return k.webSearch(ctx, s, a)
-	case "read_mcp_resource":
+	case "mcp.read":
 		server, uri := wire.Str(a["server"]), wire.Str(a["uri"])
 		if err := k.authorizeMeta(ctx, s, b.Name, server+" "+uri); err != nil {
 			return failure(err)
@@ -299,25 +236,30 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 			return failure(err)
 		}
 		return result
-	case "list_mcp_resources":
+	case "mcp.list":
 		server := wire.Str(a["server"])
 		if err := k.authorizeMeta(ctx, s, b.Name, server); err != nil {
 			return failure(err)
 		}
 		return k.listMCPResources(ctx, s, server)
-	case "history_search":
+	case "user.ask", "task.wait", "agent.message":
+		if err := k.authorizeMeta(ctx, s, b.Name, ToolPreview(b)); err != nil {
+			return failure(err)
+		}
+		return k.interact(ctx, s, op, a)
+	case "history.query":
 		if err := k.authorizeMeta(ctx, s, b.Name, wire.Str(a["query"])); err != nil {
 			return failure(err)
 		}
 		return k.searchHistory(s, a)
-	case "tool_search":
+	case "tools.search":
 		if err := k.authorizeMeta(ctx, s, b.Name, wire.Str(a["query"])); err != nil {
 			return failure(err)
 		}
 		return k.searchTools(ctx, s, a)
-	case "codemode":
+	case "js.evaluate":
 		return k.codeMode(ctx, s, wire.Str(a["code"]))
-	case "agent":
+	case "agent.run":
 		if err := k.authorizeMeta(ctx, s, b.Name, ToolPreview(b)); err != nil {
 			return failure(err)
 		}
@@ -328,12 +270,6 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 			return failure(errors.New("ada.agents.spawn needs the session_id of a running session"))
 		}
 		return k.agent(ctx, s, b)
-	}
-	if plugin := k.plugin(pluginScope, b.Name); plugin != nil {
-		return k.callPlugin(ctx, pluginScope, b, plugin)
-	}
-	if strings.HasPrefix(b.Name, "mcp__") {
-		return k.callMCP(ctx, s, b)
 	}
 	return unknownTool(b.Name)
 }
@@ -646,31 +582,6 @@ func readFileLimited(path string, limit int64) ([]byte, error) {
 		return nil, errFileTooBig
 	}
 	return data, err
-}
-
-func applyEdit(before []byte, label, old, replacement string, all bool) ([]byte, string, error) {
-	if old == "" {
-		return nil, "", errors.New("old_string must not be empty (use write to create files)")
-	}
-	if old == replacement {
-		return nil, "", errors.New("old_string and new_string are identical")
-	}
-	oldBytes := []byte(old)
-	first := bytes.Index(before, oldBytes)
-	if first < 0 {
-		return nil, "", fmt.Errorf("old_string not found in %s. Read the file and copy the exact text, including whitespace", label)
-	}
-	n := 1 + bytes.Count(before[first+len(oldBytes):], oldBytes)
-	if n > 1 && !all {
-		return nil, "", fmt.Errorf("old_string matches %d places in %s; add surrounding context to make it unique or set replace_all", n, label)
-	}
-	line := 1 + bytes.Count(before[:first], []byte{'\n'})
-	replacements := "replacement"
-	if n > 1 {
-		replacements += "s"
-	}
-	return bytes.Replace(before, oldBytes, []byte(replacement), n),
-		fmt.Sprintf("Edited %s: %d %s (first at line %d)", label, n, replacements, line), nil
 }
 
 func fileError(action, label string, err error) ToolResult {

@@ -73,7 +73,7 @@ func mcpRoundTrips(server, cwd string, stdio bool) mcp.Middleware {
 				if round >= 8 {
 					return nil, fmt.Errorf("%s exceeded maximum multi round-trip retries (8)", method)
 				}
-				input, err := resolveMCPRoundTrip(pending, method, server, cwd)
+				input, err := resolveMCPRoundTrip(ctx, pending, method, server, cwd)
 				if err != nil {
 					return nil, err
 				}
@@ -99,7 +99,7 @@ type mcpRoundTripInput struct {
 	State     *string               `json:"requestState,omitempty"`
 }
 
-func resolveMCPRoundTrip(raw, method, server, cwd string) (mcpRoundTripInput, error) {
+func resolveMCPRoundTrip(ctx context.Context, raw, method, server, cwd string) (mcpRoundTripInput, error) {
 	var input mcpRoundTripInput
 	var pending struct {
 		Requests json.RawMessage `json:"inputRequests"`
@@ -112,7 +112,7 @@ func resolveMCPRoundTrip(raw, method, server, cwd string) (mcpRoundTripInput, er
 		return input, fmt.Errorf("%s returned invalid input_required result (missing inputRequests and requestState)", method)
 	}
 	if pending.Requests != nil {
-		responses, err := fulfillMCPInputs(pending.Requests, server, cwd)
+		responses, err := fulfillMCPInputs(ctx, pending.Requests, server, cwd)
 		if err != nil {
 			return input, err
 		}

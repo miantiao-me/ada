@@ -170,12 +170,6 @@ func configChildObject(parent map[string]any, key string) (map[string]any, bool)
 	return child, ok
 }
 
-// SaveSetting preserves the user's unrelated configuration entries.
-func SaveSetting(cwd, key string, value any) error {
-	_, err := SaveSettingPath(cwd, key, value)
-	return err
-}
-
 // ErrSettingNotObject reports that the selected settings file cannot be edited as a JSON object.
 var ErrSettingNotObject = errors.New("the config file is not a JSON object")
 

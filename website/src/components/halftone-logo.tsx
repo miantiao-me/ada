@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react"
 import { wordmark } from "../../../assets/brand.ts"
 
-// Adapted from AsciiUI's HalftoneLogo (MIT, /asciiui.LICENSE.txt).
+// Adapted from AsciiUI's HalftoneLogo (MIT, /asciiui-license.txt).
 // https://github.com/MdKasif0/AsciiUI/blob/main/src/components/HalftoneLogo.tsx
 type Dot = {
   homeX: number; homeY: number; radius: number; accent: boolean

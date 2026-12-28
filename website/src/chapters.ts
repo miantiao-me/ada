@@ -1,7 +1,7 @@
 const order = [
   "getting-started", "tasks", "configuration", "providers", "permissions", "prompts", "tools",
   "rewind", "subagents", "codemode", "mcp", "hooks", "plugins", "integrations",
-  "security", "architecture", "platforms",
+  "security", "platforms",
 ]
 export function rank(slug: string) {
   const i = order.indexOf(slug)

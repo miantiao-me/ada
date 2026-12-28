@@ -1,0 +1,23 @@
+{
+  "model":"deepseek/deepseek-flash",
+  "unqualified":"anthropic",
+  "compatible":"openai-completions",
+  "lookup":["anthropic","openai","google","xai","mistral","deepseek"],
+  "diagnostics":["anthropic","openai","google","opencode","openrouter","xai","groq","deepseek","mistral"],
+  "rank":[["anthropic"],["openai"],["google"],["opencode","codex","grok","magpie"],["openrouter"],["xai","mistral","deepseek","groq"],["ollama","lmstudio"]],
+  "providers":{
+    "anthropic":{"baseEnv":"ANTHROPIC_BASE_URL","baseSuffix":"/v1","bearerEnv":"ANTHROPIC_AUTH_TOKEN","keyEnv":"ANTHROPIC_API_KEY","auxiliary":["claude-haiku-5-5"],"review":"claude-sonnet-5-5"},
+    "opencode":{"freeKey":"public","freeNative":"anthropic","auxiliary":["claude-haiku-5-5"],"review":"claude-sonnet-5-5"},
+    "openrouter":{"auxiliary":["anthropic/claude-haiku-5-5","google/gemini-flash-lite-latest"],"review":"anthropic/claude-sonnet-5-5"},
+    "openai":{"baseEnv":"OPENAI_BASE_URL","auxiliary":["gpt-6.2-luna","gpt-6.1-luna","gpt-6.1-terra"],"review":"gpt-6.1-terra"},
+    "codex":{"auxiliary":["gpt-6.2-luna","gpt-6.1-luna","gpt-6.1-terra"],"priority":"responses"},
+    "google":{"baseEnv":"GOOGLE_GEMINI_BASE_URL","auxiliary":["gemini-flash-lite-latest","gemini-flash-latest"],"review":"gemini-flash-latest"},
+    "deepseek":{"auxiliary":["deepseek-flash"],"review":"deepseek-flash"},
+    "xai":{"base":"https://api.x.ai/v1"},
+    "groq":{"base":"https://api.groq.com/openai/v1"},
+    "mistral":{"base":"https://api.mistral.ai/v1"},
+    "cerebras":{"base":"https://api.cerebras.ai/v1"},
+    "vercel":{"base":"https://ai-gateway.vercel.sh/v1","gateway":true},
+    "typesafeai":{"fixed":{"name":"TypeSafe","api":"typesafe-system-one","base_url":"https://api.typesafe.ai/v1","env":["TYPESAFE_API_KEY"]}}
+  }
+}

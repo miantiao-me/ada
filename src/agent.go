@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/miantiao-me/ada/plugins"
 	"github.com/miantiao-me/ada/src/plane"
 	"github.com/miantiao-me/ada/src/wire"
 )
@@ -136,6 +137,9 @@ func history(path []Event) []wire.Message {
 				}
 			}
 		} else {
+			if len(summary.References) > 0 {
+				summary.Summary += "\nOriginal user events (history_search by id): " + strings.Join(summary.References, ", ")
+			}
 			b.user([]wire.Block{compactedSummary(summary.Summary, summary.Users, summary.Files.Modified, summary.Files.Read)})
 			for _, e := range path[:start] {
 				if e.Kind == "tools_activated" {
@@ -144,11 +148,18 @@ func history(path []Event) []wire.Message {
 			}
 		}
 	}
+	// On recovery the claim precedes the missing results in storage. Put
+	// those results with their original calls before exposing the new prompt.
+	var deferred []wire.Block
 	for _, e := range path[start:] {
 		switch e.Kind {
 		case "tool_result":
 			if result, ok := decodeStoredToolResult(e.Payload); ok && !result.Nested {
 				b.toolResult(result.message())
+				if len(b.pending) == 0 && len(deferred) > 0 {
+					b.user(deferred)
+					deferred = nil
+				}
 			}
 			continue
 		case "tools_activated":
@@ -164,41 +175,54 @@ func history(path []Event) []wire.Message {
 		}
 		switch e.Kind {
 		case "user", "steer", "context":
-			b.user(promptBlocks(v))
+			if len(deferred) > 0 || e.Kind == "user" && v["retry_calls"] != nil && len(b.pending) > 0 {
+				deferred = append(deferred, promptBlocks(v)...)
+			} else {
+				b.user(promptBlocks(v))
+			}
 		case "assistant":
+			if len(deferred) > 0 {
+				b.user(deferred)
+				deferred = nil
+			}
 			if v["stop_reason"] == "refusal" {
 				continue
 			}
 			source := wire.Str(v["src"])
 			if model := wire.Str(v["model"]); source == "" && model != "" {
-				source = "anthropic-messages|anthropic/" + model
+				source = providers[defaults.Unqualified].API + "|" + defaults.Unqualified + "/" + model
 			}
 			b.assistant(source, decodeStoredBlocks([]byte(wire.JSON(v["content"]))))
 		case "agent_report":
 			b.user([]wire.Block{agentReportBlock(v)})
 		}
 	}
+	b.user(deferred)
 	b.flushPending()
 	b.flushAdditions()
 	return b.messages
 }
 
-const basePrompt = "You are Ada, an agent working on the user's task in a local workspace.\n" +
-	"Choose tools and verification appropriate to the task. Preserve constraints and cite sources when relevant. For file changes use edit/write so edits can be reviewed and rewound. Verify code changes with focused tests. Report the result and any unresolved issues."
-
-const subagentPrompt = "You are an Ada sub-agent: a parent agent delegated one task to you. The parent sees only your final message, not your tool calls or intermediate output, and you cannot ask it or the user questions. Work autonomously with the tools you have. Finish with a self-contained report: what you found (with file paths and line numbers), what you changed, how you verified it, and anything unresolved."
-
 func (k *Kernel) systemPrompt(scope Scope) string {
 	s := scope.promptScope()
 	depth := s.turnDepth()
 	var b strings.Builder
-	if depth == 0 {
-		b.WriteString(basePrompt)
+	if depth == 0 && s.minimalPrompt && len(s.AllowedTools) == 0 {
+		return cmp.Or(s.Instructions, "You are Ada.")
+	}
+	if depth > 0 {
+		b.WriteString(instructions.Delegate)
+	} else if s.toolAllowed("write") && s.toolAllowed("edit") {
+		b.WriteString(instructions.Workspace)
 	} else {
-		b.WriteString(subagentPrompt)
+		b.WriteString(instructions.Assistant)
 	}
 	b.WriteString("\n\n" + taintPolicy)
-	b.WriteString("\n\nUse grep/glob to search (respects .gitignore and permissions); bash for builds, tests, git. Call tool_search to load more tools (history_search for earlier messages, web, plugin, MCP; callable next turn). Use codemode to chain calls, loop, or filter output in one step.")
+	if s.codeOnly() && s.toolAllowed("codemode") {
+		b.WriteString("\n\n" + instructions.Code)
+	} else if s.toolAllowed("bash") && s.toolAllowed("tool_search") && s.toolAllowed("codemode") {
+		b.WriteString("\n\n" + instructions.Combined)
+	}
 
 	start := time.Now()
 	if s.Session.Created > 0 {
@@ -261,15 +285,20 @@ func (k *Kernel) systemPrompt(scope Scope) string {
 	return b.String()
 }
 
-var builtinProfiles = []AgentProfile{
-	{Name: "general", Description: "your tools and permissions (research, a focused fix, a review)", Source: "builtin", Context: "fresh", Network: true, MaxSteps: 50},
-	{
-		Name: "explore", Description: "read-only codebase search: where is X, how does Y work",
-		Source: "builtin", Context: "fresh", Network: true, Mode: "read-only", Effort: "low", MaxSteps: 40,
-		Tools:  []string{"read", "grep", "glob", "bash", "tool_search", "codemode", "web_fetch", "web_search"},
-		Prompt: "You search and read; you never modify files. Use grep and glob rather than reading whole directories, and read only the parts of files you need. Quote the exact lines your conclusions rest on, with paths and line numbers.",
-	},
-}
+type promptInstructions struct{ Workspace, Delegate, Assistant, Code, Combined string }
+
+var builtinProfiles, instructions = func() ([]AgentProfile, promptInstructions) {
+	var cfg struct {
+		Profiles     []AgentProfile
+		Instructions promptInstructions
+	}
+	plugins.Load("profiles.json", &cfg)
+	for i := range cfg.Profiles {
+		p := &cfg.Profiles[i]
+		p.Source, p.Context, p.Network = "builtin", "fresh", true
+	}
+	return cfg.Profiles, cfg.Instructions
+}()
 
 type registeredAgentProfile struct {
 	AgentProfile
@@ -410,6 +439,9 @@ func (k *Kernel) describeSession(ctx context.Context, id, command string, out io
 			fmt.Fprintf(out, "  %s%s%s  %s\n  %s%s%s\n", accent, skill.Name, reset, firstLine(skill.Description, 120), dim, skill.Path, reset)
 		}
 	case "tools":
+		if err := s.applyProfile(s.Config.Task.Profile); err != nil {
+			return err
+		}
 		if id != "" {
 			events, err := k.Store.Events(id, true)
 			if err != nil {
@@ -441,7 +473,10 @@ func restrictAgent(v AgentProfile, c Config) Config {
 }
 
 func (s Scope) toolAllowed(name string) bool {
-	if name == "bash" && s.permissionMode() == "read-only" && !s.readOnlyShell() {
+	if !s.enabledTool(name) {
+		return false
+	}
+	if official().byName[name].Access.Policy == "process" && s.permissionMode() == "read-only" && !s.readOnlyShell() {
 		return false
 	}
 	if !allowsAgentTool(s.AllowedTools, name) {

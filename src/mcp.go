@@ -45,6 +45,7 @@ type mcpProject struct {
 }
 
 type mcpConfig struct {
+	trusted          func(string) bool
 	cwd              string
 	startupDir       string
 	startupWorkspace string
@@ -85,6 +86,9 @@ func (cfg *mcpConfig) forProject(cwd string) ([]mcpServer, error) {
 }
 
 func (cfg *mcpConfig) readProject(cwd, dir string) mcpProject {
+	if cfg.trusted != nil && !cfg.trusted(cwd) {
+		return mcpProject{servers: cfg.user}
+	}
 	local, err := readMCPFile(projectMCPPath(dir), cwd)
 	return mcpProject{servers: slices.Concat(cfg.user, local), err: err}
 }

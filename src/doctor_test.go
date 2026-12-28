@@ -79,6 +79,7 @@ func TestDoctorIdentifiesUnreadableSkillPaths(t *testing.T) {
 }
 
 func TestDoctorReportsConfiguredPathsAndLoadedPlugins(t *testing.T) {
+	t.Setenv("ADA_TRUST_PROJECT", "1")
 	t.Setenv("ADA_KEYCHAIN_FILE", filepath.Join(t.TempDir(), "keys.json"))
 	helper := filepath.Join(t.TempDir(), "sandbox helper")
 	t.Setenv("ADA_SANDBOX_HELPER", helper)

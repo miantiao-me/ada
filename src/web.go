@@ -12,12 +12,12 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/miantiao-me/ada/plugins"
 	"github.com/miantiao-me/ada/src/plane"
 	"github.com/miantiao-me/ada/src/wire"
 )
@@ -51,7 +51,12 @@ func (c *WebFetchConfig) decodeConfig(data json.RawMessage, trusted bool) error 
 }
 
 func (c *WebSearchConfig) decodeConfig(data json.RawMessage) error {
-	const message = `web_search must be {"provider": brave|tavily|exa|searxng|duckduckgo, "url", "api_key": {"env"|"keychain": ...}} (searxng needs url)`
+	message := "web_search must be {\"provider\": " + strings.Join(searchProviders.order, "|") + ", \"url\", \"api_key\": {\"env\"|\"keychain\": ...}}"
+	for _, id := range searchProviders.order {
+		if searchProviders.values[id].URL == "" {
+			message += " (" + id + " needs url)"
+		}
+	}
 	fields := configObject(data)
 	if fields == nil {
 		return errors.New(message)
@@ -60,14 +65,11 @@ func (c *WebSearchConfig) decodeConfig(data json.RawMessage) error {
 		Provider: configString(fields["provider"]),
 		URL:      configString(fields["url"]),
 	}
-	switch next.Provider {
-	case "", "auto", "brave", "tavily", "exa", "duckduckgo":
-	case "searxng":
-		if next.URL == "" {
+	if next.Provider != "" && next.Provider != "auto" {
+		spec, ok := searchProviders.values[next.Provider]
+		if !ok || (spec.URL == "" && next.URL == "") {
 			return errors.New(message)
 		}
-	default:
-		return errors.New(message)
 	}
 	if raw := fields["api_key"]; raw != nil {
 		ref := configObject(raw)
@@ -81,21 +83,6 @@ func (c *WebSearchConfig) decodeConfig(data json.RawMessage) error {
 	}
 	*c = next
 	return nil
-}
-
-var webTools = []wire.Tool{
-	toolFields(tool("web_fetch", "Fetch a URL (http/https) and return its content: HTML as Markdown, text and JSON as-is, images as images. Long pages are paged: pass start to continue.", []string{"url"}, map[string]string{
-		"url": "string", "start": "integer", "max_chars": "integer", "raw": "boolean",
-	}), map[string]wire.Object{
-		"start":     {"description": "character offset to continue from"},
-		"max_chars": {"description": "default 40000"},
-		"raw":       {"description": "return HTML source instead of Markdown"},
-	}),
-	toolFields(tool("web_search", "Search the web. Returns titles, URLs and snippets; use web_fetch to read a result.", []string{"query"}, map[string]string{
-		"query": "string", "max_results": "integer", "allowed_domains": "array", "blocked_domains": "array",
-	}), map[string]wire.Object{
-		"max_results": {"description": "default 8, at most 20"},
-	}),
 }
 
 const networkOff = "network access is off (network: false / --no-net)"
@@ -377,9 +364,19 @@ func renderFetch(finalURL, contentType string, data []byte, truncated bool, inpu
 	return ToolResult{Content: out.String()}
 }
 
-var searchKeys = []struct{ backend, env string }{
-	{"brave", "BRAVE_API_KEY"}, {"tavily", "TAVILY_API_KEY"}, {"exa", "EXA_API_KEY"},
+type htmlResults struct{ Anchor, Snippet, Redirect, Exclude string }
+
+type searchProvider struct {
+	URL, Env, KeyHeader, Prefix, Wrapper, Snippet string
+	Headers                                       map[string]string
+	Markup                                        bool
+	HTML                                          *htmlResults
 }
+
+var searchProviders = func() (backends orderedObject[searchProvider]) {
+	plugins.Load("tools/web.json", &backends)
+	return
+}()
 
 type webHit struct{ title, link, snippet string }
 
@@ -394,18 +391,8 @@ func (k *Kernel) webSearch(ctx context.Context, s Scope, input wire.Object) Tool
 	if err := k.authorize(ctx, s, "web_search", query, "", "", true); err != nil {
 		return failure(err)
 	}
-	limit := int(min(max(wire.IntOr(input["max_results"], 8), 1), 20))
-	allowed, blocked := wire.Arr(input["allowed_domains"]), wire.Arr(input["blocked_domains"])
-	var sites []string
-	for _, d := range allowed {
-		if host, ok := d.(string); ok {
-			sites = append(sites, "site:"+host)
-		}
-	}
-	q := query
-	if len(sites) > 0 {
-		q += " " + strings.Join(sites, " OR ")
-	}
+	limit := wire.Int(input["max_results"])
+	q := wire.Str(input["search_query"])
 	cfg := s.Config.WebSearch
 	backend, key := cfg.Provider, ""
 	if cfg.APIKey != nil {
@@ -417,22 +404,24 @@ func (k *Kernel) webSearch(ctx context.Context, s Scope, input wire.Object) Tool
 		key = s.Config.env.secretRef(source)
 	}
 	if backend == "" || backend == "auto" {
-		backend = "duckduckgo"
-		for _, item := range searchKeys {
-			if value := s.Config.env.get(item.env); value != "" {
-				backend, key = item.backend, value
+		for _, id := range searchProviders.order {
+			spec := searchProviders.values[id]
+			if spec.Env == "" {
+				if spec.URL != "" {
+					backend, key = id, ""
+					break
+				}
+				continue
+			}
+			if value := s.Config.env.get(spec.Env); value != "" {
+				backend, key = id, value
 				break
 			}
 		}
-	} else if key == "" {
-		for _, item := range searchKeys {
-			if backend == item.backend {
-				key = s.Config.env.get(item.env)
-				if key == "" {
-					return failure(fmt.Errorf("web_search provider %s needs an API key (set web_search.api_key in config, or its env var)", backend))
-				}
-				break
-			}
+	} else if variable := searchProviders.values[backend].Env; key == "" && variable != "" {
+		key = s.Config.env.get(variable)
+		if key == "" {
+			return failure(fmt.Errorf("web_search provider %s needs an API key (set web_search.api_key in config, or its env var)", backend))
 		}
 	}
 
@@ -443,33 +432,23 @@ func (k *Kernel) webSearch(ctx context.Context, s Scope, input wire.Object) Tool
 		}
 		return failure(fmt.Errorf("web_search (%s) failed: %w", backend, err))
 	}
-	matches := func(host string, domains []any) bool {
-		return slices.ContainsFunc(domains, func(domain any) bool { return domainMatch(host, wire.Str(domain)) })
-	}
-	var out strings.Builder
-	fmt.Fprintf(&out, "Results for \"%s\" (via %s):\n", query, backend)
-	n := 0
+	results := make([]wire.Object, 0, len(hits))
 	for _, hit := range hits {
 		host := searchResultHost(hit.link)
-		if host == "" || len(sites) != 0 && !matches(host, allowed) || matches(host, blocked) {
+		if host == "" {
 			continue
 		}
-		n++
-		fmt.Fprintf(&out, "\n%d. %s\n   %s\n", n, firstLine(hit.title, 200), hit.link)
-		if snippet := strings.Trim(hit.snippet, " \t\r\n"); snippet != "" {
-			snippet = strings.Join(strings.FieldsFunc(snippet, func(r rune) bool {
-				return strings.ContainsRune(" \t\r\n\v\f", r)
-			}), " ")
-			fmt.Fprintf(&out, "   %s\n", snippet[:utf8Cut(snippet, 400)])
-		}
-		if n == limit {
-			break
-		}
+		results = append(results, wire.Object{"host": normalizeHost(host), "title": firstLine(hit.title, 200), "link": hit.link, "snippet": firstLine(strings.Join(strings.FieldsFunc(hit.snippet, func(r rune) bool { return strings.ContainsRune(" \t\r\n\v\f", r) }), " "), 400)})
 	}
-	if n == 0 {
-		return ToolResult{Content: fmt.Sprintf("No results for \"%s\" (via %s)", query, backend)}
+	raw, err := official().byName["web_search"].module.Call("http.results", wire.JSON(wire.Object{"query": query, "backend": backend, "hits": results, "input": input}))
+	if err != nil {
+		return failure(err)
 	}
-	return ToolResult{Content: out.String()}
+	var content string
+	if err := json.Unmarshal([]byte(raw), &content); err != nil {
+		return failure(err)
+	}
+	return ToolResult{Content: content}
 }
 
 func searchResultHost(link string) string {
@@ -489,33 +468,43 @@ func searchResultHost(link string) string {
 }
 
 func searchBackend(ctx context.Context, transport http.RoundTripper, base, backend, key, q string, limit int) ([]webHit, error) {
-	method, endpoint, contentType := http.MethodGet, "", "application/json"
-	payload := ""
+	spec, ok := searchProviders.values[backend]
+	if !ok {
+		return nil, fmt.Errorf("unknown search backend %s", backend)
+	}
+	raw, err := official().byName["web_search"].module.Call("http.query", wire.JSON(wire.Object{
+		"backend": backend, "query": q, "escaped": strings.ReplaceAll(url.QueryEscape(q), "+", "%20"), "limit": limit,
+	}))
+	if err != nil {
+		return nil, err
+	}
+	var plan struct {
+		Path, Form string
+		Body       json.RawMessage
+	}
+	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
+		return nil, err
+	}
+	endpoint := spec.URL
+	if endpoint == "" {
+		endpoint = strings.TrimRight(base, "/")
+	}
+	endpoint += plan.Path
 	headers := http.Header{}
 	headers.Set("User-Agent", "ada/"+Version)
 	headers.Set("Accept-Encoding", wire.WebAcceptEncoding)
-	query := strings.ReplaceAll(url.QueryEscape(q), "+", "%20")
-	switch backend {
-	case "searxng":
-		endpoint = strings.TrimRight(base, "/") + "/search?q=" + query + "&format=json"
-	case "brave":
-		endpoint = fmt.Sprintf("https://api.search.brave.com/res/v1/web/search?q=%s&count=%d", query, limit)
-		headers.Set("X-Subscription-Token", key)
-		headers.Set("Accept", "application/json")
-	case "tavily":
-		endpoint, method = "https://api.tavily.com/search", http.MethodPost
-		payload = wire.JSON(wire.Object{"query": q, "max_results": limit})
-		headers.Set("Authorization", "Bearer "+key)
-	case "exa":
-		endpoint, method = "https://api.exa.ai/search", http.MethodPost
-		payload = wire.JSON(wire.Object{"query": q, "numResults": limit, "contents": wire.Object{"text": wire.Object{"maxCharacters": 400}}})
-		headers.Set("X-API-Key", key)
-	case "duckduckgo":
-		endpoint, method, contentType = "https://html.duckduckgo.com/html/", http.MethodPost, "application/x-www-form-urlencoded"
-		payload = "q=" + query + "&kl=wt-wt"
-		headers.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36")
-	default:
-		return nil, fmt.Errorf("unknown search backend %s", backend)
+	for k, v := range spec.Headers {
+		headers.Set(k, v)
+	}
+	if spec.KeyHeader != "" {
+		headers.Set(spec.KeyHeader, spec.Prefix+key)
+	}
+	method, payload, contentType := http.MethodGet, "", "application/json"
+	if plan.Form != "" {
+		method, payload, contentType = http.MethodPost, plan.Form, "application/x-www-form-urlencoded"
+	}
+	if len(plan.Body) > 0 {
+		method, payload = http.MethodPost, string(plan.Body)
 	}
 	if _, ok := webURL(endpoint); !ok {
 		return nil, errors.New("invalid search backend URL")
@@ -536,7 +525,7 @@ func searchBackend(ctx context.Context, transport http.RoundTripper, base, backe
 		return nil, errors.New("search request failed")
 	}
 	defer func() { resp.Body.Close() }()
-	if backend == "duckduckgo" && resp.StatusCode != http.StatusOK {
+	if spec.HTML != nil && resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
@@ -546,8 +535,8 @@ func searchBackend(ctx context.Context, transport http.RoundTripper, base, backe
 		return nil, err
 	}
 	r := io.LimitReader(resp.Body, webBodyLimit)
-	if backend == "duckduckgo" {
-		return duckDuckGoHits(r)
+	if spec.HTML != nil {
+		return spec.HTML.hits(r)
 	}
 	body, err := io.ReadAll(r)
 	if err != nil {
@@ -568,18 +557,15 @@ func searchBackend(ctx context.Context, transport http.RoundTripper, base, backe
 		return nil, errors.New("the response is not JSON")
 	}
 	obj := wire.Obj(response)
-	rows, snippetField := wire.Arr(obj["results"]), "content"
-	switch backend {
-	case "brave":
-		rows, snippetField = wire.Arr(wire.Obj(obj["web"])["results"]), "description"
-	case "exa":
-		snippetField = "text"
+	if spec.Wrapper != "" {
+		obj = wire.Obj(obj[spec.Wrapper])
 	}
+	rows := wire.Arr(obj["results"])
 	hits := make([]webHit, 0, len(rows))
 	for _, row := range rows {
 		v := wire.Obj(row)
-		snippet := wire.Str(v[snippetField])
-		if backend == "brave" {
+		snippet := wire.Str(v[spec.Snippet])
+		if spec.Markup {
 			snippet = searchHTML(snippet)
 		}
 		hits = append(hits, webHit{title: wire.Str(v["title"]), link: wire.Str(v["url"]), snippet: snippet})
@@ -597,12 +583,12 @@ func searchHTML(text string) string {
 	return searchHTMLReplacer.Replace(markdown)
 }
 
-func duckDuckGoHits(r io.Reader) ([]webHit, error) {
+func (spec htmlResults) hits(r io.Reader) ([]webHit, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
 	}
-	const resultClass = `class="result__a"`
+	resultClass := "class=\"" + spec.Anchor + "\""
 	page := string(data)
 	var hits []webHit
 	start, scanned := -1, 0
@@ -627,15 +613,15 @@ func duckDuckGoHits(r io.Reader) ([]webHit, error) {
 		if !hasHref || !hasQuote {
 			continue
 		}
-		link := duckDuckGoLink(decodeHTMLReferences([]byte(href)))
-		if !strings.HasPrefix(link, "http") || strings.Contains(link, "duckduckgo.com/y.js") {
+		link := spec.link(decodeHTMLReferences([]byte(href)))
+		if !strings.HasPrefix(link, "http") || spec.Exclude != "" && strings.Contains(link, spec.Exclude) {
 			continue
 		}
 		// Use the original fragments so implicit HTML end tags and entity normalization
 		// cannot change the title or associate a snippet with the wrong result.
 		beforeNext, _, _ := strings.Cut(following, resultClass)
 		snippet := ""
-		if at := strings.Index(beforeNext, "result__snippet"); at >= 0 {
+		if at := strings.Index(beforeNext, spec.Snippet); at >= 0 {
 			_, body, hasStart := strings.Cut(following[at:], ">")
 			if text, _, hasEnd := strings.Cut(body, "</a>"); hasStart && hasEnd {
 				snippet = decodeHTMLReferences([]byte(searchHTML(text)))
@@ -646,8 +632,8 @@ func duckDuckGoHits(r io.Reader) ([]webHit, error) {
 	return hits, nil
 }
 
-func duckDuckGoLink(link string) string {
-	if _, wrapped, ok := strings.Cut(link, "uddg="); ok {
+func (spec htmlResults) link(link string) string {
+	if _, wrapped, ok := strings.Cut(link, spec.Redirect); ok && spec.Redirect != "" {
 		target, _, _ := strings.Cut(wrapped, "&")
 		var decoded strings.Builder
 		for i := 0; i < len(target); i++ {

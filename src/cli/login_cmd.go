@@ -1,49 +1,52 @@
 package cli
 
 import (
+	"bufio"
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	ada "github.com/miantiao-me/ada/src"
+	"golang.org/x/term"
 )
 
-const subscriptionUsageText = `usage:
-  ada login codex [--device] sign in with a ChatGPT plan (Plus, Pro, Business, Enterprise, Edu)
-  ada login grok [--device]  sign in with a SuperGrok or X Premium plan
-  ada login                  show which subscriptions are signed in
-  ada logout <codex|grok>    sign out and revoke the stored tokens
-  ada usage [codex] [--json] show the plan's usage limits
+var subscriptionOptions = strings.Join(ada.SubscriptionNames(), "|")
+var subscriptionChoices = strings.Join(ada.SubscriptionNames(), " or ")
+var subscriptionUsageText = func() string {
+	var b strings.Builder
+	b.WriteString("usage:\n")
+	for _, id := range ada.SubscriptionNames() {
+		if ada.IsGatewayLogin(id) {
+			fmt.Fprintf(&b, "  ada login %-18s connect with a base URL and API token\n", id)
+			continue
+		}
+		fmt.Fprintf(&b, "  ada login %s [--device]   sign in with a %s plan\n", id, ada.SubscriptionPlans(id))
+	}
+	fmt.Fprintf(&b, `  ada login                     show saved sign-ins
+  ada logout <%s>       remove a saved sign-in
+  ada usage [%s] [--json] show usage and available balances
 
-A browser opens to sign in (ADA_NO_BROWSER=1 only prints the URL). Pass --device on
-headless or remote machines to print a code to enter on another device instead of
-using a loopback redirect. The tokens are stored in the OS keychain; models are then
-available as codex/<model> and grok/<model>.
-`
+Subscription sign-in opens a browser. ADA_NO_BROWSER=1 only prints the URL.
+Use --device for subscriptions on a remote machine to enter a code on another device.
+`, subscriptionOptions, subscriptionOptions)
+	return b.String()
+}()
 
 type subscriptionArgumentError string
 
 func (e subscriptionArgumentError) Error() string { return string(e) }
 
-const replLoginUsage = "usage: /login codex|grok  (ChatGPT or SuperGrok / X Premium subscription)"
-
-func subscriptionID(name string) string {
-	switch name {
-	case "codex", "chatgpt":
-		return "codex"
-	case "grok", "supergrok":
-		return "grok"
-	default:
-		return ""
-	}
-}
+var replLoginUsage = "usage: /login " + subscriptionOptions
 
 func replLoginProvider(model, arg string) string {
 	if arg == "" {
 		arg, _ = ada.SplitModel(model)
 	}
-	return subscriptionID(arg)
+	return ada.SubscriptionID(arg)
 }
 
 func signInError(provider string, err error) error {
@@ -53,33 +56,76 @@ func signInError(provider string, err error) error {
 	return fmt.Errorf("%s sign-in failed: %s", ada.SubscriptionLabel(provider), plain(ada.Redact(err.Error())))
 }
 
-func replSignIn(ctx context.Context, k *ada.Kernel, cfg ada.Config, provider string, out io.Writer, notice func(string)) {
-	finish := k.BeginNotificationWork()
-	defer finish()
-	if err := signInError(provider, ada.SignInInteractive(ctx, cfg, provider, out, notice)); err != nil {
-		notice(err.Error())
+type loginInput struct {
+	file *os.File
+	scan *bufio.Scanner
+}
+
+func (in loginInput) gateway(ctx context.Context, cfg ada.Config, provider string, out io.Writer) error {
+	if in.file == nil {
+		return io.ErrUnexpectedEOF
 	}
+	if in.scan == nil {
+		in.scan = bufio.NewScanner(in.file)
+	}
+	base, token := cfg.GatewayDefaults(provider)
+	read := func(label, fallback string, secret bool) (string, error) {
+		fmt.Fprintf(out, "%s [%s]: ", label, fallback)
+		var value string
+		if secret && term.IsTerminal(int(in.file.Fd())) {
+			data, err := term.ReadPassword(int(in.file.Fd()))
+			fmt.Fprintln(out)
+			if err != nil {
+				return "", err
+			}
+			value = string(data)
+		} else {
+			if !in.scan.Scan() {
+				return "", errors.New("login cancelled")
+			}
+			value = in.scan.Text()
+		}
+		return cmp.Or(strings.TrimSpace(value), fallback), nil
+	}
+	if cfg.ExternalProvider(provider) {
+		token, err := read("API Token", "", true)
+		if err != nil {
+			return err
+		}
+		return cfg.ProviderAccount(ctx, provider, "login", token, out)
+	}
+	base, err := read("Base URL", base, false)
+	if err != nil {
+		return err
+	}
+	token, err = read("API Token", token, true)
+	if err != nil {
+		return err
+	}
+	return ada.SignInGateway(ctx, cfg, provider, base, token, out)
 }
 
 func replSubscription(ctx context.Context, cfg ada.Config, cmd, arg string, out io.Writer) error {
 	current, _ := ada.SplitModel(cfg.Model)
+	if cfg.ExternalProvider(cmp.Or(arg, current)) {
+		return cfg.ProviderAccount(ctx, cmp.Or(arg, current), cmd, "", out)
+	}
 	switch cmd {
 	case "usage":
-		provider := subscriptionID(arg)
-		if provider == "" {
-			provider = subscriptionID(current)
+		if arg == "" {
+			return ada.PrintSubscriptionUsage(ctx, cfg, "", false, bestEffortOutput{out})
 		}
-		if provider == "" {
-			provider = "codex"
+		if ada.SubscriptionID(arg) == "" {
+			return subscriptionArgumentError("usage: /usage [" + subscriptionOptions + "]")
 		}
-		return subscriptionCommand(ctx, cfg, cmd, []string{provider}, out)
+		return subscriptionCommand(ctx, cfg, cmd, []string{arg}, out, loginInput{})
 	case "logout":
 		id := current
 		if arg != "" {
 			id = arg
 		}
-		if provider := subscriptionID(id); provider != "" {
-			return subscriptionCommand(ctx, cfg, cmd, []string{provider}, out)
+		if provider := ada.SubscriptionID(id); provider != "" {
+			return subscriptionCommand(ctx, cfg, cmd, []string{provider}, out, loginInput{})
 		}
 		path, removed, err := cfg.DeleteStoredProviderKey(id)
 		if err != nil {
@@ -98,7 +144,7 @@ func replSubscription(ctx context.Context, cfg ada.Config, cmd, arg string, out 
 	return nil
 }
 
-func subscriptionCommand(ctx context.Context, cfg ada.Config, cmd string, args []string, out io.Writer) error {
+func subscriptionCommand(ctx context.Context, cfg ada.Config, cmd string, args []string, out io.Writer, in loginInput) error {
 	var provider string
 	var device, raw bool
 	if cmd == "logout" && len(args) != 1 {
@@ -116,20 +162,31 @@ func subscriptionCommand(ctx context.Context, cfg ada.Config, cmd string, args [
 			device = true
 		case cmd == "usage" && arg == "--json":
 			raw = true
-		case subscriptionID(arg) != "":
-			provider = subscriptionID(arg)
+		case cfg.ExternalProvider(arg):
+			provider = arg
+		case ada.SubscriptionID(arg) != "":
+			provider = ada.SubscriptionID(arg)
 		default:
 			if cmd == "usage" {
 				return subscriptionArgumentError(strings.TrimRight(subscriptionUsageText, "\n"))
 			}
-			return subscriptionArgumentError(fmt.Sprintf("ada %s: unknown subscription %q (codex or grok)", cmd, arg))
+			return subscriptionArgumentError(fmt.Sprintf("ada %s: unknown subscription %q (%s)", cmd, arg, subscriptionChoices))
 		}
+	}
+	if cfg.ExternalProvider(provider) && cmd != "login" {
+		return cfg.ProviderAccount(ctx, provider, cmd, "", out)
 	}
 	switch cmd {
 	case "login":
+		if ada.IsGatewayLogin(provider) || cfg.ExternalProvider(provider) {
+			if device {
+				return subscriptionArgumentError("ada login: --device is unavailable for " + provider)
+			}
+			return signInError(provider, in.gateway(ctx, cfg, provider, out))
+		}
 		if device {
 			if provider == "" {
-				return subscriptionArgumentError("ada login: --device requires a subscription (codex or grok)")
+				return subscriptionArgumentError("ada login: --device requires a subscription (" + subscriptionChoices + ")")
 			}
 			return signInError(provider, ada.SignInDevice(ctx, cfg, provider, out))
 		}

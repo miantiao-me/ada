@@ -70,6 +70,7 @@ const (
 	Deny Answer = iota
 	Allow
 	Always
+	AllowSession
 )
 
 type Approve func(context.Context, Ask) Answer
@@ -406,24 +407,25 @@ func (k *Kernel) authorizeTool(ctx context.Context, s Scope, name, arg, path, di
 	}()
 	defer s.toolReady()
 	c := s.Config
-	if name == "bash" {
+	access := official().byName[name].Access
+	if access.Policy == "process" {
 		if _, err := c.sandboxPolicy(); err != nil {
 			return approvalFailure("permission denied: " + err.Error())
 		}
 	}
 	mode := s.permissionMode()
-	read := name == "read" || name == "glob" || name == "grep" || name == "tool_search" || name == "bash" && s.readOnlyShell()
+	read := access.Policy == "read" || access.Policy == "process" && s.readOnlyShell()
 	mcpTool := strings.HasPrefix(name, "mcp__")
-	publicWeb := name == "web_fetch" || name == "web_search"
+	publicWeb := access.Policy == "web"
 	ownOutput := read && s.Session.ID != "" && !credentialPath(path) && contained(filepath.Join(c.env.dataDir(), "tool-output", s.Session.ID), path)
 	if path != "" && c.env.protectedWorkspacePath(s.Session.CWD, path) && !ownOutput {
-		if name == "write" || name == "edit" {
+		if access.Files == "write" {
 			return fmt.Errorf("writing %s is blocked by policy (credential store)", path)
 		}
 		return fmt.Errorf("reading %s is blocked by policy (credential store)", path)
 	}
 	if mode == "read-only" && !meta && !read && !publicWeb {
-		if s.nested || mcpTool || name == "write" || name == "edit" {
+		if s.nested || mcpTool || access.Files == "write" {
 			if s.Depth > 0 {
 				return approvalFailure("permission denied: this agent is read-only")
 			}
@@ -431,7 +433,7 @@ func (k *Kernel) authorizeTool(ctx context.Context, s Scope, name, arg, path, di
 		}
 		return fmt.Errorf("%s is denied in read-only mode", name)
 	}
-	if s.writeRootsNarrowed && path != "" && (name == "write" || name == "edit") {
+	if s.writeRootsNarrowed && path != "" && access.Files == "write" {
 		roots := canonicalFileRoots(s.Session.CWD, c.WriteRoots)
 		if !slices.ContainsFunc(roots, func(root string) bool { return contained(root, path) }) {
 			return approvalFailure(fmt.Sprintf("permission denied: %s is outside this agent's write roots", path))
@@ -575,7 +577,7 @@ func (k *Kernel) authorizeTool(ctx context.Context, s Scope, name, arg, path, di
 			rules = append(rules, pathRules...)
 		}
 	}
-	if s.Session.relativeWorkspacePath() != "" && decision == permissionReview && (name == "write" || name == "edit") {
+	if s.Session.relativeWorkspacePath() != "" && decision == permissionReview && access.Files == "write" {
 		rules = nil
 	}
 	question.ToolID, question.Rules = s.toolCall.ID, rules
@@ -595,7 +597,22 @@ func (k *Kernel) authorizeTool(ctx context.Context, s Scope, name, arg, path, di
 	return nil
 }
 
+func (k *Kernel) clearGrants(id string) {
+	k.rules.Lock()
+	defer k.rules.Unlock()
+	delete(k.sessionGrants, id)
+}
 func (k *Kernel) askPermission(ctx context.Context, s Scope, question Ask) Answer {
+	root := cmp.Or(s.Root, s.Session.ID)
+	key := wire.JSON([]any{s.Session.CWD, question.Tool, question.Summary, question.command, question.WritePaths, s.toolCall.Input})
+	if len(question.Rules) > 0 && root != "" {
+		k.rules.Lock()
+		allowed := k.sessionGrants[root][key]
+		k.rules.Unlock()
+		if allowed {
+			return Allow
+		}
+	}
 	s.task.wait(1)
 	defer s.task.wait(-1)
 	k.waitingForPermission(s.Session.ID, 1)
@@ -606,7 +623,22 @@ func (k *Kernel) askPermission(ctx context.Context, s Scope, question Ask) Answe
 	if question.Depth > 0 && question.Agent != "" {
 		question.Label = question.Agent + " · " + s.redact(s.Session.Title)
 	}
-	return s.Approve(ctx, question)
+	a := s.Approve(ctx, question)
+	if a == AllowSession {
+		if len(question.Rules) > 0 && root != "" {
+			k.rules.Lock()
+			if k.sessionGrants == nil {
+				k.sessionGrants = map[string]map[string]bool{}
+			}
+			if k.sessionGrants[root] == nil {
+				k.sessionGrants[root] = map[string]bool{}
+			}
+			k.sessionGrants[root][key] = true
+			k.rules.Unlock()
+		}
+		return Allow
+	}
+	return a
 }
 
 func (r *Rules) decodeConfig(data json.RawMessage, base string) error {

@@ -1,5 +1,7 @@
 # Getting started
 
+Use Ada from a terminal or an [ACP editor](integrations.md#acp). If Ada is already installed, [connect a model](#first-run).
+
 ## Install
 
 ### Standalone binary
@@ -43,8 +45,6 @@ brew tap miantiao-me/ada https://github.com/miantiao-me/ada &&
 brew install miantiao-me/ada/ada
 ```
 
-The default installation uses a checksum-verified stable release. To build the latest source, use `brew install --HEAD miantiao-me/ada/ada` after adding the tap. Homebrew installs Go for this build.
-
 Run `brew upgrade ada` to update or `brew uninstall ada` to remove the binary.
 
 ### mise
@@ -64,41 +64,51 @@ Run `mise upgrade github:miantiao-me/ada` to update. To pin Ada for a project, a
 
 For a prerelease, use a version such as `{ version = "2.0.0-beta.1", prerelease = true }` in place of `"2.0.0"`. Homebrew and mise manage their own upgrades. Running `ada update` prints the corresponding command and leaves the installed binary intact.
 
-### Build from source
-
-On macOS or Linux, build the latest source with Go 1.26, Git and Make.
-
-```sh
-git clone --depth 1 https://github.com/miantiao-me/ada &&
-cd ada && make build && ./build/ada --version
-```
-
-Run `./build/ada` from the checkout. For Windows, see the [build instructions](development.md#build).
-
 ## First run
 
-Set `DEEPSEEK_API_KEY` to use the default model, `deepseek/deepseek-flash`. To store a key in your OS keychain, pass it on stdin to `ada secret set <provider>`. See [Providers](providers.md) for other environment variables.
+Open a terminal in the folder you want Ada to work in. Choose one way to connect a model.
 
-For a subscription, run `ada login codex` or `ada login grok`. Pass one of the listed models to `ada -m provider/model`.
+### ChatGPT or Grok
 
-## Usage
+Run `ada login codex` for ChatGPT or `ada login grok` for Grok. Follow the sign-in link. On a remote machine, add `--device` to sign in from a different device.
+
+Sign-in lists the models available to your account. Start `ada`, enter `/model provider/model` with an ID from that list, then type your question. Ada saves your selection. For a single run, use `-m` instead.
 
 ```sh
-ada                              # one prompt per line
-ada -c                           # continue the latest session in this directory
-ada --no-save                    # ephemeral session (keep the conversation in memory)
-ada -p "Summarize notes.md"    # one-shot: answer on stdout, activity on stderr
-ada --prompt-file prompt.txt     # one-shot: read the prompt from a file (or - for stdin)
-ada doctor                       # check sandbox, model and credentials
+ada models codex
+ada -m codex/gpt-6.2-sol -p "Explain recursion in one sentence"
 ```
 
-During a conversation, use `/help` to list commands, `/model provider/model` to switch models and `/mode ask` to review tool calls. Attach files with `@path`. Ctrl+C cancels a turn. Type `/exit` to quit.
+Replace the example ID with one listed for your account. For Grok, use `ada models grok`. Check [subscription usage](providers.md#subscriptions) with `ada usage codex` or `ada usage grok`.
 
-When a tool needs permission, review the request and any proposed changes. Enter `y` to allow once, `a` to save the displayed rules when offered, or press Enter to deny. A pipe supplies prompts only. Structured output and runs without a terminal deny requests that require an interactive decision.
+### Magpie
 
-Ada includes the workspace and user (`~/.config/ada/`) `AGENTS.md` files in the system prompt. File tools pick up additional instructions from directories along the path to a file or a search root. If a change would be the first time the model sees those instructions, Ada pauses the change so the model can review them and submit it again. Directory instructions can use up to 32 KiB per file and 128 KiB in the current context. If a limit prevents Ada from loading the full rules, file edits pause until the rules fit. A shell command uses the workspace instructions. Ada does not parse paths out of shell scripts.
+Start [Magpie](providers.md#magpie), run `ada login magpie` and press Enter twice to use the local gateway. Run `ada models magpie` and copy a full model ID into `/model`. Check usage and balances with `ada usage magpie`.
 
-See [Tasks](tasks.md) for profiles, model routing, task limits and recovery.
+### API key or local model
+
+By default Ada uses `deepseek/deepseek-flash`. Set `DEEPSEEK_API_KEY` in your environment, then run the following command.
+
+```sh
+ada --profile tiny -p "Explain recursion in one sentence"
+```
+
+For other models, including Ollama and LM Studio, see [Providers](providers.md). Use `ada models` to find model IDs and `ada doctor models` to check your settings.
+
+## Work with files
+
+Start `ada` for a conversation. Type `/mode ask` to review proposed edits and commands. Attach a file with `@notes.md` or [select a range of lines](prompts.md#mentions). Press Ctrl+C to cancel a turn and enter `/exit` to quit.
+
+```sh
+ada --profile research -p "Summarize notes.md and list the open questions"
+ada --profile coding -p "Fix the failing test and rerun it"
+ada -c                   # continue the latest session here
+ada --no-save            # keep this conversation in memory
+```
+
+In the default `auto` mode, Ada can edit ordinary files in the workspace without asking. When prompted, review the request and any diff. Enter `y` to approve once, `a` to save the proposed rules when offered, or press Enter to deny. [Permission rules](permissions.md) apply to all profiles.
+
+Use [profiles and task limits](tasks.md) to control what Ada can do. Use [Rewind](rewind.md) to undo changes made with `write` or `edit`. Commands run in a shell can change files outside this history.
 
 ## Diagnostics and sessions
 
@@ -106,22 +116,26 @@ See [Tasks](tasks.md) for profiles, model routing, task limits and recovery.
 ada doctor models sandbox --json
 ada doctor mcp plugins sessions --deep
 ada sessions --live --json
-ada log <session-id> --json
+ada log --json
 ```
 
-Choose any combination of `runtime`, `sessions`, `sandbox`, `models`, `skills`, `plugins` and `mcp`. The default checks use local configuration. In a trusted workspace, `--deep` can load plugins, contact configured MCP servers, resolve model names online and run SQLite's integrity check. JSON diagnostics include a status and message for each check. Warnings allow exit code 0. Failed checks return 1, invalid options return 2 and cancellation returns 130.
+Start with `ada doctor` for local checks. Narrow the report to `runtime`, `sessions`, `sandbox`, `models`, `skills`, `plugins` or `mcp`. Use `--deep` only in a trusted project. It can run plugins, contact servers and check your session database.
 
-`sessions --live` lists local processes using the same database, including sub-agents and sessions waiting for permission. Ephemeral sessions stay private. After a process interruption, check the effects of the last tool call before continuing with `ada -c` or `ada -s <id>`. Ada waits for your next prompt.
+Run `ada sessions --live` to find active tasks and pending approvals. Use `ada sessions` to find a saved session ID, then `ada log SESSION_ID` to inspect it or `ada -s SESSION_ID` to continue. If a task was interrupted, check the last tool's effects before [recovering it](tasks.md#recovery).
 
-Use `--json` or `--output-format json` with `doctor`, `sessions`, `log`, `models` and `mcp list`.
+Use `--json` with `doctor`, `sessions`, `log`, `models` and `mcp list`. For `doctor`, exit code 0 includes warnings. Failed checks return 1, invalid options return 2 and cancellation returns 130.
 
 ## Scripting
 
-`ada -p` (or `ada --prompt-file <path>`, with `-` to read from stdin) takes `--output-format text|json|stream-json`. `json` prints one result object when the turn ends. `stream-json` prints one object per line for each update, then the result. `--image FILE` sends images with the prompt, `--no-save` runs without saving session or prompt history to disk, `-y` turns on auto mode, and `--yolo` approves every call without review.
+```sh
+ada -p "Summarize notes.md"
+ada --read-only --no-save --prompt-file - --output-format json < prompt.txt
+```
+
+The first command writes the answer to stdout and progress to stderr. The second reads a prompt from stdin and prints a JSON result. Use `stream-json` for one update per line. Structured output and runs without an interactive terminal deny calls that require confirmation. See [Integrations](integrations.md) for CI and editor setups.
 
 ## Next
 
-- [Configuration](configuration.md) and [Permissions](permissions.md)
-- [Prompts, commands and skills](prompts.md)
-- [Rewind](rewind.md): `ada log`, `ada rewind`, checkpoints
-- [MCP](mcp.md) and [Integrations](integrations.md): `ada acp`
+- [Configure defaults](configuration.md) or [choose a different model](providers.md).
+- [Add project instructions](prompts.md#project-instructions) and [connect MCP servers](mcp.md).
+- [Recover an interrupted task](tasks.md#recovery) or [export a conversation](rewind.md#export-a-transcript).

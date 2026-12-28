@@ -1,38 +1,31 @@
 # Hooks
 
-Hooks run shell commands, or [plugin](plugins.md) handlers, at points in the agent loop:
+Hooks run a command when something happens in Ada. For example, on a Linux desktop with `notify-send` installed, add this to `~/.config/ada/config.json` to get a notification when a task finishes or needs approval.
 
 ```json
-{ "hooks": {
-    "after_tool": [{ "matcher": "write|edit", "command": "case \"$ADA_FILE\" in *.go) gofmt -w \"$ADA_FILE\";; esac" }],
-    "stop":       [{ "command": "go test ./... >/dev/null 2>&1 || { echo 'the tests fail: fix them' >&2; exit 2; }", "timeout_ms": 300000 }],
-    "notification": [{ "command": "notify-send ada \"$ADA_MESSAGE\"" }] } }
+{
+  "hooks": {
+    "notification": [
+      { "command": "notify-send Ada \"$ADA_MESSAGE\"" }
+    ]
+  }
+}
 ```
 
-| Event | When | Can answer |
+Restart Ada after changing hook settings. Run only commands you trust. They run in the current session's working directory and use the [sandbox](security.md#isolate-commands) when it is enabled.
+
+## Choose an event
+
+| Event | When it runs | Example use |
 | --- | --- | --- |
-| `session_start` | a session's first turn | `context` |
-| `user_prompt` | before the model sees a message | `block`, `context` |
-| `before_tool` | before a tool call is approved | `deny`, `input` (rewritten) |
-| `after_tool` | after a tool runs | `content` (replace), `append` |
-| `stop` | the agent is about to finish | `continue` (keep working, up to 8 times per turn) |
-| `notification` | an approval is waiting, or a turn ends (including cancellation) | nothing |
+| `session_start` | On the first turn | Add project context |
+| `user_prompt` | Before Ada sends a prompt | Block a prompt that contains sensitive data |
+| `before_tool` | Before approval | Reject a command |
+| `after_tool` | After a tool finishes | Format a file |
+| `stop` | Before Ada finishes a turn | Ask Ada to address a failed check |
+| `notification` | When approval is needed or a turn ends, including cancellation | Show a desktop alert |
 
-Use a command string for a hook without options. Set `matcher` to match a tool name with a regular expression.
-
-## Input and output
-
-A hook gets the event as JSON on stdin, with `ADA_HOOK_EVENT` and `ADA_SESSION_ID` in its environment. Tool hooks also get `ADA_TOOL_NAME` and, if the input has a path, `ADA_FILE`. Notification hooks get `ADA_MESSAGE` when the event includes a message.
-
-For `after_tool`, `content` keeps up to 64 KiB from the beginning and end of a long result, with a marker showing how many bytes were left out.
-
-- **Exit `0`:** a JSON object on stdout is the answer. For `session_start` and `user_prompt`, plain text becomes `context`.
-- **Exit `2`:** stderr is the message. It denies the tool, blocks the prompt, appends to the tool result, or sends the agent back to work.
-- **Any other exit:** reported and ignored.
-
-A blocked prompt and any startup hook context stay in the session log on an inactive branch.
-
-Ada loads hooks from its launch configuration and runs them in the active session's working directory. Hooks run in the sandbox when it's on. Set `timeout_ms` between 1,000 and 1,800,000 milliseconds. The default is 60 seconds.
+To apply a tool hook only to file changes, set `"matcher": "^(write|edit)$"` on the hook. The command receives the tool name in `ADA_TOOL_NAME` and the file path in `ADA_FILE` when available. Set `timeout_ms` to limit how long a command can run. The default is 60 seconds.
 
 ## Trust
 

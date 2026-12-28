@@ -2,9 +2,9 @@ package ada
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/miantiao-me/ada/src/wire"
@@ -12,68 +12,91 @@ import (
 
 func (k *Kernel) searchTools(ctx context.Context, s Scope, input wire.Object) ToolResult {
 	s = s.withPluginSnapshot()
-	query := ASCIILower(wire.Str(input["query"]))
-	maxResults := int(min(max(wire.IntOr(input["limit"], 8), 1), 25))
-	available := append([]wire.Tool{}, deferredTools...)
-	var result strings.Builder
-	if servers := k.scopeMCPServers(s); len(servers) > 0 {
-		tools, unavailable := k.discoverMCP(ctx, s, servers, query)
-		available = append(available, tools...)
-		if len(unavailable) > 0 {
-			fmt.Fprintf(&result, "note: some MCP servers are unavailable (%s)\n", strings.Join(unavailable, "; "))
-		}
-	} else {
-		available = slices.DeleteFunc(available, func(t wire.Tool) bool {
-			return isMCPResourceTool(t.Name)
-		})
+	name := wire.Str(input["query"])
+	query := ASCIILower(name)
+	code := s.toolOrigin() == "codemode"
+	describe := code && input["describe"] == true
+	if describe && !s.toolAllowed(name) {
+		return unavailableTool(name, s.Session.Agent)
 	}
+	available := append([]wire.Tool{}, official().deferred...)
+	if code {
+		available = append(available, official().eager...)
+		if s.host != nil {
+			for _, t := range s.host.defs {
+				available = append(available, t)
+			}
+		}
+	}
+	servers := k.scopeMCPServers(s)
+	if len(servers) == 0 {
+		available = slices.DeleteFunc(available, func(t wire.Tool) bool { return isMCPResourceTool(t.Name) })
+	}
+	if describe {
+		server, _, _ := splitMCPName(name)
+		servers = slices.DeleteFunc(slices.Clone(servers), func(m mcpServer) bool { return m.name != server })
+	}
+	tools, unavailable := k.discoverMCP(ctx, s, servers, query)
+	available = append(available, tools...)
 	for _, p := range s.plugins() {
 		for _, t := range p.Tools() {
-			if t.Deferred {
+			if code || t.Deferred {
 				available = append(available, t.Tool)
 			}
 		}
 	}
-	type hit struct {
-		tool  wire.Tool
-		score int
-	}
-	terms := strings.FieldsFunc(query, func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '\r' || r == '\n'
+	available = slices.DeleteFunc(available, func(t wire.Tool) bool {
+		return !s.toolAllowed(t.Name) || code && (t.Name == "codemode" || t.Name == "tool_search" || t.Name == "agent" && !s.offersAgent())
 	})
-	var hits []hit
+	if describe {
+		if len(unavailable) > 0 && len(tools) == 0 {
+			return failure(fmt.Errorf("MCP unavailable: %s", unavailable[0]))
+		}
+		for _, t := range available {
+			if t.Name == name {
+				t = s.describeTool(t)
+				return ToolResult{Content: wire.JSON(t), structured: true}
+			}
+		}
+		return unavailableTool(name, s.Session.Agent)
+	}
+	var result strings.Builder
+	if len(unavailable) > 0 {
+		message := "some MCP servers are unavailable (" + strings.Join(unavailable, "; ") + ")"
+		if code {
+			s.Update(Update{Kind: "notice", Text: message, IsError: true})
+		} else {
+			fmt.Fprintf(&result, "note: %s\n", message)
+		}
+	}
+	slices.SortStableFunc(available, func(a, b wire.Tool) int { return strings.Compare(a.Name, b.Name) })
+	candidates := make([]wire.Object, 0, len(available))
 	for _, t := range available {
-		if !s.toolAllowed(t.Name) {
-			continue
+		candidates = append(candidates, wire.Object{"name": ASCIILower(t.Name), "description": ASCIILower(t.Description)})
+	}
+	raw, err := official().byName["tool_search"].module.Call("tools.rank", wire.JSON(wire.Object{"query": query, "limit": input["limit"], "candidates": candidates}))
+	if err != nil {
+		return failure(err)
+	}
+	var hits []int
+	if err = json.Unmarshal([]byte(raw), &hits); err != nil {
+		return failure(err)
+	}
+	if code {
+		matches := make([]wire.Object, 0, len(hits))
+		for _, i := range hits {
+			t := available[i]
+			matches = append(matches, wire.Object{"name": t.Name, "description": firstLine(t.Description, 160)})
 		}
-		name, desc := ASCIILower(t.Name), ASCIILower(t.Description)
-		score := 0
-		for _, term := range terms {
-			if strings.Contains(name, term) {
-				score += 3
-			}
-			if strings.Contains(desc, term) {
-				score++
-			}
-		}
-		if score > 0 || len(terms) == 0 {
-			hits = append(hits, hit{tool: t, score: score})
-		}
+		return ToolResult{Content: wire.JSON(matches), structured: true}
 	}
 	if len(hits) == 0 {
-		result.WriteString("No matching tools. Built-in tools (read, write, edit, bash, grep, glob, codemode) are always available.")
+		result.WriteString("No matching tools.")
 		return ToolResult{Content: result.String()}
 	}
-	sort.SliceStable(hits, func(i, j int) bool {
-		a, b := hits[i], hits[j]
-		if a.score == b.score {
-			return a.tool.Name < b.tool.Name
-		}
-		return a.score > b.score
-	})
 	var selected []wire.Tool
-	for _, hit := range hits[:min(len(hits), maxResults)] {
-		t := hit.tool
+	for _, index := range hits {
+		t := available[index]
 		selected = append(selected, t)
 		fmt.Fprintf(&result, "- %s: %s\n", t.Name, firstLine(t.Description, 160))
 	}
@@ -152,7 +175,7 @@ func (k *Kernel) restoreTools(s Scope, events []Event) {
 	}
 	registered := make(map[string]wire.Tool)
 	hasMCP := len(k.scopeMCPServers(s)) != 0
-	for _, t := range deferredTools {
+	for _, t := range official().deferred {
 		if hasMCP || !isMCPResourceTool(t.Name) {
 			registered[t.Name] = t
 		}

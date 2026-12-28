@@ -14,6 +14,11 @@ import (
 )
 
 type recoveryClaim struct {
+	replay              []wire.Block
+	executions          map[string]string
+	notes               []steeringNote
+	waiting             bool
+	budget              taskBudget
 	owner, head, anchor string
 	policy              taskPolicy
 }
@@ -68,7 +73,9 @@ func (k *Kernel) recoveryPoint(id string, events []Event) (*recoveryClaim, error
 	if err := k.Store.db.QueryRow("SELECT anchor FROM ada_activity WHERE session=? AND owner=?", id, claim.owner).Scan(&claim.anchor); err != nil {
 		return nil, err
 	}
-	pending := map[string]int{}
+	pending := map[string]bool{}
+	var ordered []wire.Block
+	claim.executions = map[string]string{}
 	found := false
 	for _, e := range events {
 		if e.ID == claim.anchor {
@@ -78,26 +85,78 @@ func (k *Kernel) recoveryPoint(id string, events []Event) (*recoveryClaim, error
 		} else if e.Kind == "user" {
 			return nil, errors.New("a later prompt superseded this task")
 		}
+		var a struct {
+			Queued     []steeringNote `json:"queued_input"`
+			Budget     *taskBudget
+			Content    []wire.Block
+			Retry      []wire.Block      `json:"retry_calls"`
+			Invalid    map[string]string `json:"invalid_inputs"`
+			Executions map[string]string
+		}
 		switch e.Kind {
-		case "assistant":
-			var a struct{ Content []wire.Block }
+		case "tool_result":
+			var result struct{ Budget *taskBudget }
+			if err := json.Unmarshal(e.Payload, &result); err != nil {
+				return nil, err
+			}
+			if result.Budget != nil {
+				claim.budget = *result.Budget
+			}
+		case "assistant", "user":
 			if err := json.Unmarshal(e.Payload, &a); err != nil {
 				return nil, err
 			}
+			if a.Budget != nil {
+				claim.budget = *a.Budget
+			}
+		case "steer_queued", "steer_withdrawn", "steer_undelivered", "steer":
+			claim.restoreNote(e)
+		}
+		switch e.Kind {
+		case "assistant", "user":
+			if e.Kind == "user" {
+				a.Content = a.Retry
+				claim.notes = a.Queued
+			}
 			for _, b := range effectiveContent(a.Content) {
-				if b.Type == "tool_use" {
-					pending[b.ID]++
+				if b.Type != "tool_use" {
+					continue
 				}
+				if b.ID == "" || pending[b.ID] {
+					return nil, errors.New("ambiguous interrupted call")
+				}
+				if _, bad := a.Invalid[b.ID]; bad {
+					b.Name = ""
+				}
+				b.ExecutionID = a.Executions[b.ID]
+				if b.ExecutionID == "" {
+					b.ExecutionID = e.ID + "." + b.ID
+				}
+				pending[b.ID] = true
+				ordered = append(ordered, b)
 			}
 		case "tool_result":
-			if result, ok := decodeStoredToolResult(e.Payload); ok && !result.Nested {
-				if pending[result.ID] > 1 {
-					pending[result.ID]--
-				} else {
-					delete(pending, result.ID)
+			if result, ok := decodeStoredToolResult(e.Payload); ok && !result.Nested && pending[result.ID] {
+				delete(pending, result.ID)
+				for i := range ordered {
+					if ordered[i].ID == result.ID {
+						ordered[i].ID = ""
+					}
 				}
 			}
 		}
+	}
+	for _, b := range ordered {
+		if b.ID == "" {
+			continue
+		}
+		access := official().byName[b.Name].Access
+		if access.Replay != "safe" || access.Writes {
+			continue
+		}
+		claim.replay = append(claim.replay, b)
+		claim.executions[b.ID] = b.ExecutionID
+		delete(pending, b.ID)
 	}
 	if !found || len(pending) != 0 {
 		return nil, errors.New("cannot resume safely: a tool outcome is unknown; inspect its effects first")

@@ -2,14 +2,10 @@ package wire
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
-	"fmt"
-	"hash/fnv"
 	"io"
 	"maps"
 	"math"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,81 +15,83 @@ import (
 type Object = map[string]any
 
 type Block struct {
-	Signature       string       `json:"signature,omitempty"`
-	ModelSource     *string      `json:"-"`
-	Opaque          Object       `json:"-"`
-	ItemID          string       `json:"_openai_id,omitempty"`
-	GeminiID        string       `json:"_gemini_id,omitempty"`
-	GeminiSignature string       `json:"_gemini_sig,omitempty"`
-	Type            string       `json:"type"`
-	Text            string       `json:"text,omitempty"`
-	Citations       []any        `json:"citations,omitempty"`
-	Thinking        string       `json:"thinking,omitempty"`
-	ReasoningField  string       `json:"_reasoning_field,omitempty"`
-	ID              string       `json:"id,omitempty"`
-	Name            string       `json:"name,omitempty"`
-	Title           string       `json:"title,omitempty"`
-	Input           Object       `json:"input,omitempty"`
-	ToolID          string       `json:"tool_use_id,omitempty"`
-	Content         any          `json:"content,omitempty"`
-	Images          []Attachment `json:"images,omitempty"`
-	Attachments     []Attachment `json:"attachments,omitempty"`
-	IsError         bool         `json:"is_error,omitempty"`
-	Source          Object       `json:"source,omitempty"`
-	pluginInput     Object
-	providerFields  Object
-	nonObjectInput  *any
+	ExecutionID    string       `json:"-"`
+	Signature      string       `json:"signature,omitempty"`
+	ModelSource    *string      `json:"-"`
+	Opaque         Object       `json:"-"`
+	Type           string       `json:"type"`
+	Text           string       `json:"text,omitempty"`
+	Citations      []any        `json:"citations,omitempty"`
+	Thinking       string       `json:"thinking,omitempty"`
+	ID             string       `json:"id,omitempty"`
+	Name           string       `json:"name,omitempty"`
+	Title          string       `json:"title,omitempty"`
+	Input          Object       `json:"input,omitempty"`
+	ToolID         string       `json:"tool_use_id,omitempty"`
+	Content        any          `json:"content,omitempty"`
+	Images         []Attachment `json:"images,omitempty"`
+	Attachments    []Attachment `json:"attachments,omitempty"`
+	IsError        bool         `json:"is_error,omitempty"`
+	Source         Object       `json:"source,omitempty"`
+	pluginInput    Object
+	providerFields Object
+	nonObjectInput *any
 }
 
 type blockJSON Block
 
-type blockWire struct {
-	blockJSON
-	OpenAIItem Object `json:"_openai_item,omitempty"`
-}
-
 func (b Block) MarshalJSON() ([]byte, error) {
-	if raw := b.nativeAnthropicContent(); raw != nil {
+	if raw := b.nativeContent(); raw != nil {
 		return EncodeJSON(raw)
 	}
-	out := blockWire{blockJSON: blockJSON(b), OpenAIItem: b.Opaque}
+	value, err := (blockPayload{blockJSON: blockJSON(b)}).value()
+	if err != nil {
+		return nil, err
+	}
+	return EncodeJSON(value)
+}
+
+// Checkpoint and provider payloads share the same rules for required empty fields.
+func (out blockPayload) value() (any, error) {
+	b := Block(out.blockJSON)
 	var value any = out
 	switch {
 	case b.Type == "tool_use" && (len(b.Input) == 0 || b.Name == ""):
 		value = struct {
-			blockWire
+			blockPayload
 			Name  string `json:"name"`
 			Input any    `json:"input"`
 		}{out, b.Name, b.ToolInput()}
-	// A text or reasoning block can carry only provider metadata. Keep the
-	// empty string with the block so a checkpoint has the native shape.
 	case b.Type == "text" && b.Text == "":
 		value = struct {
-			blockWire
+			blockPayload
 			Text string `json:"text"`
-		}{blockWire: out}
+		}{blockPayload: out}
 	case b.Type == "thinking" && b.Thinking == "":
 		value = struct {
-			blockWire
+			blockPayload
 			Thinking string `json:"thinking"`
-		}{blockWire: out}
+		}{blockPayload: out}
+	}
+	if len(b.providerFields) == 0 {
+		return value, nil
 	}
 	encoded, err := EncodeJSON(value)
-	if err != nil || len(b.providerFields) == 0 {
-		return encoded, err
+	if err != nil {
+		return nil, err
 	}
 	fields := maps.Clone(b.providerFields)
 	if err := UnmarshalExact(encoded, &fields); err != nil {
 		return nil, err
 	}
-	return EncodeJSON(fields)
+	return fields, nil
 }
 
-func (b Block) nativeAnthropicContent() Object {
+func (b Block) nativeContent() Object {
 	if b.pluginInput != nil {
 		return b.pluginInput
 	}
-	if b.Opaque != nil && (anthropicOpaque(b.Type) || b.Opaque["type"] == b.Type) {
+	if b.Opaque != nil && b.Opaque["type"] == b.Type {
 		return b.Opaque
 	}
 	return nil
@@ -101,7 +99,7 @@ func (b Block) nativeAnthropicContent() Object {
 
 func (b *Block) UnmarshalJSON(data []byte) error {
 	var decoded struct {
-		blockWire
+		blockJSON
 		Input json.RawMessage `json:"input"`
 	}
 	if err := UnmarshalExact(data, &decoded); err != nil {
@@ -119,22 +117,20 @@ func (b *Block) UnmarshalJSON(data []byte) error {
 			return err
 		}
 	}
-	block.Opaque = decoded.OpenAIItem
-	if block.Opaque == nil {
-		switch block.Type {
-		case "text", "thinking", "tool_use":
-			var fields Object
-			if err := UnmarshalExact(data, &fields); err != nil {
-				return err
-			}
-			block.retainProviderFields(fields)
-		case "", "tool_result", "image", "document", "audio":
-		default:
-			if err := UnmarshalExact(data, &block.Opaque); err != nil {
-				return err
-			}
+	switch block.Type {
+	case "text", "thinking", "tool_use":
+		var fields Object
+		if err := UnmarshalExact(data, &fields); err != nil {
+			return err
+		}
+		block.retainProviderFields(fields)
+	case "", "tool_result", "image", "document", "audio":
+	default:
+		if err := UnmarshalExact(data, &block.Opaque); err != nil {
+			return err
 		}
 	}
+
 	*b = block
 	return nil
 }
@@ -144,8 +140,7 @@ func (b *Block) retainProviderFields(raw Object) {
 		switch key {
 		// Keep canonical fields in Block so edits to text and tool input take effect.
 		case "type", "text", "thinking", "signature", "citations", "id", "name", "input", "title",
-			"tool_use_id", "content", "images", "attachments", "is_error", "source", "opaque",
-			"_openai_item", "_openai_id", "_gemini_id", "_gemini_sig", "_reasoning_field":
+			"tool_use_id", "content", "images", "attachments", "is_error", "source", "opaque":
 			continue
 		}
 		if b.providerFields == nil {
@@ -188,14 +183,12 @@ type Request struct {
 	Decision              Object
 	Compaction            bool
 	AllowReasoning        bool
-	SkipReasoningEffort   bool
 	FastTier              string
 	ModelRef              string
 	ModelAPI              string
 	Session               string
 	CacheKey              string
 	PromptCache           string
-	OpenAIChat            bool
 	InputEstimate         int
 	Model, System, Effort string
 	MaxTokens             int
@@ -206,11 +199,12 @@ type Request struct {
 	ReplayMessages []any
 }
 type Response struct {
-	Choice        string `json:"-"`
+	AddCache      bool              `json:"addCache,omitempty"`
+	Answers       map[string]string `json:"answers,omitempty"`
 	CacheRead     int
 	CacheWrite    int
 	Cost          float64
-	Fast          bool              `json:"-"`
+	Fast          bool              `json:"fast,omitempty"`
 	RequestBytes  int               `json:"-"`
 	Source        string            `json:"-"`
 	ID            string            `json:"id,omitempty"`
@@ -281,8 +275,11 @@ func argumentObject(input Object) Object {
 }
 
 func JSON(v any) string {
-	data, _ := EncodeJSON(v)
-	return string(data)
+	var buf strings.Builder
+	if writeJSON(&buf, v) != nil {
+		return ""
+	}
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
 // EscapedJSON uses the same control escapes for outbound messages and their token estimates.
@@ -341,13 +338,18 @@ func EscapeJSONControls(encoded string) string {
 // EncodeJSON returns JSON without HTML escapes or a trailing newline.
 func EncodeJSON(v any) ([]byte, error) {
 	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
+	if err := writeJSON(&buf, v); err != nil {
 		return nil, err
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
 }
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
 func Parse(s string) Object {
 	var out Object
 	if json.Unmarshal([]byte(s), &out) != nil || out == nil {
@@ -485,35 +487,4 @@ func pairedJSONSurrogates(data []byte) bool {
 		}
 	}
 	return true
-}
-
-func documentName(b Block) string {
-	return filepath.Base(cmp.Or(b.Title, b.Name, Str(b.Source["name"]), "document.pdf"))
-}
-
-func imageURL(b Block) string {
-	return "data:" + Str(b.Source["media_type"]) + ";base64," + Str(b.Source["data"])
-}
-
-func cleanToolID(id string) string {
-	clean := []byte(id)
-	for i, c := range clean {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
-			clean[i] = '_'
-		}
-	}
-	return string(clean)
-}
-
-func toolID(id string, limit int) string {
-	if id == "" {
-		return "call_empty"
-	}
-	id = cleanToolID(id)
-	if len(id) <= limit {
-		return id
-	}
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(id))
-	return fmt.Sprintf("%s_%08x", id[:limit-9], h.Sum32())
 }

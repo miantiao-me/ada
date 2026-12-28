@@ -1,5 +1,13 @@
 # Prompts, commands and skills
 
+## Project instructions
+
+Put project conventions in `AGENTS.md` in the workspace. Put personal instructions in `~/.config/ada/AGENTS.md`. Ada includes both when starting a conversation.
+
+File tools also load instructions from directories along the path to a file or search root. If an edit reveals new instructions, Ada pauses so the model can read them before trying again. Keep each file within 32 KiB and the combined instructions within 128 KiB. Edits pause if the rules exceed these limits.
+
+Shell commands use the workspace instructions. Ada does not inspect paths inside shell scripts.
+
 ## Mentions
 
 - `@path` attaches a file. `@path:10-20` attaches a range, `@dir/` a listing, `@image.png` the image.
@@ -27,13 +35,13 @@ model: openai/gpt-6.2-sol
 Review the changes in $1 for correctness bugs. Context: $ARGUMENTS
 ```
 
-`$ARGUMENTS` is everything after the command, and `$1`..`$9` are its words. Quotes group words, and a missing word expands to an empty string. Without placeholders, the arguments are appended. When names match, the project command replaces the user command, and a command registered with `ada.registerCommand` replaces either file.
+`$ARGUMENTS` is everything after the command, and `$1`..`$9` are its words. Quotes group words, and a missing word expands to an empty string. Without placeholders, the arguments are appended. When names match, the project command replaces the user command, and a plugin command takes precedence over both.
 
 A command's optional `model` applies to that turn. The session history records the model the command ran on. CLI summaries and one-shot results report the session's selected model.
 
 ## Skills
 
-A skill is a folder with a `SKILL.md` (frontmatter `name` and `description`, then instructions) and any files it uses. By default ada looks in `~/.agents/skills/`, `~/.config/ada/skills/`, `.agents/skills/` and `.ada/skills/` (a later skill replaces an earlier one of the same name).
+A skill is a folder with a `SKILL.md` (frontmatter `name` and `description`, then instructions) and any files it uses. By default Ada looks in `~/.agents/skills/`, `~/.config/ada/skills/`, `.agents/skills/` and `.ada/skills/` (a later skill replaces an earlier one of the same name).
 
 You can configure skill discovery in `~/.config/ada/config.json`, `.ada/config.json`, or `~/.config/ada/projects.json`:
 

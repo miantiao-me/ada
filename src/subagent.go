@@ -307,10 +307,7 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 	}
 	profile := child.Agent
 	if !resuming {
-		profile = "general"
-		if requested, supplied := input["type"].(string); supplied {
-			profile = requested
-		}
+		profile = wire.Str(input["profile"])
 	}
 	if err := ctx.Err(); err != nil {
 		return failure(err)
@@ -329,6 +326,7 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 		return failure(fmt.Errorf("unknown agent type %q (known: %s)", profile, strings.Join(names, ", ")))
 	}
 	spec := profiles[index]
+	spec.Tools = s.profileTools(spec)
 	mode := "fresh"
 	if !resuming {
 		mode = wire.Str(input["context"])
@@ -422,7 +420,7 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 			child.Head = assistant.ID
 			forkTask := fmt.Sprintf("You are now a forked sub-agent (%s) handling this call. Everything above is shared history; "+
 				"the parent continues without you and sees only your final message, which becomes this call's result. "+
-				"Step budget: %d steps. Your task:\n\n%s", profile, spec.MaxSteps, task)
+				"Step budget: %d steps. Your task:\n\n%s", profile, cfg.MaxSteps, task)
 			if spec.Prompt != "" {
 				forkTask += "\n\nInstructions for this agent type:\n" + spec.Prompt
 			}

@@ -32,14 +32,16 @@ var builtInCommands = []Command{
 	{Name: "new", Aliases: []string{"clear"}, Description: "Start a fresh session", Source: "built-in"},
 	{Name: "resume", Description: "Resume a saved session", ArgumentHint: "<session>", Source: "built-in"},
 	{Name: "provider", Description: "Check credentials or sign in to a provider", ArgumentHint: "[provider]", Source: "built-in"},
-	{Name: "login", Description: "Sign in with a ChatGPT or SuperGrok subscription", ArgumentHint: "[codex|grok]", Source: "built-in"},
-	{Name: "logout", Description: "Sign out of a subscription, or remove a provider's stored key", ArgumentHint: "[provider]", Source: "built-in"},
-	{Name: "usage", Description: "Show your subscription's usage limits", ArgumentHint: "[codex]", Source: "built-in"},
+	{Name: "login", Description: "Sign in to a subscription or gateway", ArgumentHint: "[" + strings.Join(subscriptionNames, "|") + "]", Source: "built-in"},
+	{Name: "logout", Description: "Sign out or remove a provider's stored key", ArgumentHint: "[provider]", Source: "built-in"},
+	{Name: "usage", Description: "Show usage, limits and balances", ArgumentHint: "[" + strings.Join(subscriptionNames, "|") + "]", Source: "built-in"},
 	{Name: "model", Description: "Show or set the session model", ArgumentHint: "[provider/model]", Source: "built-in"},
 	{Name: "effort", Description: "Set the reasoning effort for the current model", ArgumentHint: "[level]", Source: "built-in"},
 	{Name: "fast", Description: "Toggle fast mode: faster output at premium pricing, where the model has it", ArgumentHint: "[on|off]", Source: "built-in"},
 	{Name: "mode", Description: "Set the permission mode", ArgumentHint: "[ask|auto|yolo|read-only]", Source: "built-in"},
 	{Name: "status", Aliases: []string{"session"}, Description: "Show the session, model, permissions and sandbox", Source: "built-in"},
+	{Name: "fork", Description: "Continue in a new session from a saved event", ArgumentHint: "[event] [--summary]", Source: "built-in"},
+	{Name: "clone", Description: "Copy all conversation branches and switch to the copy", Source: "built-in"},
 	{Name: "tree", Description: "Show this session's event tree", Source: "built-in"},
 	{Name: "rewind", Description: "Move the head back; the next message branches from there", ArgumentHint: "<event>", Source: "built-in"},
 	{Name: "tools", Description: "List the tools the model can see right now", Source: "built-in"},
@@ -52,16 +54,6 @@ var builtInCommands = []Command{
 }
 
 var compactCommand = Command{Name: "compact", Description: "Summarize the conversation now to free context (optional focus instructions)", ArgumentHint: "[instructions]", Source: "builtin"}
-
-func fileCommands(cwd string) []Command {
-	cfg, _ := LoadConfig(cwd)
-	s := Scope{Session: Session{CWD: cwd}, Config: cfg}
-	return agentCommands(s.loadFileCommands(nil), DiscoverSkills(cwd, cfg))
-}
-
-func Commands(cwd string) []Command {
-	return clientCommands(fileCommands(cwd))
-}
 
 func clientCommands(agent []Command) []Command {
 	return append(slices.Clone(builtInCommands), agent...)
@@ -190,11 +182,6 @@ func (k *Kernel) AvailableCommands(ctx context.Context) []Command {
 	return clientCommands(k.availableAgentCommands(ctx))
 }
 
-func ExpandCommand(cwd, text string) string {
-	expanded, _, _ := expandCommand(text, fileCommands(cwd))
-	return expanded
-}
-
 func expandCommand(text string, commands []Command) (expanded, model string, found bool) {
 	name, args, ok := splitAgentCommand(text)
 	if ok {
@@ -290,24 +277,12 @@ type ProviderInfo struct {
 }
 
 func providerRank(id string) int {
-	switch id {
-	case "anthropic":
-		return 0
-	case "openai":
-		return 1
-	case "google":
-		return 2
-	case "opencode", "codex", "grok":
-		return 3
-	case "openrouter":
-		return 4
-	case "xai", "mistral", "deepseek", "groq":
-		return 5
-	case "ollama", "lmstudio":
-		return 6
-	default:
-		return 10
+	for i, group := range defaults.Rank {
+		if slices.Contains(group, id) {
+			return i
+		}
 	}
+	return 10
 }
 
 func providerInfo(env environment, id string, p Provider, secrets secretReader, saved map[string]bool) ProviderInfo {
@@ -328,6 +303,8 @@ func providerInfo(env environment, id string, p Provider, secrets secretReader, 
 		case errors.Is(err, errKeychainInteraction):
 			info.Credential = err.Error()
 			info.CredentialError = loginError(id, err)
+		case IsGatewayLogin(id):
+			info.Credential = "gateway · enter to sign in"
 		default:
 			info.Credential = SubscriptionPlans(id) + " plan · enter to sign in"
 		}
@@ -354,7 +331,7 @@ func providerInfo(env environment, id string, p Provider, secrets secretReader, 
 	if source := providerCredentialSource(env, id, p, stored); source != "" {
 		info.Connected = true
 		info.Credential = source
-	} else if id == "opencode" {
+	} else if defaults.Providers[id].FreeKey != "" {
 		info.Credential = "free models work without a key"
 	} else if localModelURL(p.BaseURL) {
 		info.Connected = true
@@ -370,8 +347,8 @@ func providerCredentialSource(env environment, id string, p Provider, stored fun
 	if alias := wire.Str(wire.Obj(p.APIKey)["keychain"]); alias != "" && stored(alias) {
 		return "stored key"
 	}
-	if id == "anthropic" && env.get("ANTHROPIC_AUTH_TOKEN") != "" {
-		return "ANTHROPIC_AUTH_TOKEN"
+	if d := defaults.Providers[id]; d.BearerEnv != "" && env.get(d.BearerEnv) != "" {
+		return d.BearerEnv
 	}
 	for _, variable := range providerEnvs(p) {
 		if env.get(variable) != "" {

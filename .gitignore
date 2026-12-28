@@ -20,3 +20,5 @@ __pycache__/
 /python/build/
 /python/dist/
 package-lock.json
+
+/memos/

@@ -1,8 +1,12 @@
 package plane
 
 import (
+	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -118,5 +122,63 @@ func TestMCPResponseTreatsNonArrayContentAsEmpty(t *testing.T) {
 	var resource mcp.ReadResourceResult
 	if err := json.Unmarshal(adaptMCPResult(json.RawMessage(`{"contents":false}`)), &resource); err != nil || len(resource.Contents) != 0 {
 		t.Fatalf("resource result = %#v, error = %v", resource, err)
+	}
+}
+
+func TestIdleProcessWaitsForFinalBorrower(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pool := NewMCPWithTransport(nil, "test")
+		defer pool.Close()
+		ctx := t.Context()
+		local, remote := mcp.NewInMemoryTransports()
+		info := &mcp.Implementation{Name: "test", Version: "1"}
+		server, err := mcp.NewServer(info, nil).Connect(ctx, remote, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer server.Close()
+		client, err := mcp.NewClient(info, nil).Connect(ctx, local, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, _ := pool.Borrow("test")
+		a.stdioClosed = &atomic.Bool{}
+		a.session.Store(client)
+		a.discovery.Store(client.InitializeResult())
+		a.Release()
+		time.Sleep(pool.idleTimeout / 2)
+		b, _ := pool.Borrow("test")
+		time.Sleep(2 * pool.idleTimeout)
+		err = client.Ping(ctx, nil)
+		b.Release()
+		if err != nil || a != b || b.session.Load() != client {
+			t.Fatal("recycled a connection in use", err)
+		}
+		time.Sleep(pool.idleTimeout)
+		synctest.Wait()
+		if b.session.Load() != nil || client.Ping(ctx, nil) == nil {
+			t.Fatal("idle transport was not closed")
+		}
+		next, _ := pool.Borrow("test")
+		next.Release()
+		if next.discovery.Load() == nil {
+			t.Fatal("idle release discarded discovery data")
+		}
+	})
+}
+
+func TestMCPFormAndURLInput(t *testing.T) {
+	count := 0
+	ctx := WithElicitation(t.Context(), func(_ context.Context, server string, p mcp.ElicitParams) (*mcp.ElicitResult, error) {
+		if server != "test" || p.Message == "" {
+			t.Fatal(server, p)
+		}
+		count++
+		return &mcp.ElicitResult{Action: "accept"}, nil
+	})
+	raw := json.RawMessage(`{"a":{"method":"elicitation/create","params":{"message":"pick","mode":"form","requestedSchema":{"type":"object"}}},"b":{"method":"elicitation/create","params":{"message":"verify","mode":"url","url":"https://example.com/"}}}`)
+	got, err := fulfillMCPInputs(ctx, raw, "test", "")
+	if err != nil || count != 2 || len(got) != 2 {
+		t.Fatal(got, count, err)
 	}
 }

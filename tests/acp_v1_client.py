@@ -152,7 +152,7 @@ r = c.call("initialize", {"protocolVersion": 1, "clientCapabilities": {"terminal
 meta_auth = [(m["id"], m.get("type"), m.get("_meta", {}).get("terminal-auth", {}).get("args")) for m in r["result"]["authMethods"]]
 print("registry authMethods:", meta_auth)
 methods = [m for m in r["result"]["authMethods"] if m.get("type") == "terminal"]
-assert len(methods) == 2, methods
+assert {m['id'] for m in methods} == {'login-codex', 'login-grok', 'login-magpie'}, methods
 for method in methods:
     terminal = method["_meta"]["terminal-auth"]
     assert terminal["label"] == method["name"] and method["description"], method
@@ -176,8 +176,8 @@ with tempfile.TemporaryDirectory(prefix="ada-registry-auth-") as directory:
             reply = c.call("initialize", {"protocolVersion": 1, "clientCapabilities": {"_meta": {"terminal-auth": True}}})
             commands = {method["id"]: method["_meta"]["terminal-auth"] for method in reply["result"]["authMethods"]
                         if method.get("type") == "terminal"}
-            assert set(commands) == {"login-codex", "login-grok"}, commands
-            for provider in ("codex", "grok"):
+            assert set(commands) == {"login-codex", "login-grok", "login-magpie"}, commands
+            for provider in ("codex", "grok", "magpie"):
                 terminal = commands["login-" + provider]
                 assert os.path.samefile(terminal["command"], helper) and terminal["args"] == ["login", provider], terminal
             output = subprocess.check_output([terminal["command"], "--version"], cwd=cwd, env=configured, text=True)

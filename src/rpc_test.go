@@ -1486,3 +1486,31 @@ func TestRPCConfiguredModelNames(t *testing.T) {
 		}
 	}
 }
+
+func TestRPCReadOnlyHostModes(t *testing.T) {
+	k, dir := mockKernel(t, "", func(c *Config) { c.PermissionMode = "read-only" })
+	s, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, protocol := range []int{1, 2} {
+		var out bytes.Buffer
+		r := rpc{k: k, protocol: protocol, out: json.NewEncoder(&out), sessions: map[string]*rpcSession{}}
+		r.activate(t.Context(), s, dir, k.Config, false)
+		session := r.sessions[s.ID]
+		opts := session.permissionOptions("value")
+		if len(opts) != 1 || opts[0]["value"] != "read-only" {
+			t.Errorf("unexpected modes %v", opts)
+		}
+		method, params := "session/set_config_option", wire.Object{"sessionId": s.ID, "configId": "mode", "value": "yolo"}
+		if protocol == 1 {
+			method = "session/set_mode"
+			params["modeId"] = "auto"
+		}
+		r.call(t.Context(), 1, method, json.RawMessage(wire.JSON(params)))
+		if wire.Obj(wire.Parse(out.String())["error"])["code"] == nil || session.activePermissionMode() != "" {
+			t.Fatal(out.String())
+		}
+		r.deactivate(s.ID, session)
+	}
+}

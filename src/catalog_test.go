@@ -36,7 +36,7 @@ func setupCatalogTest(t *testing.T) string {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("ADA_OFFLINE", "")
 	t.Setenv("ADA_MOCK_SCRIPT", "")
-	return filepath.Join(CacheDir(), "catalog.meta.json")
+	return filepath.Join(environment(nil).cacheDir(), "catalog.meta.json")
 }
 
 func expireCatalog(t *testing.T, path string) {

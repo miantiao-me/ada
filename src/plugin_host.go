@@ -1,6 +1,7 @@
 package ada
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/miantiao-me/ada/plugins"
 	"github.com/miantiao-me/ada/src/plane"
 	"github.com/miantiao-me/ada/src/wire"
 )
@@ -40,10 +42,10 @@ func (k *Kernel) callPlugin(ctx context.Context, s Scope, b wire.Block, p *plane
 	if s.nested {
 		callID = ""
 	}
-	var callbacks plane.HookCallbacks
+	callbacks := plane.HookCallbacks{ScopedTools: s.scopedTools()}
 	finish := s.turnWork.observePlugin(&callbacks)
 	defer finish()
-	out, err := p.InvokeTool(ctx, k.pluginHost(s, p, s.pluginSnapshot.config(p)), b.Name, b.Input, wire.Object{"session_id": s.Session.ID, "agent": s.Session.Agent, "call_id": callID}, callbacks)
+	out, err := p.InvokeTool(ctx, k.pluginHost(s, p, s.pluginSnapshot.config(p)), b.Name, b.Input, wire.Object{"session_id": s.Session.ID, "agent": s.Session.Agent, "call_id": callID, "execution_id": b.ExecutionID}, callbacks)
 	if errors.Is(err, context.Canceled) {
 		return failure(errors.New("plugin tool threw: cancelled"))
 	}
@@ -115,18 +117,20 @@ func hasLoneJSONSurrogate(text string) bool {
 }
 
 type pluginToolResult struct {
-	Content string             `json:"content"`
-	IsError bool               `json:"is_error"`
-	Files   []checkpointChange `json:"files,omitempty"`
-	Child   string             `json:"child,omitempty"`
-	Usage   wire.Object        `json:"usage,omitempty"`
+	Structured bool               `json:"structured,omitempty"`
+	Content    string             `json:"content"`
+	IsError    bool               `json:"is_error"`
+	Files      []checkpointChange `json:"files,omitempty"`
+	Child      string             `json:"child,omitempty"`
+	Usage      wire.Object        `json:"usage,omitempty"`
 }
 
 type pluginModelResult struct {
-	Text       string           `json:"text"`
-	StopReason string           `json:"stop_reason"`
-	Model      string           `json:"model"`
-	Usage      pluginModelUsage `json:"usage"`
+	Answers    map[string]string `json:"answers,omitempty"`
+	Text       string            `json:"text"`
+	StopReason string            `json:"stop_reason"`
+	Model      string            `json:"model"`
+	Usage      pluginModelUsage  `json:"usage"`
 }
 
 type pluginModelUsage struct {
@@ -148,6 +152,9 @@ func (k *Kernel) pluginHost(s Scope, owner *plane.Isolate, cfg PluginConfig) pla
 				return nil, errors.New("network is unavailable during replay")
 			}
 		}
+		if name == "state" && owner != nil {
+			return func(ctx context.Context) (any, error) { return k.stateValue(ctx, s, owner.Path, input) }, nil
+		}
 		if name == "fetch" {
 			request, err := preparePluginFetch(s.Config.Network, cfg, wire.Str(input["url"]), input)
 			if err != nil {
@@ -160,9 +167,13 @@ func (k *Kernel) pluginHost(s Scope, owner *plane.Isolate, cfg PluginConfig) pla
 		call := s
 		var activeContext context.Context
 		if owner != nil {
-			// Plugins use the launch scope unless they name an active session.
+			// A scoped plugin cannot escape its tool limits by omitting the session ID.
 			session := wire.Str(input["session_id"])
-			if session == "" || session != s.Session.ID {
+			if name == "tools.call" && s.scopedTools() {
+				if session != "" && session != s.Session.ID {
+					return nil, errors.New("tool calls must use the active profile session")
+				}
+			} else if session == "" || session != s.Session.ID {
 				set := s.pluginSnapshot
 				call = set.base
 				if session != "" {
@@ -196,7 +207,7 @@ func (k *Kernel) pluginHost(s Scope, owner *plane.Isolate, cfg PluginConfig) pla
 				if owner == nil {
 					content = r.withNote(content)
 				}
-				return pluginToolResult{Content: content, IsError: r.IsError, Files: r.files, Child: r.Child, Usage: r.usage}, nil
+				return pluginToolResult{Structured: r.structured, Content: content, IsError: r.IsError, Files: r.files, Child: r.Child, Usage: r.usage}, nil
 			}
 		case "llm.complete":
 			var err error
@@ -237,22 +248,41 @@ func (k *Kernel) preparePluginModel(s Scope, input wire.Object) (plane.HostOpera
 		}
 	}
 	ref := wire.Str(input["model"])
-	switch ref {
-	case "":
-		ref = s.Config.Model
-	case "small":
-		ref = smallModel(s.Config, s.Config.Model)
-	default:
-		resolved, ok := resolveModel(s.Config, ref)
-		if !ok {
-			return nil, fmt.Errorf("unknown model %q", ref)
+	var request wire.Request
+	if decision := wire.Obj(input["decision"]); decision != nil {
+		ref = canonicalModelRef(s.Config, cmp.Or(ref, s.Config.Routes.Decision, s.Config.AutoReview.Model))
+		if ref == "" || plugins.DecisionAPI(ref, ModelDetails(s.Config, ref).API) == "" {
+			return nil, errors.New("a decision model is required")
 		}
-		ref = resolved
-	}
-	model := ModelDetails(s.Config, ref)
-	request, err := plane.PluginModelRequest(input, model.Reasoning)
-	if err != nil {
-		return nil, err
+		questions := wire.Obj(decision["questions"])
+		if len(questions) == 0 {
+			return nil, errors.New("at least one choice question is required")
+		}
+		for key, raw := range questions {
+			q := wire.Obj(raw)
+			if key == "" || q["type"] != "choice" || len(wire.Obj(q["criteria"])) == 0 {
+				return nil, errors.New("expected named choice questions with criteria")
+			}
+		}
+		request.Decision = decision
+	} else {
+		switch ref {
+		case "":
+			ref = s.Config.Model
+		case "small":
+			ref = smallModel(s.Config, s.Config.Model)
+		default:
+			resolved, ok := resolveModel(s.Config, ref)
+			if !ok {
+				return nil, fmt.Errorf("unknown model %q", ref)
+			}
+			ref = resolved
+		}
+		var err error
+		request, err = plane.PluginModelRequest(input, ModelDetails(s.Config, ref).Reasoning)
+		if err != nil {
+			return nil, err
+		}
 	}
 	session := wire.Str(input["session_id"])
 	charged := session != "" && session == s.Session.ID && s.state != nil
@@ -281,6 +311,13 @@ func (k *Kernel) preparePluginModel(s Scope, input wire.Object) (plane.HostOpera
 		if err != nil {
 			return nil, err
 		}
+		if request.Decision != nil && !s.replay {
+			for key, raw := range wire.Obj(request.Decision["questions"]) {
+				if _, ok := wire.Obj(wire.Obj(raw)["criteria"])[res.Answers[key]]; !ok {
+					return nil, fmt.Errorf("invalid answer for %q", key)
+				}
+			}
+		}
 		var text strings.Builder
 		for _, block := range res.Content {
 			if block.Type == "text" {
@@ -288,7 +325,7 @@ func (k *Kernel) preparePluginModel(s Scope, input wire.Object) (plane.HostOpera
 			}
 		}
 		return pluginModelResult{
-			Text: text.String(), StopReason: res.Stop, Model: res.Model,
+			Answers: res.Answers, Text: text.String(), StopReason: res.Stop, Model: res.Model,
 			Usage: pluginModelUsage{TokensIn: res.InputTokens, TokensOut: res.OutputTokens, CacheRead: res.CacheRead, Cost: res.Cost},
 		}, nil
 	}, nil

@@ -45,9 +45,25 @@ func (k *Kernel) recordAssistant(ctx context.Context, s Scope, res wire.Response
 		"content": res.Content, "stop_reason": res.Stop, "model": res.Model, "src": cmp.Or(res.Source, "ada|"+s.Config.Model),
 		"id": s.redact(res.ID), "message_id": messageID, "usage": usage,
 	}
+	if s.task != nil {
+		payload["budget"] = s.task.snapshot()
+	}
+	ids := map[string]string{}
+	for i := range calls {
+		b := &calls[i]
+		if b.ExecutionID == "" {
+			b.ExecutionID = messageID + "." + b.ID
+		}
+		ids[b.ID] = b.ExecutionID
+	}
+	if len(ids) > 0 {
+		payload["executions"] = ids
+	}
 	// Keep task-specific routing separate from the model restored on session resume.
 	if s.sessionModel != "" && s.sessionModel != s.Config.Model {
 		payload["session_model"] = s.sessionModel
+		payload["selected_model"] = s.Config.Model
+		payload["route_reason"] = s.routeReason
 	}
 	if len(res.InvalidInputs) != 0 {
 		invalidInputs := make(map[string]string, len(res.InvalidInputs))
@@ -99,6 +115,8 @@ func (k *Kernel) recordSkippedCalls(ctx context.Context, s Scope, calls []wire.B
 	reason := "not executed: no more tool calls are allowed in this turn. Report now without tools."
 	if cutOff {
 		reason = "not executed: the response reached the output token limit before this tool call was complete. Re-issue it; split large content across several smaller calls."
+	} else if wrapReason == "cancelled" {
+		reason = "not executed: the turn was cancelled"
 	} else if wrapReason == "steer" {
 		reason = "Not executed. The user sent new instructions. Reconsider the plan first."
 	} else if wrapReason == "max_steps" {

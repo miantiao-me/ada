@@ -17,13 +17,6 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
-var shellTools = []wire.Tool{
-	tool("bash_kill", "Stop a background shell and its child processes.", []string{"id"}, map[string]string{"id": "string"}),
-	toolFields(tool("bash_output", "Read new output from a background shell (started with bash run_in_background) and whether it is still running.", []string{"id"}, map[string]string{"id": "string", "filter": "string"}), map[string]wire.Object{
-		"filter": {"description": "only lines matching this regular expression"},
-	}),
-}
-
 type tailBuffer struct {
 	mu      sync.Mutex
 	data    []byte
@@ -215,7 +208,7 @@ func (k *Kernel) bash(ctx context.Context, s Scope, command string, extra []stri
 		}
 	}()
 	// The shell can exit before the turn records the tool activation.
-	if err := k.activateTools(ctx, s, shellTools); err != nil {
+	if err := k.activateTools(ctx, s, []wire.Tool{official().byName["bash_kill"].Tool, official().byName["bash_output"].Tool}); err != nil {
 		job.stop()
 		return failure(err)
 	}

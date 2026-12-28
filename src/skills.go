@@ -86,10 +86,6 @@ type skillDiscovery struct {
 	issues   []skillIssue
 }
 
-func DiscoverSkills(cwd string, c Config) []Skill {
-	return discoverSkills(cwd, c, nil).skills
-}
-
 func (env environment) writeSkillPrompt(out *strings.Builder, cwd string, skills []Skill) {
 	if len(skills) == 0 {
 		return

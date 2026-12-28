@@ -52,6 +52,10 @@ const pluginPrelude = `(function (sync, call, register) {
       if (!spec || typeof spec.name !== "string" || typeof spec.prompt !== "string") throw new TypeError("registerCommand: spec.name and spec.prompt are required");
       sync("command", JSON.stringify(spec));
     },
+    state: Object.freeze({
+      get: (key, opts) => call("state", JSON.stringify({key, scope:opts?.scope, session_id:opts?.session_id})),
+      set: (key, value, opts) => call("state", JSON.stringify({key, value, scope:opts?.scope, session_id:opts?.session_id})),
+    }),
     tools: Object.freeze({
       // -> Promise<{content: string, is_error: boolean}>; gated like any other call.
       // opts.session_id: the session to act for (its agent's permissions apply).
@@ -78,9 +82,11 @@ const pluginPrelude = `(function (sync, call, register) {
       // {prompt | messages, system?, model? ("provider/model" | "small"), max_tokens?, effort?, session_id?}
       // -> {text, stop_reason, model, usage}
       complete: async (req) => call("llm", JSON.stringify(req ?? {})),
+      decide: async ({model, session_id, state, questions}) =>
+        call("llm", JSON.stringify({model, session_id, decision:{state, questions}})),
     }),
     agents: Object.freeze({
-      // {task, type?, description?, background?, isolation?, output_schema?} for a running session
+      // {task, profile?, description?, background?, isolation?, output_schema?} for a running session
       // -> {report, is_error, child, usage}; throws when the agent could not start
       async spawn(spec, opts) {
         const r = await call("tool.call", JSON.stringify({ name: "agent", input: spec ?? {}, session_id: opts?.session_id ?? "" }));
@@ -184,12 +190,13 @@ type pluginResult struct {
 }
 
 type pluginInvocation struct {
-	ctx     context.Context
-	handler Handler
-	session string
-	result  chan pluginResult
-	dropped func()
-	promise *reachabilityMark
+	scopedTools bool
+	ctx         context.Context
+	handler     Handler
+	session     string
+	result      chan pluginResult
+	dropped     func()
+	promise     *reachabilityMark
 }
 
 type pluginLoop struct {
@@ -346,6 +353,31 @@ func (v *Isolate) loopError(err error) {
 }
 
 func (p *pluginLoop) host(name, session string) (context.Context, Handler) {
+	if name == "tools.call" {
+		// Awaited continuations can run after current has been cleared. Never
+		// substitute the launch scope for a restricted invocation.
+		if call := p.current; call != nil && call.scopedTools {
+			return call.ctx, call.handler
+		}
+		if p.current == nil {
+			var scoped *pluginInvocation
+			for active := range p.active {
+				if !active.scopedTools || active.ctx.Err() != nil {
+					continue
+				}
+				if session != "" && active.session == session {
+					return active.ctx, active.handler
+				}
+				if session == "" && scoped != nil && scoped.session != active.session {
+					return nil, nil
+				}
+				scoped = active
+			}
+			if scoped != nil {
+				return scoped.ctx, scoped.handler
+			}
+		}
+	}
 	if session == "" && (name == "tools.call" || name == "llm.complete") {
 		// An unbound call can outlive the callback that started it.
 		return p.ctx, p.fallback
@@ -391,7 +423,7 @@ func (v *Isolate) submit(ctx context.Context, handler Handler, session string, c
 	stop := context.AfterFunc(p.ctx, cancel)
 	defer cancel()
 	defer stop()
-	call := &pluginInvocation{ctx: callCtx, handler: handler, session: session, result: make(chan pluginResult, 1)}
+	call := &pluginInvocation{ctx: callCtx, scopedTools: callbacks.ScopedTools, handler: handler, session: session, result: make(chan pluginResult, 1)}
 	var settled atomic.Bool
 	if !v.loop.RunOnLoop(func(rt *moejs.Runtime) {
 		if callCtx.Err() != nil {

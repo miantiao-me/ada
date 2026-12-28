@@ -22,7 +22,9 @@ func TestClient(t *testing.T) {
 {"text":"revised"}
 {"text":"invalid"}
 {"tool":"lookup","input":{"key":"wait"}}
-{"text":"next"}`), 0600); err != nil {
+{"text":"next"}
+{"tool":"ask_user","input":{"question":"Choose"}}
+{"text":"answered"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -32,6 +34,12 @@ func TestClient(t *testing.T) {
 	approval := make(chan bool, 1)
 	approval <- true
 	c, err := New(ctx, Options{CWD: dir, Binary: binary, Env: map[string]string{"HOME": dir, "USERPROFILE": dir, "XDG_CONFIG_HOME": dir, "XDG_CACHE_HOME": dir, "XDG_DATA_HOME": dir, "ADA_MOCK_SCRIPT": script, "ADA_OFFLINE": "1", "ADA_DB": filepath.Join(dir, "task.db"), "ADA_KEYCHAIN_FILE": filepath.Join(dir, "keys")},
+		OnQuestion: func(_ context.Context, p Object) Object {
+			if p["sessionId"] == "" {
+				t.Error("missing question session")
+			}
+			return Object{"answers": []any{"yes"}}
+		},
 		OnPermission: func(ctx context.Context, _ Object) bool {
 			select {
 			case <-ctx.Done():
@@ -41,6 +49,9 @@ func TestClient(t *testing.T) {
 			}
 		},
 		Tools: map[string]Tool{"lookup": {Description: "Read data", Execute: func(toolCtx context.Context, sid string, input Object) (any, error) {
+			if ExecutionID(toolCtx) == "" {
+				t.Error("missing execution ID")
+			}
 			called <- input["key"].(string)
 			if input["key"] == "wait" {
 				<-toolCtx.Done()
@@ -84,6 +95,9 @@ func TestClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if _, err := s.Recover(ctx, nil, nil); err == nil || !strings.Contains(err.Error(), "no unique interrupted task") {
+		t.Fatalf("recovering a completed task: %v", err)
+	}
 	steer := make(chan error, 1)
 	off = c.Subscribe(func(event Object) {
 		if event["type"] == "task" && event["state"] == "waiting_permission" && event["sessionId"] == s.ID {
@@ -133,6 +147,14 @@ func TestClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	if r, err := s.Prompt(ctx, "again", nil, nil); err != nil || r.Text != "next" {
+		t.Fatal(r, err)
+	}
+
+	branch, err := s.Fork(ctx, "", false)
+	if err != nil || branch.ID == s.ID {
+		t.Fatal(err)
+	}
+	if r, err := branch.Prompt(ctx, "choose", nil, nil); err != nil || r.Text != "answered" {
 		t.Fatal(r, err)
 	}
 }

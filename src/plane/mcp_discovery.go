@@ -42,10 +42,10 @@ func captureInitialDiscovery(next mcp.MethodHandler) mcp.MethodHandler {
 			// through discovery metadata in the modern protocol.
 			body := &struct {
 				*mcp.InitializeParams
-				Capabilities map[string]map[string]bool `json:"capabilities"`
+				Capabilities map[string]any `json:"capabilities"`
 			}{
 				InitializeParams: req.GetParams().(*mcp.InitializeParams),
-				Capabilities:     map[string]map[string]bool{"roots": {"listChanged": false}},
+				Capabilities:     map[string]any{"roots": map[string]bool{"listChanged": false}, "elicitation": map[string]any{"form": struct{}{}, "url": struct{}{}}},
 			}
 			req = &mcp.ClientRequest[mcp.Params]{Session: req.GetSession().(*mcp.ClientSession), Params: body, ID: req.GetID()}
 			result, err := next(ctx, method, req)

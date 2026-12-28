@@ -68,8 +68,32 @@ func (k *Kernel) StartPlugins(ctx context.Context) []Update {
 	return notices
 }
 
+// Loading and unloading happen outside a task. No invocation may borrow
+// another session's host, or keep the registry locked indefinitely.
+func (set *pluginSet) notifyPlugins(event string) {
+	hooks := set.base.hookSnapshot(event)
+	if len(hooks) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	detached := func(string, wire.Object) (plane.HostOperation, error) {
+		return nil, errors.New("no active session during " + event)
+	}
+	for _, hook := range hooks {
+		if ctx.Err() != nil {
+			break
+		}
+		_, _, err := hook.call(ctx, detached, wire.Object{"event": event, "name": hook.owner.Name}, plane.HookCallbacks{})
+		if err != nil {
+			set.base.Update(Update{Kind: "notice", Text: event + ": " + firstLine(Redact(err.Error()), 200), IsError: true})
+		}
+	}
+}
+
 func (set *pluginSet) close() {
 	set.timersEnabled.Store(false)
+	set.notifyPlugins("plugin_unload")
 	for _, p := range slices.Backward(set.snapshot()) {
 		p.Close()
 	}
@@ -184,6 +208,7 @@ func (k *Kernel) wakeDaemonPluginTimers() {
 type pluginFile struct {
 	path     string
 	explicit bool
+	project  bool
 }
 
 func (f pluginFile) enabled(cfg PluginConfig) bool {
@@ -193,11 +218,14 @@ func (f pluginFile) enabled(cfg PluginConfig) bool {
 func (k *Kernel) pluginFiles(cwd string) []pluginFile {
 	var files []pluginFile
 	workspace := k.Config.workspaceDirectory(cwd, k.Config.startupWorkspace(cwd))
-	for _, dir := range []string{joinPathSpelling(k.Config.env.configDir(), "plugins"), joinPathSpelling(workspace, filepath.Join(".ada", "plugins"))} {
+	for i, dir := range []string{joinPathSpelling(k.Config.env.configDir(), "plugins"), joinPathSpelling(workspace, filepath.Join(".ada", "plugins"))} {
+		if i == 1 && !k.Config.trustedProject(cwd) {
+			continue
+		}
 		entries, _ := os.ReadDir(dir)
 		for _, entry := range entries {
 			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".js") {
-				files = append(files, pluginFile{path: joinPathSpelling(dir, entry.Name())})
+				files = append(files, pluginFile{path: joinPathSpelling(dir, entry.Name()), project: i == 1})
 			}
 		}
 	}
@@ -256,15 +284,23 @@ func (k *Kernel) loadPluginSet(ctx context.Context, cfg Config, emit func(Update
 	for _, file := range k.pluginFiles(k.CWD) {
 		name := plane.PluginName(file.path)
 		cfg := s.Config.Plugins[name]
+		if file.project {
+			grants := s.Config.Plugins["project:"+name]
+			cfg.Net, cfg.Secrets = grants.Net, grants.Secrets
+		}
 		if !file.enabled(cfg) {
 			continue
 		}
 		cfg.name = name
+		if file.explicit {
+			cfg.Enabled = new(true)
+		}
 		if err := k.loadPlugin(ctx, s, set, file.path, cfg); err != nil {
 			set.failed++
 			s.Update(Update{Kind: "error", Text: Redact(err.Error()), IsError: true})
 		}
 	}
+	set.notifyPlugins("plugin_load")
 	return set
 }
 
@@ -541,14 +577,8 @@ func (set *pluginSet) appendPrompts(b *strings.Builder) {
 }
 
 func builtinTool(name string) bool {
-	for _, set := range [][]wire.Tool{builtinTools, deferredTools} {
-		for _, t := range set {
-			if t.Name == name {
-				return true
-			}
-		}
-	}
-	return false
+	_, ok := official().byName[name]
+	return ok
 }
 
 func isMCPResourceTool(name string) bool {
@@ -600,9 +630,11 @@ func (k *Kernel) afterTool(ctx context.Context, s Scope, b wire.Block, r ToolRes
 		"origin": s.toolOrigin(), "agent": s.Session.Agent,
 	})
 	if text, ok := answer["content"].(string); ok {
+		r.structured = r.structured && r.Content == text
 		r.Content = text
 	}
 	if extra := wire.Str(answer["append"]); extra != "" {
+		r.structured = false
 		r.Content += "\n[after_tool hook]\n" + extra
 	}
 	return r

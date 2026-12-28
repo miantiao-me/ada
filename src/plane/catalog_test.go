@@ -57,7 +57,7 @@ func TestMCPCatalogRefreshUsesEveryPage(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(wire.Object{"jsonrpc": "2.0", "id": message.ID, "result": result})
 	}))
 	defer srv.Close()
-	pool := NewMCP()
+	pool := NewMCPWithTransport(http.DefaultTransport, "dev")
 	defer pool.Close()
 	conn, err := pool.Borrow("catalog-fixture")
 	if err != nil {
@@ -119,7 +119,7 @@ func TestMCPResourceAndPromptListsKeepPagesWithMalformedFields(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(wire.Object{"jsonrpc": "2.0", "id": message.ID, "result": page})
 	}))
 	defer server.Close()
-	pool := NewMCP()
+	pool := NewMCPWithTransport(http.DefaultTransport, "dev")
 	defer pool.Close()
 	conn, err := pool.Borrow("sparse-catalog")
 	if err != nil {
@@ -194,7 +194,7 @@ func TestMCPToolCatalogKeepsPagesWithMalformedMetadataAndRepeatedCursor(t *testi
 		_ = json.NewEncoder(w).Encode(wire.Object{"jsonrpc": "2.0", "id": message.ID, "result": page})
 	}))
 	defer server.Close()
-	pool := NewMCP()
+	pool := NewMCPWithTransport(http.DefaultTransport, "dev")
 	defer pool.Close()
 	conn, err := pool.Borrow("tool-pages")
 	if err != nil {

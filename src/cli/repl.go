@@ -21,6 +21,7 @@ import (
 
 func lineLoop(ctx context.Context, k *ada.Kernel, id string, ephemeral bool, in *os.File, out, stderr io.Writer) int {
 	client := newLineClient(out, stderr)
+	client.question = cliQuestion(in, stderr)
 	unsubscribe := k.SubscribeNotices(func(u ada.Update) {
 		client.mu.Lock()
 		defer client.mu.Unlock()
@@ -31,6 +32,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, ephemeral bool, in 
 	printBanner(k, id, ephemeral, stderr)
 	approve := cliApproval(in, stderr)
 	scan := bufio.NewScanner(in)
+	input := loginInput{in, scan}
 	for ctx.Err() == nil {
 		fmt.Fprint(stderr, "\x1b[1;32m› \x1b[0m")
 		if !scan.Scan() {
@@ -59,7 +61,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, ephemeral bool, in 
 				continue
 			}
 			previous := id
-			if lineCommand(ctx, k, &id, command, arg, ephemeral, stderr) {
+			if input.lineCommand(ctx, k, &id, command, arg, ephemeral, stderr) {
 				if previous != id {
 					k.DetachSession(previous)
 					k.AttachSession(id)
@@ -116,7 +118,7 @@ func kernelCommand(command string, commands []ada.Command) bool {
 	return false
 }
 
-func lineCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg string, ephemeral bool, out io.Writer) bool {
+func (in loginInput) lineCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg string, ephemeral bool, out io.Writer) bool {
 	first, _ := splitCommand(arg)
 	switch command {
 	case "/help":
@@ -138,9 +140,9 @@ func lineCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg st
 	case "/model", "/effort", "/fast":
 		lineSetting(ctx, k, strings.TrimPrefix(command, "/"), first, out)
 	case "/provider":
-		lineProvider(ctx, k, k.Config, arg, out)
+		in.lineProvider(ctx, k, k.Config, arg, out)
 	case "/login":
-		lineSignIn(ctx, k, k.Config, first, out)
+		in.lineSignIn(ctx, k, k.Config, first, out)
 	case "/logout", "/usage":
 		if err := replSubscription(ctx, k.Config, strings.TrimPrefix(command, "/"), first, out); err != nil {
 			fmt.Fprintln(out, ada.Redact(err.Error()))
@@ -150,7 +152,7 @@ func lineCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg st
 		if err != nil {
 			fmt.Fprintln(out, ada.Redact(err.Error()))
 		}
-		if command == "/resume" && err == nil {
+		if (command == "/resume" || command == "/fork" || command == "/clone") && err == nil {
 			k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
 		}
 		return handled
@@ -217,18 +219,33 @@ func lineModelConfig(cfg ada.Config) ada.Config {
 	return cfg
 }
 
-func lineSignIn(ctx context.Context, k *ada.Kernel, cfg ada.Config, arg string, out io.Writer) {
+func (in loginInput) lineSignIn(ctx context.Context, k *ada.Kernel, cfg ada.Config, arg string, out io.Writer) {
 	provider := replLoginProvider(cfg.Model, arg)
+	if arg == "" {
+		arg, _ = ada.SplitModel(cfg.Model)
+	}
+	if cfg.ExternalProvider(arg) {
+		provider = arg
+	}
 	if provider == "" {
 		fmt.Fprintln(out, replLoginUsage)
 		return
 	}
-	replSignIn(ctx, k, cfg, provider, out, func(message string) {
-		printNotice(out, ada.Update{Text: message})
-	})
+	if cfg.ExternalProvider(provider) || ada.IsGatewayLogin(provider) {
+		if err := signInError(provider, in.gateway(ctx, cfg, provider, out)); err != nil {
+			fmt.Fprintln(out, err)
+		}
+		return
+	}
+	finish := k.BeginNotificationWork()
+	defer finish()
+	notice := func(message string) { printNotice(out, ada.Update{Text: message}) }
+	if err := signInError(provider, ada.SignInInteractive(ctx, cfg, provider, out, notice)); err != nil {
+		notice(err.Error())
+	}
 }
 
-func lineProvider(ctx context.Context, k *ada.Kernel, cfg ada.Config, id string, out io.Writer) {
+func (in loginInput) lineProvider(ctx context.Context, k *ada.Kernel, cfg ada.Config, id string, out io.Writer) {
 	if id == "" {
 		current, _ := ada.SplitModel(cfg.Model)
 		p, _ := ada.ProviderStatus(cfg, current)
@@ -245,8 +262,8 @@ func lineProvider(ctx context.Context, k *ada.Kernel, cfg ada.Config, id string,
 	p, message := providerSelection(cfg, id)
 	if message != "" {
 		fmt.Fprintln(out, message)
-	} else if subscriptionID(p.ID) != "" {
-		lineSignIn(ctx, k, cfg, p.ID, out)
+	} else if ada.SubscriptionID(p.ID) != "" {
+		in.lineSignIn(ctx, k, cfg, p.ID, out)
 	} else {
 		fmt.Fprintf(out, "run `ada secret set %s` to store its API key (reads stdin)\n", p.ID)
 	}
@@ -271,6 +288,7 @@ func providerSelection(cfg ada.Config, arg string) (ada.ProviderInfo, string) {
 }
 
 type lineClient struct {
+	question      ada.QuestionHandler
 	mu            sync.Mutex
 	out, activity io.Writer
 	tty           bool
@@ -318,7 +336,7 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string,
 		}
 	})
 	defer unsubscribe()
-	result, err := terminalPrompt(ctx, k, id, ada.Prompt{Text: prompt, Approve: approve})
+	result, err := terminalPrompt(ctx, k, id, ada.Prompt{Text: prompt, Approve: approve, Question: c.question})
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	finished = true
@@ -525,6 +543,25 @@ func sessionCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg
 		*id = session.ID
 		k.ResumeModel(ctx, session.ID, &k.Config)
 		fmt.Fprintf(out, "resumed %s · %d events · %s · %s\n", session.ID, session.Events, lineLabel(session.Title, 60), k.Config.Model)
+	case "/fork", "/clone":
+		if *id == "" {
+			return true, errors.New("no session yet")
+		}
+		ref, rest := splitCommand(arg)
+		if ref == "--summary" {
+			ref, rest = "", "--summary"
+		}
+		if rest != "" && rest != "--summary" {
+			return true, errors.New("usage: /fork [event] [--summary] or /clone")
+		}
+		next, err := k.Branch(ctx, *id, ref, command == "/clone", rest == "--summary")
+		if err != nil {
+			return true, err
+		}
+		*id = next.ID
+		k.ResumeModel(ctx, next.ID, &k.Config)
+		fmt.Fprintln(out, "switched to", next.ID)
+		return true, nil
 	case "/tree":
 		if *id == "" {
 			return true, errors.New("no session yet")

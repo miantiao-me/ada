@@ -3,7 +3,7 @@ import { rank } from "../src/chapters.ts"
 import { site, sourceInstallBase } from "../src/site.ts"
 
 export async function markdownAssets() {
-  const pages = (await readdir("../docs")).filter(file => file.endsWith(".md") && file !== "development.md")
+  const pages = (await readdir("../docs")).filter(file => file.endsWith(".md"))
     .map(file => file.slice(0, -3)).sort((a, b) => rank(a) - rank(b))
   const docs = new Map<string, string>()
   const base = site.installBase
@@ -12,8 +12,8 @@ export async function markdownAssets() {
     const source = (await readFile("../docs/" + slug + ".md", "utf8"))
       .replaceAll(sourceInstallBase + "/install.", base + "/install.")
       .replace(/\]\(([\w-]+)\.md(#.*?)?\)/g, (_, name, hash = "") => {
-        const url = pages.includes(name) ? base + "/docs/" + name : site.repo + "/blob/master/docs/" + name + ".md"
-        return "](" + url + hash + ")"
+        if (!pages.includes(name)) throw new Error(`Unknown documentation link in ${slug}.md: ${name}.md`)
+        return "](" + base + "/docs/" + name + hash + ")"
       })
       .replace(/\]\(#/g, "](" + base + "/docs/" + slug + "#")
     const title = source.split("\n", 1)[0].slice(2).trim()

@@ -41,13 +41,13 @@ ada.on("before_tool", ({name, input}) => name === "write"
         shell_command = "printf " + "x" * 170
         mock = root / "mock.jsonl"
         mock.write_text('\n'.join((
-            '{"tool":"agent","input":{"type":"general","description":"Write a fixture","task":"Write fixture.txt"}}',
+            '{"tool":"agent","input":{"profile":"general","description":"Write a fixture","task":"Write fixture.txt"}}',
             '{"agent":"general","tool":"write","input":{"path":"fixture.txt","content":"hello\\n"}}',
             '{"agent":"general","text":"Child done."}',
             json.dumps({"tool": "bash", "input": {"command": shell_command}}),
             '{"text":"Parent done."}',
             '{"error":"fixture provider failure"}',
-            '{"tool":"agent","input":{"type":"general","description":"Cancel this child","task":"Try changing the fixture"}}',
+            '{"tool":"agent","input":{"profile":"general","description":"Cancel this child","task":"Try changing the fixture"}}',
             '{"agent":"general","tool":"write","input":{"path":"fixture.txt","content":"cancelled\\n"}}',
         )) + '\n')
         env = dict(os.environ, ADA_DB=str(root / "db"), ADA_MOCK_SCRIPT=str(mock), ADA_OFFLINE="1",

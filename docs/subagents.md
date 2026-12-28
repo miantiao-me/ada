@@ -1,37 +1,20 @@
 # Sub-agents
 
-A sub-agent is a separate agent that the main agent starts with the `agent` tool. It works in its own context, often on a cheaper model, and only its final report comes back. That keeps the main conversation small, and lets independent work run in parallel.
+A sub-agent is a separate agent that the main agent starts with the `agent` tool. It works in its own context, often on a cheaper model, and sends its parent a final report. It can also send progress or ask a question while it works. That keeps the main conversation small, and lets independent work run in parallel.
 
 Ask for one in plain words ("use an explore agent to find where retries happen"), or let the model decide. Set `"subagents": "explicit"` to delegate only when you ask, or `false` to disable starting new sub-agents.
 
-## The `agent` tool
+## Delegate a task
 
-| Input | Meaning |
-|---|---|
-| `task` | full instructions; a fresh sub-agent sees nothing else |
-| `description` | 3–6 words describing the task |
-| `type` | an agent profile (default `general`) |
-| `effort` | reasoning effort override (`none`..`max`; default: profile or inherit) |
-| `context` | `fresh` (default) or `fork` (start from a copy of the parent's conversation) |
-| `background` | return at once; the report arrives later |
-| `isolation` | `worktree`: work in a separate git worktree |
-| `output_schema` | a JSON Schema included in the report instructions |
-| `to` + `task` | send a follow-up to a sub-agent |
-| `to` + `stop: true` | stop a sub-agent |
-
-A running sub-agent receives a follow-up at the start of its next model step. For a finished sub-agent, `to` and `task` start a turn in the existing session with the current agent profile.
-
-A completed background report can wait for the next parent prompt, even across a restart. The report stays on the branch that requested it. If Ada stops while a background job is queued or running, the next prompt reports that interruption. Check its work and use `to` with a new task to resume it explicitly.
-
-A fork receives its first task as the result of the parent's `agent` call. That result is part of the saved history and travels with the child in a checkpoint.
-
-Reports requested with `output_schema` include a note when the result has invalid JSON syntax.
-
-Several `agent` calls in one step run in parallel. The report ends with a footer showing steps, elapsed time, tokens and cost:
-
+```sh
+ada --profile coding -p "Ask a research agent to compare the two proposals in notes/. Use its report to draft a recommendation in decision.md."
 ```
-[agent explore · end_turn · 14 steps · 18s · 61k in (48k cached) / 3.2k out · $0.04 · id s_18eca4…]
-```
+
+Give each agent a specific question, the files it should use and what to include in its report. A fresh agent gets its task and profile instructions. A fork also receives the parent conversation. Ask for independent checks in parallel or [run a longer task in the background](#background-and-worktrees).
+
+Ask the parent to relay a decision to a child by its agent ID. A running child receives the message at a model boundary. A finished child can continue in the same conversation. The child can use `agent_message` to send an update or ask the parent for a decision. A child question does not grant permission to perform an action.
+
+Use `/agents` to check progress. Ask Ada to send a follow-up to the same agent if you need more detail. The report includes the agent ID, elapsed time, steps and usage. Use `ada log SESSION_ID` to inspect a saved session.
 
 ## Agent profiles
 
@@ -40,13 +23,13 @@ A profile is a Markdown file in `~/.config/ada/agents/` or `.ada/agents/`. Its n
 ```markdown
 ---
 description: Reviews a diff for correctness bugs
-tools: [read, bash, mcp__github__*]
+tools: [read, grep, glob, bash]
 mode: read-only
 model: openai/gpt-6.2-sol
 effort: low
 max_steps: 30
 ---
-You review; you never edit. Quote the lines you rely on.
+Review without editing. Quote the lines you rely on.
 ```
 
 | Field | Default | Meaning |
@@ -61,12 +44,7 @@ You review; you never edit. Quote the lines you rely on.
 | `context`, `isolation`, `background` | `fresh`, `none`, `false` | defaults for the `agent` tool inputs |
 | `network` | `true` | `false` turns network off |
 
-The body is added to the sub-agent's instructions. Plugins can add profiles with `ada.registerAgent`, and start sub-agents for a running session with [`ada.agents.spawn`](plugins.md#sub-agents).
-
-Two profiles are built in:
-
-- **`general`:** the parent's tools, permissions and model.
-- **`explore`:** read-only search with `read`, `grep`, `glob`, web tools and a shell that can't write outside `$TMPDIR`. It uses the OS sandbox even when `sandbox` is off; on Windows, or without Landlock, it has no shell.
+The text below the settings gives the agent its instructions. Any [built-in profile](tasks.md#profiles-and-workspaces) can also run a child task. For example, a `coding` agent can use `research` to gather evidence without giving it permission to edit files.
 
 ## Background and worktrees
 
@@ -90,7 +68,7 @@ Approvals from sub-agents show up in the same place as yours, labelled with the 
 - `subagent_max_parallel` (default 6) caps how many run at once across sessions in one Ada process. Extra sub-agents wait in the order they were queued. Background calls return their agent ID even while queued.
 - `subagent_max_depth` (default 1) stops sub-agents from starting their own, unless a profile sets `spawn: true`.
 - `budget_usd` stops the next step once the cost reaches the limit. Sub-agents count the cost of active parent turns and completed children. After spending 80% of the budget, the model gets one wrap-up prompt if the turn continues.
-- Cancelling a turn (Esc twice) cancels the sub-agents it is waiting on.
+- Cancelling a turn cancels the sub-agents it is waiting on.
 - A sub-agent's cost is added to its parent's turn.
 
-Sub-agents are saved as sessions linked to their parent. `ada log <child>` shows one's history, rewinding the parent also restores files its sub-agents changed, and checkpoints include them.
+Sub-agents are saved as sessions linked to their parent. `ada log <child>` shows one's history, rewinding the parent also restores tracked files its sub-agents changed, and checkpoints include them.

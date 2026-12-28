@@ -3,14 +3,13 @@ package wire
 import (
 	"bufio"
 	"bytes"
-	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"maps"
-	"slices"
 	"strings"
+
+	"github.com/miantiao-me/ada/plugins"
 )
 
 type Emit func(kind, text string)
@@ -32,113 +31,146 @@ func RetryableStreamError(err error) bool {
 }
 
 func Decode(api string, reader io.Reader, stream bool, emit Emit) (Response, error) {
-	d := decoder{blocks: map[int]*decodedBlock{}, emit: emit}
+	return DecodeContext(context.Background(), api, reader, stream, emit)
+}
+func DecodeContext(ctx context.Context, api string, reader io.Reader, stream bool, emit Emit) (Response, error) {
+	p := plugins.Protocol(ctx, api)
+	vm, err := p.New()
+	if err != nil {
+		return Response{}, err
+	}
+	d := decoder{vm: vm, emit: emit}
+	mode := "json"
 	if stream {
+		mode = "stream"
 		if emit != nil {
 			d.batchDeltas = true
 			reader = eventStreamReader{Reader: reader, decoder: &d}
 			defer d.flushDeltas()
 		}
-		if err := d.decodeStream(api, reader); err != nil {
-			return d.result, err
-		}
+		err = d.decodeStream(p, reader)
 	} else {
 		var frame json.RawMessage
-		if err := json.NewDecoder(reader).Decode(&frame); err != nil {
-			if api == "responses" && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
-				return Response{}, d.streamError(errIncompleteResponseStream, true)
+		err = json.NewDecoder(reader).Decode(&frame)
+		if err != nil {
+			if p.RequireComplete && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+				return Response{}, retryableStreamError{errIncompleteResponseStream}
 			}
 			return Response{}, err
 		}
-		if !ValidJSONDocument(frame) {
+		if !ValidJSONDocument(frame) || len(frame) == 0 || frame[0] != '{' {
 			return Response{}, errors.New("invalid provider JSON")
 		}
-		var o Object
-		if err := UnmarshalExact(frame, &o); err != nil {
-			return Response{}, err
+		err = d.frame(mode, string(frame))
+	}
+	var state struct {
+		Result Response
+		Args   []struct {
+			Index int
+			Raw   string
 		}
-		if err := d.handle(api, o, false); err != nil {
-			return Response{}, d.providerError(err)
+		Done, Started bool
+		Failure       *struct {
+			Message        string
+			Retry, Missing bool
 		}
 	}
-	if api == "gemini" {
-		if err := d.finishGemini(); err != nil {
-			return d.result, err
-		}
+	raw, finishErr := vm.Call("finish", mode)
+	if finishErr != nil {
+		return Response{}, finishErr
 	}
-	d.result.Content = make([]Block, 0, len(d.blocks))
-	inferStop := api != "anthropic" || !stream
-	for _, i := range slices.Sorted(maps.Keys(d.blocks)) {
-		b := d.blocks[i]
-		if b.Type == "tool_use" {
-			if inferStop && (d.result.Stop == "" || d.result.Stop == "end_turn") {
-				d.result.Stop = "tool_use"
+	if e := UnmarshalExact([]byte(d.numbers.restore(raw)), &state); e != nil {
+		return Response{}, e
+	}
+	r := state.Result
+	if r.AddCache {
+		r.InputTokens += r.CacheRead + r.CacheWrite
+	}
+	if err != nil {
+		r.Content = nil
+		return r, streamError(err, !state.Started)
+	}
+	if f := state.Failure; f != nil {
+		r.Content = nil
+		problem := errors.New(f.Message)
+		if f.Message == errIncompleteResponseStream.Error() {
+			problem = errIncompleteResponseStream
+		}
+		if f.Missing && !state.Started {
+			return r, ModelNotFoundError{problem}
+		}
+		return r, streamError(problem, !state.Started && f.Retry)
+	}
+	if stream && !state.Done {
+		r.Content = nil
+		return r, streamError(errIncompleteResponseStream, !state.Started)
+	}
+	for _, arg := range state.Args {
+		if arg.Index < 0 || arg.Index >= len(r.Content) {
+			return Response{}, errors.New("invalid tool argument index")
+		}
+		b := &r.Content[arg.Index]
+		if strings.Trim(arg.Raw, " \t\r\n") == "" {
+			continue
+		}
+		input := parseToolArguments(arg.Raw)
+		if input == nil {
+			if r.InvalidInputs == nil {
+				r.InvalidInputs = map[string]string{}
 			}
-			if api == "completions" {
-				if b.Name == "" {
-					continue
-				}
-				if b.ID == "" {
-					b.ID = fmt.Sprintf("call_%d", i)
-				}
-			}
-			raw := b.arguments.String()
-			if strings.Trim(raw, " \t\r\n") != "" {
-				b.Input = parseToolArguments(raw)
-				if b.Input == nil {
-					if b.ID == "" {
-						b.ID = fmt.Sprintf("call_%d", i)
-					}
-					d.invalidToolInput(b.ID, raw)
-				}
-			}
-			b.Input = argumentObject(b.Input)
+			r.InvalidInputs[b.ID] = arg.Raw
 		}
-		d.result.Content = append(d.result.Content, b.Block)
-	}
-	if api == "responses" && d.result.Stop == "" && d.responseStatus == "incomplete" {
-		switch d.responseReason {
-		case "max_output_tokens":
-			d.result.Stop = "max_tokens"
-		case "content_filter":
-			d.result.Stop = "refusal"
+		if b.Opaque != nil {
+			b.Opaque["input"] = argumentObject(input)
+		} else {
+			b.Input = argumentObject(input)
 		}
 	}
-	if inferStop && d.result.Stop == "" {
-		d.result.Stop = "end_turn"
-	}
-	return d.result, nil
+	return r, nil
 }
 
-func (d *decoder) decodeStream(api string, reader io.Reader) error {
+func (d *decoder) frame(op, raw string) error {
+	data, err := d.vm.Call(op, d.numbers.protect(raw))
+	if err != nil {
+		return err
+	}
+	if d.emit == nil || data == "[]" {
+		return nil
+	}
+	var deltas [][2]string
+	if err = json.Unmarshal([]byte(data), &deltas); err != nil {
+		return err
+	}
+	for _, delta := range deltas {
+		if delta[0] == "tool" {
+			d.flushDeltas()
+		} else {
+			d.emitDelta(delta[0], delta[1])
+		}
+	}
+	return nil
+}
+
+func (d *decoder) decodeStream(p *plugins.Provider, reader io.Reader) error {
 	body := bufio.NewReaderSize(reader, 64*1024)
 	var frame, event, partialLine []byte
 	var providerErr error
 	hasData := false
 	flush := func() {
-		data, label := frame, event
+		data, label := bytes.Trim(frame, " \t\r\n"), event
 		frame, event = frame[:0], event[:0]
 		hasData = false
-		if len(data) == 0 {
+		if len(data) == 0 || providerErr != nil {
 			return
 		}
-		if api == "completions" && bytes.Equal(bytes.Trim(data, " \t\r\n"), []byte("[DONE]")) {
-			d.done = true
+		if p.End != "" && string(data) == p.End {
+			providerErr = d.frame("done", "{}")
 			return
 		}
-		var obj Object
-		if !ValidJSONDocument(data) || UnmarshalExact(data, &obj) != nil || obj == nil {
-			// Gateways can send heartbeat data between valid model events.
-			return
-		}
-		if api == "responses" && Str(obj["type"]) == "" && len(label) != 0 {
-			obj["type"] = string(label)
-		}
-		if err := d.handle(api, obj, true); err != nil {
-			providerErr = err
+		if data[0] == '{' && ValidJSONDocument(data) {
+			providerErr = d.frame("sse:"+string(label), string(data))
 		}
 	}
-
 	firstLine := true
 	for {
 		line, err := body.ReadSlice('\n')
@@ -176,19 +208,13 @@ func (d *decoder) decodeStream(api string, reader io.Reader) error {
 			// A terminal event still completes the turn when the gateway closes
 			// the connection before satisfying the HTTP body framing.
 			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-				return d.streamError(err, true)
+				return err
 			}
 			break
 		}
 	}
 	flush()
-	if providerErr != nil {
-		return d.providerError(providerErr)
-	}
-	if !d.done {
-		return d.streamError(errIncompleteResponseStream, true)
-	}
-	return nil
+	return providerErr
 }
 
 type eventStreamReader struct {
@@ -219,74 +245,20 @@ func parseToolArguments(raw string) Object {
 	return Obj(parsed)
 }
 
-type decodedBlock struct {
-	Block
-	text, thinking, arguments strings.Builder
-}
-
 type decoder struct {
-	blocks              map[int]*decodedBlock
-	responseItems       map[int]*responseItem
-	responseStatus      string
-	responseReason      string
-	modelNotFound       bool
-	result              Response
-	emit                Emit
-	batchDeltas         bool
-	deltaKind           string
-	deltas              strings.Builder
-	done                bool
-	gotOutput           bool
-	retryableFailure    bool
-	nextCompletionsCall int
-	geminiCalls         int
-	geminiFinishReason  string
-	anthropicBlocks     map[int]*anthropicBlock
-	anthropicMaxIndex   int
+	vm          *plugins.Instance
+	numbers     exactNumbers
+	emit        Emit
+	batchDeltas bool
+	deltaKind   string
+	deltas      strings.Builder
 }
 
-func (d *decoder) invalidToolInput(id, raw string) {
-	if d.result.InvalidInputs == nil {
-		d.result.InvalidInputs = map[string]string{}
-	}
-	d.result.InvalidInputs[id] = raw
-}
-
-func (d *decoder) streamError(err error, retryable bool) error {
-	if !d.gotOutput && retryable {
+func streamError(err error, retryable bool) error {
+	if retryable {
 		return retryableStreamError{err}
 	}
 	return err
-}
-
-func (d *decoder) providerError(err error) error {
-	if d.modelNotFound && !d.gotOutput {
-		return ModelNotFoundError{err}
-	}
-	return d.streamError(err, d.retryableFailure)
-}
-
-func (d *decoder) block(i int, t string) *decodedBlock {
-	if d.blocks[i] == nil {
-		d.blocks[i] = &decodedBlock{Block: Block{Type: t}}
-	}
-	return d.blocks[i]
-}
-
-func (d *decoder) text(i int, kind, text string) {
-	if text == "" {
-		return
-	}
-	d.gotOutput = true
-	b := d.block(i, kind)
-	if kind == "thinking" {
-		b.thinking.WriteString(text)
-		b.Thinking = b.thinking.String()
-	} else {
-		b.text.WriteString(text)
-		b.Text = b.text.String()
-	}
-	d.emitDelta(kind, text)
 }
 
 func (d *decoder) emitDelta(kind, text string) {
@@ -313,71 +285,4 @@ func (d *decoder) flushDeltas() {
 	}
 	d.emit(d.deltaKind, d.deltas.String())
 	d.deltas.Reset()
-}
-
-func (d *decoder) toolStart() {
-	d.gotOutput = true
-	d.flushDeltas()
-}
-
-func (d *decoder) tool(i int, id, name, arg string, input Object) {
-	b := d.block(i, "tool_use")
-	b.ID = cmp.Or(b.ID, id)
-	b.Name = cmp.Or(b.Name, name)
-	if input != nil {
-		b.Input = input
-	}
-	b.arguments.WriteString(arg)
-}
-
-func (d *decoder) model(id string) {
-	if d.result.Model == "" {
-		d.result.Model = id
-	}
-}
-
-func (d *decoder) handle(api string, o Object, stream bool) error {
-	typ := Str(o["type"])
-	// These streams identify errors by event type. An error field alone
-	// is a diagnostic only when decoding a standalone JSON response.
-	if api == "anthropic" && (stream || typ == "error") {
-		return d.handleAnthropic(o, stream)
-	}
-	if api == "responses" && (stream || typ == "error" || typ == "response.failed" || o["status"] == "failed") {
-		return d.handleResponses(o, stream)
-	}
-	if v, present := o["error"]; v != nil || present && api == "gemini" {
-		e := Obj(v)
-		msg := Str(e["message"])
-		switch api {
-		case "responses":
-			d.modelNotFound = e["code"] == "model_not_found"
-		case "completions":
-			return fmt.Errorf("provider error: %s", cmp.Or(msg, JSON(v)))
-		case "gemini":
-			status, ok := e["status"].(string)
-			if !ok {
-				status = "error"
-			}
-			return fmt.Errorf("%s: %s", status, msg)
-		}
-		if msg != "" {
-			return errors.New(msg)
-		}
-		return fmt.Errorf("provider error: %s", JSON(v))
-	}
-	d.model(Str(o["model"]))
-	switch api {
-	case "anthropic":
-		return d.handleAnthropic(o, stream)
-	case "completions":
-		d.handleCompletions(o, stream)
-	case "responses":
-		return d.handleResponses(o, stream)
-	case "gemini":
-		d.handleGemini(o)
-	default:
-		return fmt.Errorf("unknown wire API: %s", api)
-	}
-	return nil
 }

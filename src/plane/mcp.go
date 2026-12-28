@@ -21,6 +21,7 @@ import (
 )
 
 type MCP struct {
+	idleTimeout time.Duration
 	mu          sync.Mutex
 	connections map[string]*MCPConnection
 	closed      bool
@@ -33,6 +34,8 @@ type MCP struct {
 // MCPConnection is pinned while an operation uses it. Retiring the
 // connection removes it from the pool without interrupting that operation.
 type MCPConnection struct {
+	eliciting        map[*activeElicitation]struct{}
+	idle             *time.Timer
 	pool             *MCP
 	key              string
 	dial             sync.Mutex
@@ -47,12 +50,8 @@ type MCPConnection struct {
 	log              mcpLog
 }
 
-func NewMCP() *MCP {
-	return NewMCPWithTransport(http.DefaultTransport, "dev")
-}
-
 func NewMCPWithTransport(transport http.RoundTripper, version string) *MCP {
-	return &MCP{connections: map[string]*MCPConnection{}, transport: transport, version: version}
+	return &MCP{idleTimeout: 10 * time.Minute, connections: map[string]*MCPConnection{}, transport: transport, version: version}
 }
 func (m *MCP) Close() {
 	m.mu.Lock()
@@ -162,6 +161,10 @@ func (m *MCP) Borrow(key string) (*MCPConnection, error) {
 		c = &MCPConnection{pool: m, key: key, log: mcpLog{Handler: slog.DiscardHandler}}
 		m.connections[key] = c
 	}
+	if c.idle != nil {
+		c.idle.Stop()
+		c.idle = nil
+	}
 	c.users++
 	m.borrowed.Add(1)
 	return c, nil
@@ -216,10 +219,33 @@ func (conn *MCPConnection) connect(ctx context.Context, config mcpConnectConfig,
 	conn.pool.mu.Lock()
 	conn.toolChanges = toolChanges
 	conn.pool.mu.Unlock()
-	//lint:ignore SA1019 The SDK requires RootsV2 to accept roots/list from connected servers.
-	caps := &mcp.ClientCapabilities{RootsV2: &mcp.RootCapabilities{}, Extensions: map[string]any{mcpTasks: map[string]any{}}}
+	caps := &mcp.ClientCapabilities{
+		Elicitation: &mcp.ElicitationCapabilities{Form: &mcp.FormElicitationCapabilities{}, URL: &mcp.URLElicitationCapabilities{}},
+		//lint:ignore SA1019 The SDK requires RootsV2 to accept roots/list from connected servers.
+		RootsV2:    &mcp.RootCapabilities{},
+		Extensions: map[string]any{mcpTasks: map[string]any{}},
+	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "ada", Version: conn.pool.version}, &mcp.ClientOptions{
-		Capabilities:   caps,
+		Capabilities: caps,
+		ElicitationHandler: func(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			conn.pool.mu.Lock()
+			var current *activeElicitation
+			if conn.users == 1 && len(conn.eliciting) == 1 {
+				for op := range conn.eliciting {
+					current = op
+				}
+			}
+			conn.pool.mu.Unlock()
+			// A legacy server request has no parent ID. Decline if ownership is ambiguous.
+			if current == nil || current.ctx.Err() != nil {
+				return &mcp.ElicitResult{Action: "decline"}, nil
+			}
+			scope, cancel := context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(current.ctx, cancel)
+			defer stop()
+			return current.ask(scope, name, *req.Params)
+		},
 		Logger:         slog.New(&conn.log),
 		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
 		ToolListChangedHandler: func(_ context.Context, _ *mcp.ToolListChangedRequest) {
@@ -317,12 +343,27 @@ func (c *MCPConnection) Release() {
 	c.users--
 	if c.retired && c.users == 0 {
 		m.closeLocked(c)
+	} else if c.users == 0 && c.stdioClosed != nil && c.session.Load() != nil && m.idleTimeout > 0 {
+		var timer *time.Timer
+		timer = time.AfterFunc(m.idleTimeout, func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if c.idle == timer && !c.retired && c.users == 0 {
+				c.idle = nil
+				m.closeLocked(c)
+			}
+		})
+		c.idle = timer
 	}
 	m.borrowed.Done()
 }
 
 func (m *MCP) retireLocked(c *MCPConnection) {
 	delete(m.connections, c.key)
+	if c.idle != nil {
+		c.idle.Stop()
+		c.idle = nil
+	}
 	c.retired = true
 	if c.users == 0 {
 		m.closeLocked(c)
@@ -341,4 +382,21 @@ func RootURI(cwd string) string {
 		path = "/" + path
 	}
 	return (&url.URL{Scheme: "file", Path: path}).String()
+}
+
+type activeElicitation struct {
+	ctx context.Context
+	ask Elicit
+}
+
+func (conn *MCPConnection) EnableElicitation(ctx context.Context, ask Elicit) func() {
+	scope, cancel := context.WithCancel(ctx)
+	op := &activeElicitation{scope, ask}
+	conn.pool.mu.Lock()
+	if conn.eliciting == nil {
+		conn.eliciting = map[*activeElicitation]struct{}{}
+	}
+	conn.eliciting[op] = struct{}{}
+	conn.pool.mu.Unlock()
+	return func() { cancel(); conn.pool.mu.Lock(); delete(conn.eliciting, op); conn.pool.mu.Unlock() }
 }

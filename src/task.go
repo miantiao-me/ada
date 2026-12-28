@@ -14,11 +14,13 @@ import (
 )
 
 type ModelRoutes struct {
-	Main      string   `json:"main"`
-	Auxiliary string   `json:"auxiliary"`
-	Vision    string   `json:"vision"`
-	Decision  string   `json:"decision"`
-	Fallback  []string `json:"fallback"`
+	CheckQuota bool     `json:"check_quota"`
+	Allowed    []string `json:"allowed"`
+	Main       string   `json:"main"`
+	Auxiliary  string   `json:"auxiliary"`
+	Vision     string   `json:"vision"`
+	Decision   string   `json:"decision"`
+	Fallback   []string `json:"fallback"`
 }
 
 type TaskOptions struct {
@@ -99,8 +101,9 @@ type taskRun struct {
 	cost                 float64
 	mu                   sync.Mutex
 	phase                string
-	waiting              int
-	pending              []string
+	waiting, questions   int
+	pending              []steeringNote
+	interrupt            context.CancelFunc
 	sealed               bool
 	notify               func(string)
 }
@@ -116,9 +119,9 @@ func (t *taskRun) transition(phase string) {
 		if phase != "running" {
 			return
 		}
-	case "running", "waiting_permission":
+	case "running", "waiting_permission", "waiting_input":
 		switch phase {
-		case "completed", "cancelled", "budget", "failed":
+		case "completed", "cancelled", "budget", "failed", "waiting":
 			t.sealed = true
 		default:
 			return
@@ -138,19 +141,26 @@ func (t *taskRun) publishChange(previous string) {
 	}
 }
 
-func (t *taskRun) wait(delta int) {
+func (t *taskRun) wait(delta int) { t.pendingAction(delta, 0) }
+func (t *taskRun) pendingAction(permissions, questions int) {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
 	defer t.publishChange(t.phase)
-	if t.phase != "running" && t.phase != "waiting_permission" {
+	switch t.phase {
+	case "running", "waiting_permission", "waiting_input":
+	default:
 		return
 	}
-	t.waiting += delta
-	if t.waiting > 0 {
+	t.waiting += permissions
+	t.questions += questions
+	switch {
+	case t.waiting > 0:
 		t.phase = "waiting_permission"
-	} else {
+	case t.questions > 0:
+		t.phase = "waiting_input"
+	default:
 		t.phase = "running"
 	}
 }
@@ -161,6 +171,8 @@ func (t *taskRun) finish(r Result) {
 	}
 	state := "completed"
 	switch {
+	case r.Stop == "waiting":
+		state = "waiting"
 	case r.Stop == "cancelled":
 		state = "cancelled"
 	case r.Stop == "budget" || r.Stop == "max_steps":
@@ -172,14 +184,21 @@ func (t *taskRun) finish(r Result) {
 }
 
 // Take pending input and close the last admission window atomically.
-func (t *taskRun) take(final bool) []string {
+func (t *taskRun) take(final bool) []steeringNote {
 	if t == nil {
 		return nil
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	notes := t.pending
-	t.pending = nil
+	var notes, held []steeringNote
+	for _, m := range t.pending {
+		if m.Follow && !final {
+			held = append(held, m)
+		} else {
+			notes = append(notes, m)
+		}
+	}
+	t.pending = held
 	if final && len(notes) == 0 {
 		t.sealed = true
 	}
@@ -200,12 +219,57 @@ func (t *taskRun) hasInput() bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return len(t.pending) > 0
+	for _, m := range t.pending {
+		if !m.Follow {
+			return true
+		}
+	}
+	return false
 }
 
+type steeringNote struct {
+	ID, Text string
+	Follow   bool
+}
+
+func (c *recoveryClaim) restoreNote(e Event) {
+	v := wire.ParseExact(e.Payload)
+	id := wire.Str(v["message_id"])
+	if id == "" {
+		return
+	}
+	if e.Kind == "steer_queued" {
+		c.notes = append(c.notes, steeringNote{id, wire.Str(v["text"]), v["follow_up"] == true})
+		return
+	}
+	for i, m := range c.notes {
+		if m.ID == id {
+			c.notes = append(c.notes[:i], c.notes[i+1:]...)
+			return
+		}
+	}
+}
+func (t *taskRun) restore(notes []steeringNote) {
+	if len(notes) > 0 {
+		t.mu.Lock()
+		t.pending = append(notes, t.pending...)
+		t.mu.Unlock()
+	}
+}
+func (t *taskRun) modelContext(ctx context.Context) (context.Context, func()) {
+	c, cancel := context.WithCancel(ctx)
+	t.mu.Lock()
+	t.interrupt = cancel
+	t.mu.Unlock()
+	return c, func() { t.mu.Lock(); t.interrupt = nil; t.mu.Unlock(); cancel() }
+}
 func (k *Kernel) Steer(id, text string) error {
-	if strings.TrimSpace(text) == "" || len(text) > 65536 {
-		return errors.New("steering requires 1–65536 bytes of text")
+	_, err := k.control(id, "_ada/steer", text, "")
+	return err
+}
+func (k *Kernel) control(id, op, text, key string) (string, error) {
+	if op != "_ada/withdraw" && (strings.TrimSpace(text) == "" || len(text) > 65536) {
+		return "", errors.New("steering requires 1–65536 bytes of text")
 	}
 	k.mu.Lock()
 	var t *taskRun
@@ -213,15 +277,35 @@ func (k *Kernel) Steer(id, text string) error {
 		t = a.task
 	}
 	k.mu.Unlock()
-	if t != nil {
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		if !t.sealed && (t.phase == "running" || t.phase == "waiting_permission" || t.phase == "queued") {
-			t.pending = append(t.pending, text)
-			return nil
-		}
+	if t == nil {
+		return "", errors.New("session has no active task")
 	}
-	return errors.New("session has no active task")
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.sealed {
+		return "", errors.New("session has no active task accepting input")
+	}
+	if op == "_ada/withdraw" {
+		for i, m := range t.pending {
+			if m.ID == key {
+				if _, err := k.Store.Append(context.Background(), id, "steer_withdrawn", wire.Object{"message_id": key}, 0, 0, false); err != nil {
+					return "", err
+				}
+				t.pending = append(t.pending[:i], t.pending[i+1:]...)
+				return key, nil
+			}
+		}
+		return "", errors.New("message already taken or unknown")
+	}
+	key = NewID("input")
+	if _, err := k.Store.Append(context.Background(), id, "steer_queued", wire.Object{"message_id": key, "text": k.Config.Redact(text), "from": "user", "interrupt": op == "_ada/interrupt", "follow_up": op == "_ada/follow_up"}, 0, 0, false); err != nil {
+		return "", err
+	}
+	t.pending = append(t.pending, steeringNote{key, text, op == "_ada/follow_up"})
+	if op == "_ada/interrupt" && t.interrupt != nil {
+		t.interrupt()
+	}
+	return key, nil
 }
 
 func (k *Kernel) applySteering(ctx context.Context, s Scope, final bool) (bool, error) {
@@ -229,15 +313,18 @@ func (k *Kernel) applySteering(ctx context.Context, s Scope, final bool) (bool, 
 		return false, nil
 	}
 	notes := s.task.take(final)
-	for _, note := range notes {
-		contextText, err := k.userPromptHook(ctx, s, note)
+	for i, note := range notes {
+		contextText, err := k.userPromptHook(ctx, s, note.Text)
 		if err != nil {
+			s.task.restore(notes[i:])
 			return false, err
 		}
-		if _, err := k.Store.Append(ctx, s.Session.ID, "steer", wire.Object{"text": s.redact(note), "from": "user"}, 0, 0, false); err != nil {
+		if _, err := k.Store.Append(ctx, s.Session.ID, "steer", wire.Object{"text": s.redact(note.Text), "message_id": note.ID, "from": "user", "follow_up": note.Follow}, 0, 0, false); err != nil {
+			s.task.restore(notes[i:])
 			return false, err
 		}
 		if err := k.appendHookContext(ctx, s, "user_prompt", contextText); err != nil {
+			s.task.restore(notes[i+1:])
 			return false, err
 		}
 	}
@@ -258,7 +345,8 @@ func (s *Scope) applyProfile(name string) error {
 		s.permissionCeiling = stricterPermissionMode(s.permissionCeiling, a.Mode)
 		s.Instructions = a.Prompt
 		s.profileName = name
-		s.AllowedTools = a.Tools
+		s.minimalPrompt = a.Minimal
+		s.AllowedTools = s.profileTools(a)
 		s.denyAgentSpawn = !a.Spawn
 		if a.Effort != "" {
 			s.Config.Effort = a.Effort
@@ -290,12 +378,12 @@ func (t *taskRun) spent() bool {
 }
 
 func (t *taskRun) reserveStep() bool {
-	if t == nil || t.options.MaxSteps == 0 {
+	if t == nil {
 		return true
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.steps >= t.options.MaxSteps {
+	if t.options.MaxSteps > 0 && t.steps >= t.options.MaxSteps {
 		return false
 	}
 	t.steps++

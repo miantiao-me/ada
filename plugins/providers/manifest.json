@@ -1,0 +1,12 @@
+{
+  "anthropic": {"api":"anthropic-messages","aliases":["messages"],"pdf":true,"fast":"speed"},
+  "completions": {"api":"openai-completions","aliases":["openai-compatible","chat-completions","chat"],"fast":"tier","end":"[DONE]","audio":"wav-mp3"},
+  "responses": {"api":"openai-responses","aliases":["openai"],"requireComplete":true,"fast":"tier","pdfProviders":["openai","codex"]},
+  "gemini": {"api":"google-generative-ai","aliases":["google","generate-content"],"audio":"all","pdf":true,"inferAudio":true},
+  "jev": {"api":"decisions","aliases":["typesafe-system-one"],"decision":true,
+    "routes":{
+      "typesafe-system-one":["typesafeai/jev","typesafeai/jev-*"],
+      "decisions":["openrouter/typesafe/jev-*","openrouter/~typesafe/jev-latest"]
+    }
+  }
+}

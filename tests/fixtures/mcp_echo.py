@@ -66,7 +66,13 @@ for line in sys.stdin:
         name, args = req["params"]["name"], req["params"].get("arguments", {})
         if name == "echo":
             prefix = f"{scope}: " if scope else "echo: "
-            reply(i, {"content": [{"type": "text", "text": prefix + args.get("msg", "")}]})
+            result = {"content": [{"type": "text", "text": prefix + args.get("msg", "")}]}
+            if "--structured" in sys.argv:
+                result["structuredContent"] = {
+                    "rows": ["intermediate-data" * 2500, args["msg"]],
+                    "metadata": {"token": os.environ.get("ECHO_API_TOKEN")},
+                }
+            reply(i, result)
         elif name == "whoami":
             reply(i, {"content": [{"type": "text", "text": "token is " + os.environ.get("ECHO_API_TOKEN", "<unset>")}]})
         elif name == "where":

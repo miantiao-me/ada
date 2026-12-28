@@ -291,7 +291,7 @@ ada.on("stop", ({last_message, stop_hook_active}) => !stop_hook_active && last_m
 func TestSessionStartDoesNotRepeatWhenContinuingChild(t *testing.T) {
 	for _, mode := range []string{"fresh", "fork"} {
 		t.Run(mode, func(t *testing.T) {
-			fixture := `{"tool":"agent","input":{"type":"general","task":"Read the fixture.","context":"` + mode + `"}}
+			fixture := `{"tool":"agent","input":{"profile":"general","task":"Read the fixture.","context":"` + mode + `"}}
 {"agent":"general","text":"Child reply."}
 {"text":"Parent reply."}
 {"text":"Direct child reply."}

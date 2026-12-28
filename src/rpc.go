@@ -7,12 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/miantiao-me/ada/src/wire"
@@ -22,6 +22,8 @@ type rpc struct {
 	host         *hostTools
 	toolReplies  map[string]chan wire.Object
 	taskEvents   bool
+	questions    bool
+	autoResume   bool
 	k            *Kernel
 	reader       *Store
 	out          *json.Encoder
@@ -29,8 +31,6 @@ type rpc struct {
 	dispatchMu   sync.Mutex
 	turnLocks    sessionTurnLocks
 	protocol     int
-	started      bool
-	mode         atomic.Pointer[string]
 	subagents    bool
 	notices      bool
 	sessions     map[string]*rpcSession
@@ -202,6 +202,8 @@ func (r *rpc) answer(id, result any) {
 		switch v["optionId"] {
 		case "allow":
 			a = Allow
+		case "session":
+			a = AllowSession
 		case "always":
 			a = Always
 		}
@@ -219,7 +221,7 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 		p = wire.ParseExact(params)
 	}
 	if m == "initialize" {
-		if r.started {
+		if r.protocol != 0 {
 			r.fail(id, -32600, "initialize must come before any other request", nil)
 			return
 		}
@@ -269,7 +271,7 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 	switch m {
 	case "authenticate", "session/load", "session/set_mode", "session/new", "session/list",
 		"session/resume", "session/close", "session/prompt", "session/cancel", "session/set_config_option",
-		"$/cancel_request", "_ada/cancel_tree", "_ada/models", "_ada/steer", "_ada/export", "_ada/tree", "_ada/rewind", "_ada/checkpoint/export", "_ada/checkpoint/import":
+		"$/cancel_request", "_ada/cancel_tree", "_ada/models", "_ada/input_status", "_ada/fork", "_ada/clone", "_ada/withdraw", "_ada/interrupt", "_ada/follow_up", "_ada/steer", "_ada/export", "_ada/tree", "_ada/rewind", "_ada/checkpoint/export", "_ada/checkpoint/import":
 	default:
 		r.fail(id, -32601, "method not found: "+m, nil)
 		return
@@ -278,7 +280,6 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 		r.fail(id, -32600, "initialize first", nil)
 		return
 	}
-	r.started = true
 	if r.protocol == 2 && (m == "authenticate" || m == "session/load" || m == "session/set_mode") {
 		r.fail(id, -32601, "method not found: "+m, nil)
 		return
@@ -316,7 +317,7 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 		// Editors list sessions by the exact workspace path they supplied.
 		s, err := r.k.Store.NewSession(cwd)
 		if err != nil {
-			r.fail(id, -32603, storeErrorMessage(err), nil)
+			r.fail(id, -32603, err.Error(), nil)
 			return
 		}
 		r.activate(ctx, s, workspace, r.k.sessionConfig(workspace), false)
@@ -440,17 +441,18 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 		} else {
 			r.setConfigOption(id, sid, session, m, p)
 		}
-	case "_ada/steer", "_ada/export":
+	case "_ada/steer", "_ada/follow_up", "_ada/interrupt", "_ada/withdraw", "_ada/export":
 		if r.sessions[sid] == nil {
 			notFound()
 			return
 		}
-		if m == "_ada/steer" {
-			if err := r.k.Steer(sid, wire.Str(p["text"])); err != nil {
+		if m != "_ada/export" {
+			key, err := r.k.control(sid, m, wire.Str(p["text"]), wire.Str(p["messageId"]))
+			if err != nil {
 				r.fail(id, -32600, err.Error(), nil)
 				return
 			}
-			r.result(id, wire.Object{"accepted": true})
+			r.result(id, wire.Object{"accepted": true, "messageId": key})
 		} else {
 			text, err := r.k.ExportSession(sid, wire.Str(p["format"]))
 			if err != nil {
@@ -459,19 +461,50 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 			}
 			r.result(id, wire.Object{"text": text})
 		}
+	case "_ada/input_status":
+		if r.sessions[sid] == nil {
+			notFound()
+			return
+		}
+		events, err := r.readStore().Events(sid, true)
+		if err != nil {
+			r.fail(id, -32603, err.Error(), nil)
+			return
+		}
+		state := "unknown"
+		for _, e := range events {
+			switch e.Kind {
+			case "steer_queued", "steer_withdrawn", "steer", "steer_undelivered":
+				if key := wire.Str(p["messageId"]); key != "" && wire.ParseExact(e.Payload)["message_id"] == key {
+					state = map[string]string{"steer_queued": "accepted", "steer": "applied", "steer_withdrawn": "withdrawn", "steer_undelivered": "undelivered"}[e.Kind]
+				}
+			}
+		}
+		r.result(id, wire.Object{"state": state})
+	case "_ada/fork", "_ada/clone":
+		if r.sessions[sid] == nil {
+			notFound()
+			return
+		}
+		next, err := r.k.Branch(ctx, sid, wire.Str(p["eventId"]), m == "_ada/clone", p["summary"] == true)
+		if err != nil {
+			r.fail(id, -32602, err.Error(), nil)
+			return
+		}
+		r.result(id, wire.Object{"sessionId": next.ID, "head": next.Head})
 	case "_ada/tree":
 		val, err := r.readStore().Session(sid)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				r.fail(id, -32602, "no such session", nil)
 			} else {
-				r.fail(id, -32603, storeErrorMessage(err), nil)
+				r.fail(id, -32603, err.Error(), nil)
 			}
 			return
 		}
 		tree, err := r.readStore().Tree(val)
 		if err != nil {
-			r.fail(id, -32603, storeErrorMessage(err), nil)
+			r.fail(id, -32603, err.Error(), nil)
 			return
 		}
 		r.result(id, wire.Object{"tree": tree})
@@ -691,8 +724,8 @@ func (r *rpc) writeHistory(sid string) {
 			}
 			r.replayAssistant(sid, mid, wire.Arr(v["content"]))
 		case "agent_spawn":
-			if r.subagents {
-				r.writeUpdate(sid, wire.Object{"sessionUpdate": "subagent_update", "sessionId": wire.Str(v["child"]), "title": wire.Str(v["description"]), "description": wire.Str(v["agent"]), "state": wire.Object{"state": "idle"}})
+			if child := wire.Str(v["child"]); r.subagents && child != "" {
+				r.writeUpdate(sid, wire.Object{"sessionUpdate": "subagent_update", "sessionId": child, "title": wire.Str(v["description"]), "description": wire.Str(v["agent"]), "state": wire.Object{"state": "idle"}})
 			}
 		case "tool_result":
 			child := ""
@@ -724,11 +757,6 @@ func (r *rpc) childUpdates(sid string) []wire.Object {
 
 const rpcCredentials = "ada"
 
-var rpcTerminalAuth = []struct{ id, provider, name, description string }{
-	{"login-codex", "codex", "ChatGPT subscription", "Sign in with a ChatGPT Plus, Pro, Business, Enterprise or Edu plan (`ada login codex`)"},
-	{"login-grok", "grok", "Grok subscription", "Sign in with a SuperGrok or X Premium plan (`ada login grok`)"},
-}
-
 func rpcAuthenticateError(params wire.Object) string {
 	raw, exists := params["methodId"]
 	if !exists {
@@ -744,8 +772,8 @@ func rpcAuthenticateError(params wire.Object) string {
 	if id == rpcCredentials {
 		return ""
 	}
-	for _, method := range rpcTerminalAuth {
-		if id == method.id {
+	for _, name := range subscriptionNames {
+		if id == "login-"+name {
 			return "terminal auth methods must be run in a terminal, not via authenticate"
 		}
 	}
@@ -753,7 +781,7 @@ func rpcAuthenticateError(params wire.Object) string {
 }
 
 func rpcAuthMethods(caps wire.Object, path string) []wire.Object {
-	methods := []wire.Object{{"id": rpcCredentials, "name": "Configured credentials", "description": "Use API keys from environment variables, config, or OS keychain (`ada secret set`), or an existing `ada login` subscription"}}
+	methods := []wire.Object{{"id": rpcCredentials, "name": "Configured credentials", "description": "Use API keys from environment variables, config, or OS keychain (`ada secret set`), or an existing `ada login` account"}}
 	terminal := wire.Obj(caps["auth"])["terminal"] == true
 	registry := wire.Obj(caps["_meta"])["terminal-auth"] == true
 	if !terminal && !registry {
@@ -770,11 +798,17 @@ func rpcAuthMethods(caps wire.Object, path string) []wire.Object {
 			}
 		}
 	}
-	for _, login := range rpcTerminalAuth {
-		args := []string{"login", login.provider}
-		method := wire.Object{"id": login.id, "name": login.name, "description": login.description, "type": "terminal", "args": args}
+	for _, provider := range subscriptionNames {
+		name := SubscriptionLabel(provider) + " subscription"
+		description := fmt.Sprintf("Sign in with a %s plan (`ada login %s`)", SubscriptionPlans(provider), provider)
+		if IsGatewayLogin(provider) {
+			name = SubscriptionLabel(provider) + " gateway"
+			description = fmt.Sprintf("Enter a base URL and API token (`ada login %s`)", provider)
+		}
+		args := []string{"login", provider}
+		method := wire.Object{"id": "login-" + provider, "name": name, "description": description, "type": "terminal", "args": args}
 		if registry {
-			method["_meta"] = wire.Object{"terminal-auth": wire.Object{"command": command, "args": args, "label": login.name}}
+			method["_meta"] = wire.Object{"terminal-auth": wire.Object{"command": command, "args": args, "label": name}}
 		}
 		methods = append(methods, method)
 	}
@@ -844,18 +878,5 @@ func rpcToolResult(id, text, child string, failed bool) wire.Object {
 }
 
 func rpcToolKind(name string) string {
-	switch name {
-	case "read":
-		return "read"
-	case "write", "edit":
-		return "edit"
-	case "bash", "codemode":
-		return "execute"
-	case "tool_search":
-		return "search"
-	case "agent":
-		return "think"
-	default:
-		return "other"
-	}
+	return cmp.Or(official().byName[name].Access.Kind, "other")
 }

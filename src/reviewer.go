@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/miantiao-me/ada/plugins"
 	"github.com/miantiao-me/ada/src/wire"
 )
 
@@ -79,14 +80,7 @@ func (s Scope) countReviewBlock(blocked bool) reviewBlockCount {
 
 func defaultReviewModel(c Config) string {
 	provider, _ := SplitModel(c.Model)
-	preferred := map[string]string{
-		"anthropic":  "claude-sonnet-5-5",
-		"opencode":   "claude-sonnet-5-5",
-		"openrouter": "anthropic/claude-sonnet-5-5",
-		"openai":     "gpt-6.1-terra",
-		"google":     "gemini-flash-latest",
-		"deepseek":   "deepseek-flash",
-	}[provider]
+	preferred := defaults.Providers[provider].Review
 	if preferred != "" {
 		p := providerConfig(c, provider)
 		if model, present := p.Models[preferred]; present && supportedWireAPI(cmp.Or(model.API, p.API)) {
@@ -102,7 +96,7 @@ func (k *Kernel) review(ctx context.Context, s Scope, call wire.Block) reviewDec
 	session.Model = cmp.Or(s.sessionModel, session.Model)
 	ref := canonicalModelRef(s.Config, cmp.Or(configured, defaultReviewModel(session)))
 	meta := ModelDetails(s.Config, ref)
-	typed := decisionAPI(ref, meta.API) != ""
+	typed := plugins.DecisionAPI(ref, meta.API) != ""
 	if configured != "" && (meta.BaseURL == "" || !typed && !supportedWireAPI(meta.API)) {
 		return reviewDecision{reviewUnavailable, fmt.Sprintf("unknown permission review model %q", configured)}
 	}
@@ -147,21 +141,6 @@ func (k *Kernel) review(ctx context.Context, s Scope, call wire.Block) reviewDec
 	return second
 }
 
-func decisionAPI(ref, api string) string {
-	switch api {
-	case "typesafe-system-one", "decisions":
-		return api
-	}
-	provider, model := SplitModel(ref)
-	if provider == "typesafeai" && (model == "jev" || strings.HasPrefix(model, "jev-")) {
-		return "typesafe-system-one"
-	}
-	if provider == "openrouter" && (strings.HasPrefix(model, "typesafe/jev-") || model == "~typesafe/jev-latest") {
-		return "decisions"
-	}
-	return ""
-}
-
 func (k *Kernel) reviewChoice(ctx context.Context, s Scope, ref, policy, transcript string) reviewDecision {
 	request := wire.Object{
 		"state": wire.Object{"transcript": transcript},
@@ -181,7 +160,7 @@ func (k *Kernel) reviewChoice(ctx context.Context, s Scope, ref, policy, transcr
 	if err != nil {
 		return reviewDecision{reviewUnavailable, "the decision model failed: " + firstLine(s.redact(err.Error()), 200)}
 	}
-	switch res.Choice {
+	switch res.Answers["permission"] {
 	case "allow":
 		return reviewDecision{outcome: reviewAllowed}
 	case "deny":
@@ -191,23 +170,6 @@ func (k *Kernel) reviewChoice(ctx context.Context, s Scope, ref, policy, transcr
 	default:
 		return reviewDecision{reviewUnavailable, "the decision model gave no verdict"}
 	}
-}
-
-func decodeDecision(data []byte) (wire.Response, error) {
-	var response struct {
-		Answers struct{ Permission struct{ Type, Choice string } }
-		Usage   struct {
-			Input  int `json:"input_tokens"`
-			Output int `json:"output_tokens"`
-			Cost   float64
-		}
-		Error any
-	}
-	if json.Unmarshal(data, &response) != nil || response.Error != nil || response.Answers.Permission.Type != "choice" {
-		return wire.Response{}, errors.New("invalid decision response")
-	}
-	return wire.Response{Choice: response.Answers.Permission.Choice, InputTokens: response.Usage.Input,
-		OutputTokens: response.Usage.Output, Cost: response.Usage.Cost}, nil
 }
 
 func parseReview(reply string) reviewDecision {

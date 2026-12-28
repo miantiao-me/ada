@@ -13,9 +13,15 @@ export const Route = createFileRoute("/")({
   component: Home,
 })
 
+const profiles = [
+  { name: "tiny", description: "Answer from the text you supply. Start with a short prompt and no tools.", task: "Explain recursion in one sentence" },
+  { name: "coding", description: "Edit files, run tests and delegate a question to a research agent.", task: "Fix the failing test and rerun it" },
+  { name: "research", description: "Read files and search the web for evidence. Keep the workspace read-only.", task: "Compare the proposals in notes/" },
+]
+
 const examples = [
   {
-    label: "ADE", hash: "acp",
+    label: "Editor", hash: "acp",
     icon: "┌─┬────┐\n│ │ <> │\n└─┴────┘",
     description: "Connect over ACP to review edits and approve commands in your editor.",
     code: '{"command": "ada", "args": ["acp"]}',
@@ -41,13 +47,26 @@ function Home() {
       <section className="hero">
         <div className="intro">
           <h1><span>Headless</span><br />Agent<span className="cursor" aria-hidden="true" /></h1>
-          <p>Research a question, organize files or write code. Run Ada locally from your shell or connect your app.</p>
+          <p>Compare documents, fix code or automate a review from your terminal or editor. Choose which tools Ada can use for each task.</p>
           <Install />
           <Link className="start" to="/docs/$slug" params={{ slug: "getting-started" }} hash="first-run">
             Connect a model <span aria-hidden="true">→</span>
           </Link>
         </div>
         <div className="illustration" dangerouslySetInnerHTML={{ __html: machine }} />
+      </section>
+      <section className="examples" aria-labelledby="profiles">
+        <div className="section-head">
+          <h2 id="profiles">Agent profiles</h2>
+          <Link to="/docs/$slug" params={{ slug: "tasks" }} hash="profiles-and-workspaces">Profile guide <span aria-hidden="true">→</span></Link>
+        </div>
+        <div className="examples-grid">
+          {profiles.map(({ name, description, task }) => <div className="example" key={name}>
+            <h3>{name}</h3>
+            <p>{description}</p>
+            <Snippet code={`ada --profile ${name} -p "${task}"`} label={name + " example"} />
+          </div>)}
+        </div>
       </section>
       <section className="examples" aria-labelledby="integrations">
         <div className="section-head">
@@ -71,7 +90,7 @@ function Home() {
     <footer className="wrap">
       <div className="footer-links">
         <a href={site.repo + "/releases"}>Releases{site.version !== "dev" && " · " + site.version}</a>
-        <a href={site.repo + "/blob/master/LICENSE"}>MIT License</a>
+        <a href={site.repo + "/blob/main/LICENSE"}>MIT License</a>
         <a href="#top">Back to top <span aria-hidden="true">↑</span></a>
       </div>
       <HalftoneLogo />

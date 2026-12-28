@@ -34,12 +34,12 @@ export interface TaskOptions {
   budget_usd?: number
 }
 export type SubscriptionEvent =
-  | { type: "task"; sessionId: string; state: "running" | "waiting_permission" | "completed" | "budget" | "cancelled" | "failed" }
+  | { type: "task"; sessionId: string; state: "running" | "waiting_permission" | "waiting_input" | "waiting" | "completed" | "budget" | "cancelled" | "failed" }
   | { type: "update"; sessionId: string; update: { sessionUpdate: string; [key: string]: unknown } }
 export interface HostTool {
   description: string
   inputSchema?: Record<string, unknown>
-  execute(input: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal }): unknown
+  execute(input: Record<string, unknown>, context: { sessionId: string; executionId: string; signal: AbortSignal }): unknown
 }
 export interface AdaOptions {
   tools?: Record<string, HostTool>
@@ -50,6 +50,7 @@ export interface AdaOptions {
   save?: boolean
   model?: string
   mode?: Mode
+  onQuestion?: (request: { sessionId: string; questions: { question: string; options?: string[]; recommended?: string; multiple?: boolean }[]; server?: string; elicitation?: unknown }, signal: AbortSignal) => Record<string, unknown> | Promise<Record<string, unknown>>
   onPermission?: (request: PermissionRequest) => boolean | Promise<boolean>
 }
 export interface SessionOptions { cwd?: string; model?: string }
@@ -58,7 +59,13 @@ export interface Session {
   readonly id: string
   readonly interrupted: boolean
   prompt(text: string, options?: PromptOptions): AsyncIterableIterator<AdaEvent>
-  steer(text: string): Promise<void>
+  steer(text: string): Promise<string>
+  interrupt(text: string): Promise<string>
+  followUp(text: string): Promise<string>
+  withdraw(messageId: string): Promise<void>
+  inputStatus(messageId: string): Promise<string>
+  fork(eventId?: string, summary?: boolean): Promise<Session>
+  clone(): Promise<Session>
   recover(options?: PromptOptions): AsyncIterableIterator<AdaEvent>
   export(format?: "markdown" | "json" | "html"): Promise<string>
   cancel(): void

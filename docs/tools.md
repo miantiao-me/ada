@@ -1,7 +1,12 @@
 # Tools
 
+Type `/tools` during a conversation to see which tools are available. Your [profile](tasks.md#profiles-and-workspaces) and [plugin settings](plugins.md#official-plugins) determine the list. Ada can discover more tools as it needs them or [combine calls with Codemode](codemode.md).
+
 | Tool | What it does |
 | --- | --- |
+| `ask_user` | Ask one or more [questions](tasks.md#questions-and-waits) with choices or free text. |
+| `wait_for` | Pause a saved task for a reply or a specified time. |
+| `agent_message` | Send progress or a question from a sub-agent to its parent. |
 | `read` | read a text file, a directory listing, or an image |
 | `write`, `edit` | create or overwrite a file; replace an exact string. Both can be [rewound](rewind.md) |
 | `bash` | run a command (in the sandbox when it's on; `write_paths` names other directories it writes to); `run_in_background` for dev servers and watchers |
@@ -10,37 +15,34 @@
 | `glob` | find files by glob, newest first, respecting `.gitignore` |
 | `web_fetch` | fetch a URL as Markdown, text or an image |
 | `web_search` | search the web |
+| `history_search` | find earlier messages on this session branch |
+| `list_mcp_resources`, `read_mcp_resource` | list or read resources from configured [MCP servers](mcp.md) |
 | `agent` | start a [sub-agent](subagents.md) |
 | `tool_search`, `codemode` | find more tools; run a script that chains tool calls (see [Codemode](codemode.md)) |
 
 `grep` and `glob` are built in, so they work the same everywhere without `rg`. They skip `.git` and credential stores.
 
-Calls the model makes in one step run in parallel, with one exception: a call that touches a file an earlier `write` or `edit` in the same step changes waits for it. That covers a `read`, `write` or `edit` of the same file, and any `grep`, `glob`, `bash`, `codemode` or `agent` call. Two edits of one file never race, and a `read` placed after an edit sees it.
+Independent calls in one model step can run in parallel. Ada orders conflicting file operations, calls to the same MCP server and operations on the same background handle. A `read` after an `edit` sees the change. A workspace-wide search waits for earlier file writes.
 
 ## Long output
 
-A result longer than about 30 KB is saved whole to `<data dir>/tool-output/<session>/` and the model sees its beginning and end, cut at whole lines, with the file's path. It can then page through the rest with `read` (offset and limit) or search it with `grep`. Shell output keeps more of its end, where errors and the exit code are. Saved outputs are removed once their session has been idle for 14 days.
+In a saved session, Ada writes direct tool results longer than about 30 KB to `<data dir>/tool-output/<session>/` when possible. The model sees the beginning and end of the result and the path to the saved file. It can page through the rest with `read` (offset and limit) or search it with `grep`. Shell output keeps more of its end, where errors and the exit code are. Saved outputs are removed once their session has been idle for 14 days.
+
+With `--no-save` and for nested calls, Ada shortens long text without writing a separate file. [Codemode](codemode.md) receives structured MCP data before the audit preview is shortened.
 
 `read` itself stops at about 30 KB of whole lines and says which `offset` to continue from.
 
 ## Context
 
-Before each model call, ada estimates the request's size: the provider's count for the last call, plus what was added since. When it crosses the compaction point, the conversation is summarized. The compaction point is `compact_threshold`, or 85% of the model's context window after room for the reply, whichever is lower.
+As a conversation fills the model's context window, Ada summarizes older messages and keeps recent turns and tool results. Use `/compact` to summarize early, or give it a focus such as `/compact retain decisions and unresolved issues`. Ask Ada to search earlier messages if a detail is missing.
 
-A compaction keeps the most recent messages verbatim (up to about 20k tokens, and at least the last model turn and its results) and replaces the rest with a summary. The summary carries forward:
+You can lower `compact_threshold` in [configuration](configuration.md) to summarize sooner. Ada may summarize earlier for a model with a smaller context window.
 
-- the user's own messages, verbatim (the last 8, each up to 4 KB);
-- the files read and changed so far;
-- tools found with `tool_search`, which stay callable.
+## When a task stops
 
-Usually the summary request reuses the cached conversation, so it costs little. When the conversation is too large to resend, ada summarizes a shortened transcript instead, with tool output cut. If the provider still rejects a request as too long for the model's window, ada compacts and retries the request, at most twice per turn.
-
-Other recoveries in the loop:
-
-- **Cut-off replies.** A reply that hits the output limit (`max_tokens`) is continued, and the limit is raised to the model's own for the rest of the turn. A tool call cut off mid-way is not run; the model is asked to re-issue it in smaller pieces. A reply that spent the whole limit on reasoning lowers the reasoning effort one level. Three cut-offs in a row end the turn.
-- **Empty replies.** An empty reply is answered once with a request to continue.
-- **Repeated failures.** A call that fails a second time with the same tool and input is flagged to the model. On the fourth failure the turn stops (a sub-agent writes its report first).
-- **Provider errors.** Rate limits, overload and server errors are retried up to 8 times. The wait follows the provider's `Retry-After` when it sends one, and otherwise doubles from 1 s (up to 60 s), with jitter.
+- **The reply was cut short.** Ada tries to continue. Incomplete tool calls are discarded. Try splitting a long request into smaller tasks if the reply keeps reaching its limit.
+- **A tool keeps failing.** Check the last error, the file path and the tool's permissions. Correct the problem and continue with `ada -c`.
+- **The provider is busy.** Ada retries temporary failures. Check your [plan limits](providers.md#subscriptions) or [switch models](providers.md#switching-models) if retries fail.
 
 ## Web
 

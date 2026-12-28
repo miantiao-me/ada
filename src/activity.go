@@ -132,7 +132,10 @@ func (k *Kernel) finishActivity(id string) {
 }
 
 func (k *Kernel) AttachSession(id string) { k.track(id, "", "idle", "") }
-func (k *Kernel) DetachSession(id string) { k.track(id, "", "", "") }
+func (k *Kernel) DetachSession(id string) {
+	k.clearGrants(id)
+	k.track(id, "", "", "")
+}
 
 func (k *Kernel) waitingForPermission(id string, delta int) {
 	owner, err := k.activityOwner()

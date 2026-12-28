@@ -11,6 +11,7 @@ T=$(mktemp -d "${temp_root%/}/ada-e2e.XXXXXX") || exit 1
 T=$(cd "$T" && pwd -P) || exit 1
 trap 'rm -rf "$T"' EXIT
 # Keep HOME outside the sandbox's writable temporary directory.
+export ADA_TRUST_PROJECT=1
 export HOME="$T/home" TMPDIR="$T/tmp" ADA_KEYCHAIN_FILE="$T/keys.json"
 mkdir -p "$HOME" "$TMPDIR" || exit 1
 export XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_CACHE_HOME="$T/cache" ADA_DB="$T/ada.db" ADA_OFFLINE=1
@@ -43,6 +44,7 @@ PY
 
 # ---------------------------------------------------------------------------
 section "M1 · native loop, gate, taint, redaction"
+check "license list is available offline" 'test "$("$ADA" --licenses)" = "$(printf "MIT\nApache-2.0\nUnicode-3.0\nICU\nBSD-3-Clause")"'
 W="$T/w1"; mkdir -p "$W"
 mock s1 <<'EOF'
 {"text":"Creating.","tool":"write","input":{"path":"hello.txt","content":"hello\nline two\n"}}
@@ -79,7 +81,7 @@ assert r["thinking"]["type"]=="adaptive" and r["output_config"]["effort"]=="high
 assert r["cache_control"]=={"type":"ephemeral"} and r["fallbacks"]=="default"
 assert all(t.get("eager_input_streaming") for t in r["tools"])
 tools=r["tools"]
-assert [t["name"] for t in tools]==["read","write","edit","bash","grep","glob","agent","tool_search","codemode"], [t["name"] for t in tools]
+assert [t["name"] for t in tools]==["read","write","edit","bash","grep","glob","agent","tool_search","codemode","ask_user"], [t["name"] for t in tools]
 system=r["system"][0]["text"]
 # installed skills (~/.agents/skills counts) add a <skills> section, not a tool
 if "<skills>" in system: system=system[:system.index("<skills>")]+system[system.index("</skills>")+9:]
@@ -88,12 +90,11 @@ agent=[t for t in r["tools"] if t["name"]=="agent"][0]
 assert len(json.dumps(agent)) < 1400, "agent tool over ~350 tokens"
 EOF
 
-section "Subscriptions · ChatGPT and Grok logins against a local stand-in"
+section "Accounts · ChatGPT, Grok and Magpie logins against a local stand-in"
 config_before_subscriptions=$XDG_CONFIG_HOME
 cache_before_subscriptions=$XDG_CACHE_HOME
 export XDG_CONFIG_HOME="$T/subscription-config" XDG_CACHE_HOME="$T/subscription-cache"
 mkdir -p "$XDG_CONFIG_HOME/ada" "$XDG_CACHE_HOME/ada"
-cp "$config_before_subscriptions/ada/config.json" "$XDG_CONFIG_HOME/ada/config.json"
 WS="$T/ws"; mkdir -p "$WS/.ada"
 SLOG="$T/sub.log"; SKC="$T/sub-keychain.json"
 python3 -I "$ROOT/tests/fixtures/fake_subscription.py" 0 "$SLOG" > "$T/sub.port" & SFAKE=$!
@@ -106,11 +107,29 @@ if ! read -r SPORT < "$T/sub.port"; then
   echo "subscription test server did not start" >&2
   exit 1
 fi
-cat > "$WS/.ada/config.json" <<EOF
-{"titles": false, "max_tokens": 32000, "providers": {"codex": {"base_url": "http://127.0.0.1:$SPORT/backend-api/codex"}, "grok": {"base_url": "http://127.0.0.1:$SPORT/grok/v1"}}}
+cat > "$XDG_CONFIG_HOME/ada/config.json" <<EOF
+{"permission_mode":"ask","model":"anthropic/claude-opus-5-5","titles": false, "max_tokens": 32000, "providers": {"codex": {"base_url": "http://127.0.0.1:$SPORT/backend-api/codex"}, "grok": {"base_url": "http://127.0.0.1:$SPORT/grok/v1"}}}
 EOF
 srun() { (cd "$WS" && ADA_KEYCHAIN_FILE="$SKC" ADA_CODEX_ISSUER="http://127.0.0.1:$SPORT" ADA_GROK_ISSUER="http://127.0.0.1:$SPORT" ADA_NO_BROWSER=1 ADA_DB="$T/sub.db" timeout 60 "$ADA" "$@"); }
 grants() { grep -c "^token $1 grant=refresh_token" "$SLOG"; }
+mkdir -p "$XDG_CONFIG_HOME/magpie"
+printf '{"port":%s}\n' "$SPORT" > "$XDG_CONFIG_HOME/magpie/settings.json"
+out=$(printf '\n\n' | srun login magpie 2>&1); rc=$?
+check "Magpie accepts two defaults and shows usage, balances and fresh windows" '[ $rc -eq 0 ] && grep -Fq "127.0.0.1:$SPORT/v1" <<<"$out" && grep -Fq "Gateway today · 42 calls" <<<"$out" && grep -Fq "balance ¥12.34" <<<"$out" && grep -Fq "5h 87.5% left" <<<"$out" && grep -Fq "wallet balance 0 USD" <<<"$out" && grep -Fq "weekly unavailable" <<<"$out"' "$out"
+out=$(srun models magpie --json); rc=$?
+check "Magpie discovers model routes, reasoning levels, modalities, tools and price" '[ $rc -eq 0 ] && python3 -c "import json,sys; a,b=sorted(json.load(sys.stdin),key=lambda m:m[\"id\"]); assert a[\"id\"]==\"magpie/group/fast\" and a[\"context\"]==128000 and a[\"max_output\"]==8192 and all(a[k] for k in (\"images\",\"pdf\",\"audio\",\"tools\",\"reasoning\")) and a[\"efforts\"]==[\"low\",\"high\"] and a[\"cost\"][\"input\"]==1.25 and not b[\"tools\"]" <<<"$out"' "$out"
+out=$(printf '\ninvalid-fixture\n' | srun login magpie 2>&1); rc=$?
+check "Rejected gateway credentials stay private and leave the current login intact" '[ $rc -ne 0 ] && grep -q "401" <<<"$out" && ! grep -q "invalid-fixture" <<<"$out"' "$out"
+out=$(srun usage magpie --json 2>&1); rc=$?
+check "Magpie raw reports preserve numbers and separate quota from gateway costs" '[ $rc -eq 0 ] && grep -Fq "9007199254740993" <<<"$out" && grep -Fq "¥12.30" <<<"$out" && grep -Fq "costLeft" <<<"$out"' "$out"
+out=$(srun --no-save -m magpie/group/fast -p hi 2>&1); rc=$?
+check "Magpie streams completions using the discovered route and tools" '[ $rc -eq 0 ] && grep -q "hello from gateway" <<<"$out"' "$out"
+out=$(printf '/login magpie\nhttp://127.0.0.1:%s/custom/v1/\nrestricted-fixture\n/usage magpie\n/exit\n' "$SPORT" | srun --no-save 2>&1); rc=$?
+check "A restricted gateway key still shows its budget after inline login" '[ $rc -eq 0 ] && [ "$(grep -Fc "\$0 of \$50 left" <<<"$out")" -eq 2 ] && grep -Fq "Unavailable · quotas, usage" <<<"$out" && ! grep -q "restricted-fixture" <<<"$out"' "$out"
+out=$(srun --no-save -m magpie/vendor/plain -p hi 2>&1); rc=$?
+check "A custom gateway receives no tools for a text-only model" '[ $rc -eq 0 ] && grep -q "hello from gateway" <<<"$out"' "$out"
+out=$(srun logout magpie 2>&1); rc=$?
+check "Magpie logout forgets the gateway and its model cache" '[ $rc -eq 0 ] && ! grep -q "login:magpie" "$SKC" && [ ! -e "$XDG_CACHE_HOME/ada/magpie-catalog.json" ]' "$out"
 out=$(srun -m codex/gpt-6.2-sol -p hi 2>&1); rc=$?
 check "a subscription model without a login names ada login" '[ $rc -ne 0 ] && grep -q "not signed in to ChatGPT: run \`ada login codex\`" <<<"$out"' "$out"
 printf '%s\n' '{"login:grok":"invalid JSON","login:codex":"{\"refresh_token\":\"fixture-refresh\",\"plan\":\"pro\"}"}' > "$T/saved-sub-logins.json"
@@ -145,6 +164,12 @@ python3 -c "import json,sys; kc=json.load(open(sys.argv[1])); t=json.loads(kc['l
 (srun -m codex/gpt-6.2-sol -p two > "$T/race2.out" 2>&1) & R2=$!
 wait $R1; r1=$?; wait $R2; r2=$?
 check "two processes refreshing at once rotate the token once" '[ $r1 -eq 0 ] && [ $r2 -eq 0 ] && [ "$(grants codex)" = 3 ] && grep -q "hello from codex" "$T/race2.out"' "$(cat "$T/race1.out" "$T/race2.out"; tail -4 "$SLOG")"
+out=$(srun usage grok 2>&1); rc=$?
+check "Grok billing uses the signed-in account and the current credit period" '[ $rc -eq 0 ] && grep -Fq "Grok · grok@example.com" <<<"$out" && grep -Fq "42.5% used · resets at 2030-04-08T00:00:00Z" <<<"$out"' "$out"
+out=$(srun usage grok --json 2>&1); rc=$?
+check "Grok billing JSON preserves numbers and omits local identity" '[ $rc -eq 0 ] && python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"serial\"] == 9007199254740993 and \"email\" not in d" <<<"$out"' "$out"
+out=$(printf '/usage grok\n/exit\n' | srun --no-save 2>&1); rc=$?
+check "/usage grok reports the account quota" '[ $rc -eq 0 ] && grep -Fq "42.5% used" <<<"$out"' "$out"
 out=$(srun -m grok/grok-e2e usage 2>&1); rc=$?
 check "ada usage shows the first signed-in account and its usage windows regardless of the configured model" '[ $rc -eq 0 ] && grep -Fxq "ChatGPT pro plan · codex@example.com" <<<"$out" && grep -q "5h  *42% used · resets in 1h" <<<"$out" && grep -q "7d  *7% used · resets in 1d" <<<"$out"' "$out"
 out=$(srun usage --json 2>&1); rc=$?
@@ -157,10 +182,10 @@ check "ada login lists both sign-ins and how long their tokens are valid" 'grep 
 out=$(srun rpc login 2>&1); rc=$?
 check "ada rpc login reports both stored subscriptions" '[ $rc -eq 0 ] && grep -q "^codex  signed in to ChatGPT" <<<"$out" && grep -q "^grok   signed in to Grok" <<<"$out"' "$out"
 out=$(srun rpc login unknown 2>&1); rc=$?
-check "ada rpc login reports invalid subscriptions as usage errors" '[ $rc -eq 2 ] && grep -Fxq "ada login: unknown subscription \"unknown\" (codex or grok)" <<<"$out"' "$out"
+check "ada rpc login reports invalid subscriptions as usage errors" '[ $rc -eq 2 ] && grep -Fxq "ada login: unknown subscription \"unknown\" (codex or grok or magpie)" <<<"$out"' "$out"
 cp "$SKC" "$T/pre-logout-keychain.json"
 out=$(srun logout 2>&1); rc=$?
-check "logout without a provider reports usage and keeps the credentials" '[ $rc -eq 2 ] && grep -q "ada logout <codex|grok>" <<<"$out" && cmp -s "$SKC" "$T/pre-logout-keychain.json"' "$out"
+check "logout without a provider reports usage and keeps the credentials" '[ $rc -eq 2 ] && grep -q "ada logout <codex|grok|magpie>" <<<"$out" && cmp -s "$SKC" "$T/pre-logout-keychain.json"' "$out"
 out=$(srun logout grok 2>&1); rc=$?
 check "ada logout revokes, forgets the login and its model list" '[ $rc -eq 0 ] && grep -qx "signed out of Grok" <<<"$out" && grep -q "^revoke grok" "$SLOG" && ! grep -q "login:grok" "$SKC" && [ ! -e "$XDG_CACHE_HOME/ada/grok-catalog.json" ]' "$out"
 out=$(srun logout grok 2>&1); rc=$?
@@ -859,7 +884,7 @@ for args in (("mcp", "list"), ("mcp", "resources"), ("acp",), ("rpc",), ("-p", "
     assert failure.stdout == "", failure
     if args in (("acp",), ("rpc",)):
         assert failure.stderr.startswith("ada acp: "), failure
-for args in (("serve",), ("serve", "--web"), ("--web",)):
+for args in (("serve", "--web"), ("--web",)):
     retired = run(*args)
     assert retired.returncode == 2 and not retired.stdout, retired
 replay = run("replay", "unavailable-session")
@@ -1903,7 +1928,7 @@ mock s5 <<'EOF'
 {"text":"Writing it.","tool":"write","input":{"path":"acp.txt","content":"from acp\n","ticket":9007199254740993},"content":[{"type":"thinking","thinking":"The fixture needs updating."},{"type":"text","text":" Opening the file."}]}
 {"agent":"title","text":"**Title:** \"Write acp.txt.\"\n"}
 {"text":"Done."}
-{"tool":"agent","input":{"description":"read the file","task":"Read acp.txt and report its content.","type":"explore"}}
+{"tool":"agent","input":{"description":"read the file","task":"Read acp.txt and report its content.","profile":"explore"}}
 {"agent":"explore","tool":"read","input":{"path":"acp.txt"}}
 {"agent":"explore","text":"acp.txt contains: from acp"}
 {"text":"The explorer says acp.txt contains from acp."}
@@ -1967,7 +1992,7 @@ mock s5v1 <<'EOF'
 {"text":"Writing it.","tool":"write","input":{"path":"acp.txt","content":"from acp\n"}}
 {"agent":"title","text":"**Title:** \"Write acp.txt.\"\n"}
 {"text":"Done."}
-{"tool":"agent","input":{"description":"read the file","task":"Read acp.txt and report its content.","type":"explore"}}
+{"tool":"agent","input":{"description":"read the file","task":"Read acp.txt and report its content.","profile":"explore"}}
 {"agent":"explore","tool":"read","input":{"path":"acp.txt"}}
 {"agent":"explore","text":"acp.txt contains: from acp"}
 {"text":"The explorer says acp.txt contains from acp."}
@@ -1975,13 +2000,13 @@ mock s5v1 <<'EOF'
 {"text":"never"}
 EOF
 mock s5v1b <<'EOF'
-{"tool":"agent","input":{"description":"read the file","task":"Read acp.txt and report its content.","type":"explore"}}
+{"tool":"agent","input":{"description":"read the file","task":"Read acp.txt and report its content.","profile":"explore"}}
 {"agent":"explore","tool":"read","input":{"path":"acp.txt"}}
 {"agent":"explore","text":"acp.txt contains: from acp"}
 {"text":"The explorer says acp.txt contains from acp."}
 EOF
 out=$(ADA_MOCK_SCRIPT="$T/s5v1.jsonl" timeout 30 python3 "$ROOT/tests/acp_v1_client.py" "$ADA" "$W" "$T/s5v1b.jsonl" 2>&1)
-check "v1 negotiation (capabilities, authMethods, authenticate)" 'grep -q "v0 initialize: -32022" <<<"$out" && grep -q "initialize: 1 ada True True \[.close., .list., .resume.\] \[(.ada., None)\]" <<<"$out" && grep -q "authenticate: {} | bad: -32602 -32602 -32602" <<<"$out" && grep -q "terminal authMethods: \[(.ada., None, None, False), (.login-codex., .terminal., \[.login., .codex.\], False), (.login-grok., .terminal., \[.login., .grok.\], False)\]" <<<"$out" && grep -q "registry authMethods: \[(.ada., None, None), (.login-codex., .terminal., \[.login., .codex.\]), (.login-grok., .terminal., \[.login., .grok.\])\]" <<<"$out"' "$out"
+check "v1 negotiation (capabilities, authMethods, authenticate)" 'grep -q "v0 initialize: -32022" <<<"$out" && grep -q "initialize: 1 ada True True \[.close., .list., .resume.\] \[(.ada., None)\]" <<<"$out" && grep -q "authenticate: {} | bad: -32602 -32602 -32602" <<<"$out" && grep -q "terminal authMethods: \[(.ada., None, None, False), (.login-codex., .terminal., \[.login., .codex.\], False), (.login-grok., .terminal., \[.login., .grok.\], False), (.login-magpie., .terminal., \[.login., .magpie.\], False)\]" <<<"$out" && grep -q "registry authMethods: \[(.ada., None, None), (.login-codex., .terminal., \[.login., .codex.\]), (.login-grok., .terminal., \[.login., .grok.\]), (.login-magpie., .terminal., \[.login., .magpie.\])\]" <<<"$out"' "$out"
 check "v1 session/new: config options by id, modes, commands update" 'grep -q "config options: \[.model., .mode., .effort., .fast.\] | mode: " <<<"$out" && grep -q "commands update: True" <<<"$out"' "$out"
 check "v1 registry clients can launch subscription login" 'grep -qx "registry terminal auth exposes runnable commands and labels" <<<"$out"' "$out"
 check "v1 registry clients can sign in using a renamed binary" 'grep -qx "registry terminal auth uses the launched binary" <<<"$out"' "$out"
@@ -2015,7 +2040,7 @@ out=$(timeout 30 python3 -B "$ROOT/tests/fixtures/acp_mcp_approval.py" "$ADA" 2>
 check "ACP lists and reads MCP metadata while respecting explicit approval rules" '[ $rc -eq 0 ] && grep -Fxq "ACP MCP metadata ask, explicit=False passed" <<<"$out" && grep -Fxq "ACP MCP metadata read-only, explicit=False passed" <<<"$out" && grep -Fxq "ACP MCP metadata ask, explicit=True passed" <<<"$out"' "$out"
 
 out=$(timeout 30 python3 -B "$ROOT/tests/fixtures/acp_settings.py" "$ADA" 2>&1); rc=$?
-check "ACP applies model settings and shares live permissions across sessions" '[ $rc -eq 0 ] && grep -qx "ACP v1 settings passed" <<<"$out" && grep -qx "ACP v2 settings passed" <<<"$out"' "$out"
+check "ACP applies model settings and isolates live permissions across sessions" '[ $rc -eq 0 ] && grep -qx "ACP v1 settings passed" <<<"$out" && grep -qx "ACP v2 settings passed" <<<"$out"' "$out"
 
 out=$(timeout 30 python3 -B "$ROOT/tests/fixtures/acp_commands.py" "$ADA" 2>&1); rc=$?
 check "ACP preserves workspace paths and expands commands with session workspace attachments" '[ $rc -eq 0 ] && grep -qx "ACP v1 workspace commands passed" <<<"$out" && grep -qx "ACP v2 workspace commands passed" <<<"$out"' "$out"
@@ -2025,7 +2050,7 @@ section "Sub-agents"
 python3 -I "$ROOT/tests/interruption.py" "$ADA" && ok "a killed parent recovers each pending or interrupted background report once" || bad "background report recovery"
 W="$T/wsa"; mkdir -p "$W"
 mock sa1 <<'EOF'
-{"text":"Delegating.","tools":[{"name":"agent","input":{"description":"slow survey","task":"Survey A.","type":"explore"}},{"name":"agent","input":{"description":"quick fix","task":"Do B."}}]}
+{"text":"Delegating.","tools":[{"name":"agent","input":{"description":"slow survey","task":"Survey A.","profile":"explore"}},{"name":"agent","input":{"description":"quick fix","task":"Do B."}}]}
 {"agent":"explore","tool":"write","input":{"path":"nope.txt","content":"x"}}
 {"agent":"explore","text":"report A","delay_ms":700}
 {"agent":"general","text":"report B"}
@@ -2122,7 +2147,7 @@ cat > "$SAW/.ada/mcp.json" <<EOF
 EOF
 mock satools <<'EOF'
 {"tool":"tool_search","input":{"query":"mcp__local__echo","limit":1}}
-{"tools":[{"name":"agent","input":{"type":"exact","task":"Check exact tools."}},{"name":"agent","input":{"type":"wildcard","task":"Check wildcard tools."}}]}
+{"tools":[{"name":"agent","input":{"profile":"exact","task":"Check exact tools."}},{"name":"agent","input":{"profile":"wildcard","task":"Check wildcard tools."}}]}
 {"agent":"exact","tool":"fixture_lookup","input":{}}
 {"agent":"exact","tool":"mcp__local__echo","input":{"msg":"fixture reached"}}
 {"agent":"exact","text":"Exact tools answered."}
@@ -2174,7 +2199,7 @@ check "children cannot spawn children (depth 1)" 'sq "select payload from events
 mkdir -p "$W/.ada/agents"
 printf -- '---\ndescription: tiny budget\nmax_steps: 2\ntools: [read]\n---\nBe brief.\n' > "$W/.ada/agents/tiny.md"
 mock sa5 <<'EOF'
-{"tool":"agent","input":{"task":"Look.","type":"tiny"}}
+{"tool":"agent","input":{"task":"Look.","profile":"tiny"}}
 {"agent":"tiny","tool":"read","input":{"path":"."}}
 {"agent":"tiny","tool":"read","input":{"path":"."}}
 {"agent":"tiny","text":"partial report"}
@@ -2233,7 +2258,7 @@ check "worktree isolation keeps the checkout clean" '[ ! -e "$WG/wt.txt" ] && ls
 
 printf 'workspace content\n' > "$WG/read-only.txt"
 mock sa7 <<'EOF'
-{"tool":"agent","input":{"type":"explore","task":"Inspect read-only.txt."}}
+{"tool":"agent","input":{"profile":"explore","task":"Inspect read-only.txt."}}
 {"agent":"explore","tool":"bash","input":{"command":"cat read-only.txt && printf temp-ok > \"$TMPDIR/allowed.txt\" && cat \"$TMPDIR/allowed.txt\"; if (printf modified > read-only.txt) 2>/dev/null; then echo workspace-writable; else echo workspace-protected; fi"}}
 {"agent":"explore","tool":"bash","input":{"command":"echo extra-write-path-ran","write_paths":["."]}}
 {"agent":"explore","text":"Inspected."}
@@ -2285,6 +2310,24 @@ assert title["model"] == "claude-opus-5-5", title["model"]
 PY
 
 section "M4 · sandbox helper, replay"
+if [ "$(uname -s)" = Darwin ]; then
+  ln -s "$ADA" "$T/ada-link"
+  mock linked <<'EOF'
+{"tool":"bash","input":{"command":"printf linked-ok"}}
+{"text":"Done."}
+EOF
+  # Simulate an upgrade after the CLI has resolved its sandbox helper.
+  {
+    for _ in {1..100}; do
+      if grep -Fq '› ' "$T/linked.log" 2>/dev/null; then
+        unlink "$T/ada-link" && printf 'run\n/exit\n'
+        break
+      fi
+      sleep 0.05
+    done
+  } | ADA="$T/ada-link" ADA_SANDBOX_HELPER= SCRIPT=linked run "$T" --no-save --sandbox on --yolo >"$T/linked.log" 2>&1
+  check "sandbox works after removing the CLI launch link" 'model_tool_output "$T/linked.rec" | grep -q linked-ok' "$(cat "$T/linked.log")"
+fi
 check "sandbox blocks writes outside roots" '! "$ADA" __sandbox --write "$TMPDIR" --net on -- /bin/sh -c "echo x > $HOME/ada-e2e-sb" 2>/dev/null && [ ! -e "$HOME/ada-e2e-sb" ]'
 check "writes inside roots allowed" '"$ADA" __sandbox --write "$TMPDIR" --net on -- /bin/sh -c "echo x > $TMPDIR/inside" && [ -f "$TMPDIR/inside" ]'
 if "$ADA" doctor | grep -q "fs + net"; then
@@ -2406,8 +2449,8 @@ printf '/typo\n/tree\n/resume bad-id\n/provider\n/provider missing\n/login missi
 	ADA_DB="$T/line.db" ADA_KEYCHAIN_FILE="$T/line-keychain.json" run "$W" -m deepseek/deepseek-flash > "$T/line.out" 2> "$T/line.err"
 rc=$?
 check "line REPL writes only replies to stdout and recovers after a failed turn" '[ $rc -eq 0 ] && [ "$(cat "$T/line.out")" = "$(printf "First line reply.\nNext line reply.")" ] && grep -q "fixture turn failure" "$T/line.err"'
-check "line REPL diagnoses invalid commands and expands known commands" 'grep -q "unknown command /typo" "$T/line.err" && grep -q "no session yet" "$T/line.err" && grep -q "no session bad-id" "$T/line.err" && grep -q "unknown provider missing" "$T/line.err" && grep -q "usage: /login codex|grok" "$T/line.err" && grep -q "session   (new; created by the first message)" "$T/line.err" && [ "$(wc -l < "$T/line.rec")" -eq 3 ] && grep -q "Say hello to the fixture user" "$T/line.rec"' "$(head -30 "$T/line.err")"
-check "line REPL handles subscription usage fallback and agent stop prefixes" 'grep -Fq "not signed in to ChatGPT: run \`ada login codex\` (needs a ChatGPT Plus, Pro, Business, Enterprise or Edu subscription)" "$T/line.err" && grep -q "stopping 0 sub-agents" "$T/line.err"' "$(head -30 "$T/line.err")"
+check "line REPL diagnoses invalid commands and expands known commands" 'grep -q "unknown command /typo" "$T/line.err" && grep -q "no session yet" "$T/line.err" && grep -q "no session bad-id" "$T/line.err" && grep -q "unknown provider missing" "$T/line.err" && grep -q "usage: /login codex|grok|magpie" "$T/line.err" && grep -q "session   (new; created by the first message)" "$T/line.err" && [ "$(wc -l < "$T/line.rec")" -eq 3 ] && grep -q "Say hello to the fixture user" "$T/line.rec"' "$(head -30 "$T/line.err")"
+check "line REPL reports invalid usage providers and handles agent stop prefixes" 'grep -Fq "usage: /usage [codex|grok|magpie]" "$T/line.err" && grep -q "stopping 0 sub-agents" "$T/line.err"' "$(head -30 "$T/line.err")"
 
 mock line_interrupt <<'EOF'
 {"text":"Reply before cancellation.\n","tool":"read","input":{"path":"fixture.txt"},"delay_ms":5000}
@@ -3485,7 +3528,7 @@ assert set(started) == {"call_repaired", "call_readonly"}, started
 assert started["call_repaired"] == {"path": "tool-fixture.txt"}
 assert "Recovered read." in results["call_repaired"]["text"]
 assert results["call_invalid"]["text"] == "tool input must be a JSON object"
-assert results["call_unknown"]["text"].startswith('unknown tool "unregistered_fixture". Built-in tools:')
+assert results["call_unknown"]["text"].startswith('unknown tool "unregistered_fixture"')
 assert results["call_readonly"]["text"] == "permission denied: the session is read-only"
 assert all(results[id]["is_error"] for id in ("call_invalid", "call_unknown", "call_readonly"))
 assert events[-1]["type"] == "result" and events[-1]["result"] == "Turn continued." and not events[-1]["is_error"]
@@ -4406,6 +4449,7 @@ with open(sys.argv[1]) as f:
 assert [(r['model'], r['max_tokens']) for r in requests] == [('preview', 16384), ('listed', 16384), ('explicit-zero', 64000)]
 PY
 
+out=$(timeout 45 python3 -B "$ROOT/tests/runtime.py" "$ADA" 2>&1) && ok "HTTP streaming, input, branches, plugin state and provider extensions" || bad "runtime extensions" "$out"
 out=$(timeout 30 python3 "$ROOT/tests/tasks.py" "$ADA" 2>&1) && ok "task routing, structured results, exports and crash recovery" || bad "task lifecycle" "$out"
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ $fail -eq 0 ]

@@ -5,7 +5,7 @@
   font-family: "Archivo Variable";
   font-weight: 100 900;
   font-display: optional;
-  src: url("@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2");
+  src: url("@fontsource-variable/archivo/files/archivo-latin-wght-normal.woff2");
 }
 @font-face {
   font-family: "IBM Plex Mono";
@@ -232,7 +232,9 @@ code, pre { font-family: var(--mono) }
   grid-template-rows: subgrid;
   gap: 1.125rem;
 }
-.example h3 a { display: inline-flex; align-items: center; gap: .875rem; font-size: 2.125rem }
+.examples + .examples { margin-block-start: 2.5rem }
+.example h3 { font-size: 2.125rem }
+.example h3 a { display: inline-flex; align-items: center; gap: .875rem }
 .ascii-icon { white-space: pre; font: .75rem/1 var(--ascii-font); font-size-adjust: none; color: var(--accent) }
 .example p { font-size: .9375rem; line-height: 1.65; color: var(--muted) }
 .example .snippet { container-type: inline-size }
