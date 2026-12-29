@@ -174,6 +174,7 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, opt op
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
 		p.Question = cliQuestion(in, stderr, cancel)
+		client.interactiveQuestions = p.Question != nil
 	}
 	p.Emit = func(u ada.Update) {
 		printMu.Lock()
@@ -229,7 +230,7 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, opt op
 			return outputStatus(stderr, "error:", writeErr)
 		}
 	} else {
-		client.endLine()
+		client.endTurn()
 		if err != nil {
 			fmt.Fprintln(stderr, "ada:", r.Error)
 			return 1

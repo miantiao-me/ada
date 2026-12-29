@@ -2290,7 +2290,7 @@ EOF
   # Simulate an upgrade after the CLI has resolved its sandbox helper.
   {
     for _ in {1..100}; do
-      if grep -Fq '› ' "$T/linked.log" 2>/dev/null; then
+      if grep -Fq '/help for commands' "$T/linked.log" 2>/dev/null; then
         unlink "$T/ada-link" && printf 'run\n/exit\n'
         break
       fi
@@ -3521,7 +3521,7 @@ mock ftext <<'EOF'
 {"text":"Done."}
 EOF
 SCRIPT=ftext; out=$(run "$W" --no-save --yolo -p "read the preview" 2>"$T/ftext.stderr")
-check "one-shot text separates assistant messages and previews parallel tool results" '[ "$out" = "$(printf "I will check.\nDone.")" ] && [ "$(grep "^● read " "$T/ftext.stderr")" = "$(printf "● read preview.txt\n● read missing-preview.txt")" ] && grep -q "^  ⎿ (read)$" "$T/ftext.stderr" && grep -q "^  ⎿ … 2 more lines$" "$T/ftext.stderr" && ! grep -q "fifth line" "$T/ftext.stderr"' "$(cat "$T/ftext.stderr")"
+check "one-shot text separates assistant messages and previews parallel tool results" '[ "$out" = "$(printf "I will check.\nDone.")" ] && [ "$(grep "^● read " "$T/ftext.stderr")" = "$(printf "● read preview.txt\n● read missing-preview.txt")" ] && ! grep -q "^  ⎿ (read)$" "$T/ftext.stderr" && grep -B1 "first line" "$T/ftext.stderr" | grep -qx "● read preview.txt" && grep -q "^  ⎿ … 2 more lines$" "$T/ftext.stderr" && ! grep -q "fifth line" "$T/ftext.stderr"' "$(cat "$T/ftext.stderr")"
 
 section "Harness · streaming file reads"
 W="$T/wread"; mkdir -p "$W"

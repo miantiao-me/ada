@@ -136,6 +136,8 @@ try:
             os.write(master, "北京\x7f\x7f上海\r".encode())
             wait_for(master, display, lambda: b"Fixture reply." in display and marker in display.split(b"Fixture reply.")[-1])
             assert b"Fixture reply." in display, display
+            assert display.count(b"Which city?") == 1, display
+            assert b"ask_user" not in display and b'"answers"' not in display, display
             assert display.split(b"\r\n", 1)[0].endswith("测试".encode()), display
             request = record.read_text()
             assert "测试" in request and "测你哈" not in request, request

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	ada "github.com/miantiao-me/ada/src"
 	"github.com/miantiao-me/ada/src/wire"
 )
@@ -70,6 +71,87 @@ func TestLineOutputSeparatesTextFromActivity(t *testing.T) {
 	}
 }
 
+func TestQuestionPreviewPreservesErrorsAndNoninteractiveOutput(t *testing.T) {
+	var out strings.Builder
+	c := lineClient{out: &out, activity: &out, interactiveQuestions: true}
+	call := ada.Update{Kind: "tool_call", ToolName: "ask_user", ToolID: "q", Text: "Choose"}
+	c.emit(ada.Update{Kind: "text", Text: "Before"})
+	c.emit(call)
+	c.emit(ada.Update{Kind: "tool_result", ToolName: "ask_user", ToolID: "q", Text: "question cancelled", IsError: true})
+	if got := out.String(); got != "Before\n● ask_user\n  ⎿ question cancelled\n" {
+		t.Fatalf("interactive error = %q", got)
+	}
+	out.Reset()
+	c.interactiveQuestions = false
+	c.emit(call)
+	c.emit(ada.Update{Kind: "tool_result", ToolName: "ask_user", ToolID: "q", Text: "waiting"})
+	if got := out.String(); got != "● ask_user Choose\n  ⎿ waiting\n" {
+		t.Fatalf("noninteractive question = %q", got)
+	}
+}
+
+func TestParallelToolPreviewsFollowCallOrder(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		var out strings.Builder
+		c := lineClient{out: &out, activity: &out}
+		c.emit(ada.Update{Kind: "tool_call", ToolID: "a", ToolName: "read", Text: "a.txt"})
+		c.emit(ada.Update{Kind: "tool_call", ToolID: "b", ToolName: "read", Text: "b.txt"})
+		if got := out.String(); got != "● read a.txt\n" {
+			t.Fatalf("running = %q", got)
+		}
+		a := ada.Update{Kind: "tool_result", ToolID: "a", ToolName: "read", Text: "first"}
+		b := ada.Update{Kind: "tool_result", ToolID: "b", ToolName: "read", Text: "second"}
+		if reverse {
+			a, b = b, a
+		}
+		c.emit(a)
+		c.emit(b)
+		c.emit(ada.Update{Kind: "text", Text: "Done"})
+		c.emit(ada.Update{Kind: "turn_end"})
+		if got := out.String(); got != "● read a.txt\n  ⎿ first\n● read b.txt\n  ⎿ second\nDone\n" {
+			t.Fatalf("reverse=%v: %q", reverse, got)
+		}
+	}
+}
+
+func TestRejectedToolDoesNotInterruptRunningPreview(t *testing.T) {
+	var out strings.Builder
+	c := lineClient{out: &out, activity: &out}
+	c.emit(ada.Update{Kind: "tool_call", ToolID: "a", ToolName: "read", Text: "a.txt"})
+	c.emit(ada.Update{Kind: "tool_result", ToolID: "b", ToolName: "bash", Text: "denied", IsError: true})
+	c.emit(ada.Update{Kind: "tool_result", ToolID: "a", ToolName: "read", Text: "first"})
+	if got := out.String(); got != "● read a.txt\n  ⎿ first\n● bash\n  ⎿ denied\n" {
+		t.Fatalf("rejection = %q", got)
+	}
+}
+
+func TestCancelledTurnKeepsCompletedToolPreviews(t *testing.T) {
+	var out strings.Builder
+	c := lineClient{out: &out, activity: &out}
+	c.emit(ada.Update{Kind: "tool_call", ToolID: "a", ToolName: "bash", Text: "slow"})
+	c.emit(ada.Update{Kind: "tool_call", ToolID: "b", ToolName: "read", Text: "b.txt"})
+	c.emit(ada.Update{Kind: "tool_result", ToolID: "b", ToolName: "read", Text: "done"})
+	c.emit(ada.Update{Kind: "turn_end", Text: "cancelled"})
+	c.emit(ada.Update{Kind: "tool_call", ToolID: "a", ToolName: "bash", Text: "next"})
+	if got := out.String(); got != "● bash slow\n● read b.txt\n  ⎿ done\n● bash next\n" {
+		t.Fatalf("across turns = %q", got)
+	}
+}
+
+func TestTerminalActivityStartsOnItsOwnLine(t *testing.T) {
+	var out strings.Builder
+	c := lineClient{tty: true, out: &out, activity: &out}
+	c.emit(ada.Update{Kind: "text", Text: "First"})
+	c.emit(ada.Update{Kind: "thinking", Text: "Checking"})
+	c.emit(ada.Update{Kind: "text", Text: "Second"})
+	c.emit(ada.Update{Kind: "notice", Text: "Update"})
+	c.emit(ada.Update{Kind: "text", Text: "Third"})
+	c.emit(ada.Update{Kind: "agent_status", Depth: 1, Agent: "worker", Text: "Ready"})
+	if got := ansi.Strip(out.String()); got != "First\nChecking\nSecond\n[Update]\nThird\n    worker: Ready\n" {
+		t.Fatalf("terminal output = %q", got)
+	}
+}
+
 func TestLineShowsSessionModelAcrossCommands(t *testing.T) {
 	isolateModelCommandTest(t)
 	t.Setenv("ADA_OFFLINE", "1")
@@ -105,7 +187,7 @@ func TestLineShowsSessionModelAcrossCommands(t *testing.T) {
 	}
 
 	input := filepath.Join(cwd, "input")
-	if err := os.WriteFile(input, []byte("Hello.\n/model\n/status\n/review\n/exit\n"), 0600); err != nil {
+	if err := os.WriteFile(input, []byte("\nHello.\n/model\n/status\n/review\n/exit\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	in, err := os.Open(input)
@@ -116,6 +198,9 @@ func TestLineShowsSessionModelAcrossCommands(t *testing.T) {
 	var reply, activity strings.Builder
 	if code := lineLoop(t.Context(), k, session.ID, options{noSave: true}, in, &reply, &activity); code != 0 || reply.String() != "Ready.\nReviewed.\n" {
 		t.Fatalf("exit %d, reply %q, activity %q", code, reply.String(), activity.String())
+	}
+	if strings.Contains(activity.String(), "› ") {
+		t.Fatalf("unexpected input prompt in script output: %q", activity.String())
 	}
 	if model := k.LastModel(session.ID); model != pinned {
 		t.Errorf("stored model = %q, want command model %q", model, pinned)

@@ -24,6 +24,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 	notice := func(u ada.Update) {
 		client.mu.Lock()
 		defer client.mu.Unlock()
+		client.beforeActivity()
 		printNotice(stderr, u)
 	}
 	unsubscribe := k.SubscribeNotices(notice)
@@ -55,11 +56,15 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 	}
 	const marker = "\x1b[1;32m› \x1b[0m"
 	readLine := func() (string, error) {
-		fmt.Fprint(stderr, marker)
+		if interactive {
+			fmt.Fprint(stderr, marker)
+		}
 		if scan.Scan() {
 			return scan.Text(), nil
 		}
-		fmt.Fprintln(stderr)
+		if interactive {
+			fmt.Fprintln(stderr)
+		}
 		if err := scan.Err(); err != nil {
 			return "", err
 		}
@@ -475,14 +480,15 @@ func providerSelection(cfg ada.Config, arg string) (ada.ProviderInfo, string) {
 }
 
 type lineClient struct {
-	mu            sync.Mutex
-	out, activity io.Writer
-	tty           bool
-	needsNewline  bool
-	thinking      bool
-	markdown      markdownRenderer
-	styles        terminalStyleFilter
-	lastTool      string
+	mu                   sync.Mutex
+	out, activity        io.Writer
+	tty                  bool
+	interactiveQuestions bool
+	needsNewline         bool
+	thinking             bool
+	markdown             markdownRenderer
+	styles               terminalStyleFilter
+	tools                []toolPreview
 }
 
 func newLineClient(out, activity io.Writer) *lineClient {
@@ -509,6 +515,8 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string,
 	defer stop()
 	finished := false
 	started := time.Now()
+	question := cliQuestion(in, c.activity, stop)
+	c.interactiveQuestions = question != nil
 	unsubscribe := k.Subscribe(func(update ada.Update) {
 		if update.SessionID == "" {
 			return
@@ -518,15 +526,16 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string,
 		if !finished && !update.BeforeTurnStart && (update.Kind != "error" || update.ParentSessionID != "") {
 			c.emit(update)
 		} else if update.Kind == "notice" {
+			c.beforeActivity()
 			printNotice(c.activity, update)
 		}
 	})
 	defer unsubscribe()
-	result, err := terminalPrompt(ctx, k, id, ada.Prompt{Text: prompt, Approve: approve, Question: cliQuestion(in, c.activity, stop)})
+	result, err := terminalPrompt(ctx, k, id, ada.Prompt{Text: prompt, Approve: approve, Question: question})
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	finished = true
-	c.endLine()
+	c.endTurn()
 	if err != nil {
 		fmt.Fprintf(c.activity, "\x1b[31merror: %s\x1b[0m\n", ada.Redact(err.Error()))
 	}
@@ -562,16 +571,19 @@ func turnDuration(elapsed time.Duration) string {
 }
 
 func (c *lineClient) endLine() {
-	c.endThinking()
+	c.finishMarkdown()
+	c.stopThinking()
 	if c.needsNewline {
 		fmt.Fprintln(c.out)
 		c.needsNewline = false
 	}
 }
 
-func (c *lineClient) endThinking() {
-	c.finishMarkdown()
-	c.stopThinking()
+// Redirected replies must stay continuous when stderr receives a notice.
+func (c *lineClient) beforeActivity() {
+	if c.tty {
+		c.endLine()
+	}
 }
 
 func (c *lineClient) finishMarkdown() {
@@ -600,6 +612,50 @@ func (c *lineClient) style(text, sgr string) string {
 	return text
 }
 
+type toolPreview struct {
+	session, id    string
+	header, result string
+}
+
+// Show the first call immediately. Later results can arrive in any order.
+func (c *lineClient) flushTools(final bool) {
+	for len(c.tools) > 0 {
+		tool := &c.tools[0]
+		if tool.header != "" {
+			fmt.Fprint(c.activity, tool.header)
+			tool.header = ""
+		}
+		if tool.result == "" && !final {
+			return
+		}
+		fmt.Fprint(c.activity, tool.result)
+		c.tools = c.tools[1:]
+	}
+	c.tools = nil
+}
+
+func (c *lineClient) endTurn() {
+	c.endLine()
+	c.flushTools(true)
+}
+
+func (c *lineClient) resultPreview(u ada.Update) string {
+	body := strings.SplitN(strings.Trim(ada.TaintBody(u.Text), terminalWhitespace), "\n", 4)
+	color := terminalDim
+	if u.IsError {
+		color = "\x1b[31m"
+	}
+	var out strings.Builder
+	for _, line := range body[:min(len(body), 3)] {
+		fmt.Fprintln(&out, c.style("  ⎿ "+lineLabel(line, 140), color))
+	}
+	if len(body) == 4 {
+		overflow := strings.Count(body[3], "\n") + 1
+		fmt.Fprintln(&out, c.style(fmt.Sprintf("  ⎿ … %d more lines", overflow), terminalDim))
+	}
+	return out.String()
+}
+
 func (c *lineClient) emit(u ada.Update) {
 	if u.Depth > 0 {
 		c.agentActivity(u)
@@ -618,7 +674,7 @@ func (c *lineClient) emit(u ada.Update) {
 	case "thinking":
 		if c.tty {
 			if !c.thinking {
-				c.finishMarkdown()
+				c.endLine()
 				fmt.Fprint(c.activity, "\x1b[2;3m")
 				c.thinking = true
 			}
@@ -626,35 +682,38 @@ func (c *lineClient) emit(u ada.Update) {
 		}
 	case "tool_call":
 		c.endLine()
-		fmt.Fprintf(c.activity, "%s %s %s\n", c.style("●", terminalAccent), c.style(u.ToolName, terminalBold), c.style(lineLabel(u.Text, 120), terminalDim))
-		c.lastTool = u.ToolID
+		if c.interactiveQuestions && u.ToolName == "ask_user" {
+			return
+		}
+		header := fmt.Sprintf("%s %s %s\n", c.style("●", terminalAccent), c.style(lineLabel(u.ToolName, 100), terminalBold), c.style(lineLabel(u.Text, 120), terminalDim))
+		c.tools = append(c.tools, toolPreview{session: u.SessionID, id: u.ToolID, header: header})
+		c.flushTools(false)
 	case "tool_result":
-		body, overflow := strings.SplitN(strings.Trim(ada.TaintBody(u.Text), terminalWhitespace), "\n", 4), 0
-		if u.ToolID != c.lastTool {
-			fmt.Fprintln(c.activity, c.style("  ⎿ ("+u.ToolName+")", terminalDim))
+		if c.interactiveQuestions && u.ToolName == "ask_user" && !u.IsError {
+			return
 		}
-		if len(body) == 4 {
-			overflow = strings.Count(body[3], "\n") + 1
-			body = body[:3]
+		c.beforeActivity()
+		result := c.resultPreview(u)
+		for i := range c.tools {
+			tool := &c.tools[i]
+			if tool.session == u.SessionID && tool.id == u.ToolID && tool.result == "" {
+				tool.result = result
+				c.flushTools(false)
+				return
+			}
 		}
-		color := terminalDim
-		if u.IsError {
-			color = "\x1b[31m"
-		}
-		for _, line := range body {
-			fmt.Fprintln(c.activity, c.style("  ⎿ "+lineLabel(line, 140), color))
-		}
-		if overflow > 0 {
-			fmt.Fprintln(c.activity, c.style(fmt.Sprintf("  ⎿ … %d more lines", overflow), terminalDim))
-		}
+		// A rejected call may have no start event.
+		header := fmt.Sprintf("%s %s\n", c.style("●", terminalAccent), c.style(lineLabel(u.ToolName, 100), terminalBold))
+		c.tools = append(c.tools, toolPreview{header: header, result: result})
+		c.flushTools(false)
 	case "notice":
-		c.endThinking()
+		c.beforeActivity()
 		fmt.Fprintln(c.activity, c.style("["+plain(u.Text)+"]", "\x1b[33m"))
 	case "error":
-		c.endThinking()
+		c.beforeActivity()
 		fmt.Fprintln(c.activity, c.style("error: "+plain(u.Text), "\x1b[31m"))
 	case "turn_end":
-		c.endThinking()
+		c.endTurn()
 	}
 }
 
@@ -672,8 +731,10 @@ func (c *lineClient) agentActivity(u ada.Update) {
 		text := fmt.Sprintf("  %s done: %s · %s tokens · $%s", u.Agent, plain(u.Text), ada.HumanTokens(u.TokensIn+u.TokensOut), ada.FormatDecimal(u.Cost, 2))
 		fmt.Fprintln(c.activity, pad+c.style(text, terminalDim))
 	case "agent_status", "notice":
+		c.beforeActivity()
 		fmt.Fprintln(c.activity, pad+c.style("  "+u.Agent+": "+plain(u.Text), terminalDim))
 	case "error":
+		c.beforeActivity()
 		fmt.Fprintln(c.activity, pad+c.style("  "+u.Agent+": error: "+plain(u.Text), "\x1b[31m"))
 	}
 }
