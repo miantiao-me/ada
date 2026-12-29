@@ -116,7 +116,7 @@ code, pre { font-family: var(--mono) }
   color: var(--muted);
   text-wrap: pretty;
 }
-.machine { inline-size: 100% }
+.machine { inline-size: 100%; font-size-adjust: none }
 
 /* AsciiUI terminal frame, with the install methods as its title bar. */
 .terminal {

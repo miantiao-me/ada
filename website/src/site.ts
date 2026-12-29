@@ -13,7 +13,6 @@ export const site = {
   description: "Run Ada in your terminal, editor or CI to compare documents, edit code and run tests with the model and permissions you choose.",
   url,
   installBase: url || sourceInstallBase,
-  // Social preview, 1200×630. Source: og/og.html; regenerate with `npm run og`.
   image: url ? `${url}/og.png` : "",
   repo: "https://github.com/miantiao-me/ada",
   version: /^[0-9]/.test(version) ? `v${version}` : version,

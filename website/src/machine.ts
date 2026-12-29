@@ -29,7 +29,7 @@ function layer(y: number, height: number, top: string, left: string, right: stri
 }
 
 export const machine = `<svg class="machine" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 472"
-  font-family="IBM Plex Mono,monospace" style="font-size-adjust:none" role="img" aria-label="Your editor, shell and CI connect to the same Ada agent">
+  font-family="IBM Plex Mono,monospace" role="img" aria-label="Your editor, shell and CI connect to the same Ada agent">
   <defs>
     ${texture("lid", "·", "#c9bfd8", "#fcfbff")}
     ${texture("case", ":", "#b1a3c7", "#e8e2ef")}

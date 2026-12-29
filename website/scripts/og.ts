@@ -1,38 +1,42 @@
-import { writeFile } from "node:fs/promises"
-import puppeteer from "puppeteer-core"
-import { chrome } from "./chrome.ts"
+import { readFile, writeFile } from "node:fs/promises"
+import { render } from "takumi-js"
 import { wordmark } from "../../assets/brand.ts"
 import { machine } from "../src/machine.ts"
 import { site } from "../src/site.ts"
 
-if (!chrome) {
-  if (site.url || !process.argv.includes("--for-build")) {
-    throw new Error("Install Chrome or Chromium, or set CHROME_BIN to its executable.")
+const address = (site.url || site.repo).replace(/^https?:\/\//, "")
+const html = `<style>
+  .card {
+    --accent: #7842c5;
+    --paper: #faf9f6;
+    width: 100%;
+    height: 100%;
+    padding: 60px;
+    background: var(--paper);
+    color: #201d27;
+    font: 27px "IBM Plex Mono";
   }
-  // A local build doesn't advertise a share image without a public origin.
-  console.log("Share image skipped for this local build.")
-  process.exit(0)
-}
+  .brand svg { width: 100px }
+  .title { margin: 114px 0 150px; font: 100px/.9 VT323 }
+  span { color: var(--accent) }
+  .cursor { display: inline-block; width: .36em; height: .65em; margin-left: .09em; vertical-align: -.045em; background: var(--accent) }
+  .machine { position: absolute; right: 26px; top: 82px; width: 580px }
+</style>
+<div class="card">
+  <div class="brand">${wordmark}</div>
+  <div class="title"><span>Headless</span><br>Agent<span class="cursor"></span></div>
+  <div>${address}</div>
+  ${machine}
+</div>`
 
-const source = new URL("../og/og.html", import.meta.url)
-const output = new URL("../public/og.png", import.meta.url)
-const browser = await puppeteer.launch({
-  executablePath: chrome,
-  pipe: true,
-  defaultViewport: { width: 1200, height: 630, deviceScaleFactor: 1 },
+const png = await render(html, {
+  width: 1200,
+  height: 630,
+  fonts: [
+    await readFile(new URL(import.meta.resolve("@fontsource/vt323/files/vt323-latin-400-normal.woff2"))),
+    await readFile(new URL(import.meta.resolve("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2"))),
+  ],
 })
-try {
-  const page = await browser.newPage()
-  await page.goto(source.href)
-  const address = (site.url || site.repo).replace(/^https?:\/\//, "")
-  await page.$eval(".url", (node, value) => { node.textContent = value }, address)
-  await page.evaluate(async (brand, art) => {
-    document.querySelector(".brand")!.innerHTML = brand
-    document.body.insertAdjacentHTML("beforeend", art)
-    await document.fonts.ready
-  }, wordmark, machine)
-  await writeFile(output, await page.screenshot({ type: "png" }))
-  console.log("Rendered public/og.png")
-} finally {
-  await browser.close()
-}
+
+await writeFile(new URL("../public/og.png", import.meta.url), png)
+console.log("Rendered public/og.png")

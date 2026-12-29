@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
-    "build": "node scripts/models.ts && node scripts/og.ts --for-build && vite build",
+    "build": "node scripts/models.ts && node scripts/og.ts && vite build",
     "preview": "wrangler dev --local",
     "typecheck": "node --input-type=module -e \"import { resolveConfig } from 'vite'; await resolveConfig({}, 'serve')\" && tsc --noEmit",
     "deploy": "npm run build && wrangler deploy",
@@ -22,9 +22,9 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
     "fumadocs-mdx": "^16.1.7",
-    "puppeteer-core": "^26.3.0",
     "shiki": "^4.8.2",
     "tailwindcss": "^4.3.5",
+    "takumi-js": "^2.24.1",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "wrangler": "^4.177.0"
