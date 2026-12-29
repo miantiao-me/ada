@@ -6,6 +6,7 @@ import json
 import os
 import pty
 import select
+import shlex
 import struct
 import subprocess
 import sys
@@ -104,6 +105,51 @@ try:
             wait_for(master, display, lambda: process.poll() is not None)
             assert process.wait(timeout=3) == 0
             assert b"/resume" in display and b"\x1b[?1049h" not in display, display
+        finally:
+            if process.poll() is None:
+                process.kill()
+finally:
+    os.close(master)
+
+# Edit wide characters before submitting, then resume the saved session.
+master, slave = pty.openpty()
+try:
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+    db = Path("terminal session.db").resolve()
+    record = Path("terminal-request.jsonl").resolve()
+    script = Path("terminal-question.jsonl").resolve()
+    script.write_text('{"tool":"ask_user","input":{"question":"Which city?"}}\n{"text":"Fixture reply."}\n')
+    env = dict(os.environ, ADA_MOCK_RECORD=str(record), ADA_MOCK_SCRIPT=str(script))
+    with subprocess.Popen(
+        [program, "--db", str(db), "--read-only"], stdin=slave, stdout=slave, stderr=slave, env=env,
+    ) as process:
+        os.close(slave)
+        try:
+            display = bytearray()
+            marker = "› ".encode()
+            wait_for(master, display, lambda: marker in display)
+            assert marker in display, display
+            display.clear()
+            os.write(master, "测你哈\x7f\x7f试\r".encode())
+            wait_for(master, display, lambda: b"> " in display.split(b"Which city?")[-1] and b"Which city?" in display)
+            assert b"Which city?" in display, display
+            os.write(master, "北京\x7f\x7f上海\r".encode())
+            wait_for(master, display, lambda: b"Fixture reply." in display and marker in display.split(b"Fixture reply.")[-1])
+            assert b"Fixture reply." in display, display
+            assert display.split(b"\r\n", 1)[0].endswith("测试".encode()), display
+            request = record.read_text()
+            assert "测试" in request and "测你哈" not in request, request
+            assert "上海" in request and "北京" not in request, request
+            assert "https://ada.agi.li/" in request
+            os.write(master, b"\x03")
+            wait_for(master, display, lambda: process.poll() is not None)
+            assert process.wait(timeout=3) == 130, display
+            command = shlex.split(display.decode().split("Resume with: ")[-1].splitlines()[0])
+            assert command[:4] == [str(Path(program).resolve()), "--db", str(db), "-s"], display
+            resumed = subprocess.run(
+                [*command, "-i"], input="/exit\n", capture_output=True, text=True, timeout=5, check=True,
+            )
+            assert f"resumed {command[4]} " in resumed.stderr, resumed.stderr
         finally:
             if process.poll() is None:
                 process.kill()

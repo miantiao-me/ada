@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/chzyer/readline"
 	ada "github.com/miantiao-me/ada/src"
 	"github.com/miantiao-me/ada/src/wire"
 	"github.com/muesli/cancelreader"
@@ -101,7 +102,22 @@ func cliApproval(stdin *os.File, activity io.Writer) ada.Approve {
 
 var terminalDialog sync.Mutex
 
-func cliQuestion(stdin *os.File, activity io.Writer) ada.QuestionHandler {
+func terminalEditor(input io.Reader, output io.Writer, prompt string) (*readline.Instance, error) {
+	cfg := &readline.Config{
+		Prompt: prompt, Stdin: io.NopCloser(input), Stdout: output, Stderr: output,
+		DisableAutoSaveHistory: true, EOFPrompt: "\n",
+	}
+	if input == os.Stdin {
+		// readline translates Windows console key events before editing.
+		cfg.Stdin = io.NopCloser(readline.Stdin)
+	} else {
+		// A transient question must not replace the REPL's resize handler.
+		cfg.FuncOnWidthChanged = func(func()) {}
+	}
+	return readline.NewEx(cfg)
+}
+
+func cliQuestion(stdin *os.File, activity io.Writer, cancel context.CancelFunc) ada.QuestionHandler {
 	if stdin == nil || !term.IsTerminal(int(stdin.Fd())) || cliApproval(stdin, activity) == nil {
 		return nil
 	}
@@ -126,7 +142,11 @@ func cliQuestion(stdin *os.File, activity io.Writer) ada.QuestionHandler {
 				<-cancelled
 			}
 		}()
-		scan := bufio.NewScanner(reader)
+		editor, err := terminalEditor(reader, activity, "> ")
+		if err != nil {
+			return nil, err
+		}
+		defer editor.Close()
 		var answers []any
 		for _, item := range wire.Arr(p["questions"]) {
 			q := wire.Obj(item)
@@ -141,8 +161,11 @@ func cliQuestion(stdin *os.File, activity io.Writer) ada.QuestionHandler {
 			if rec := wire.Str(q["recommended"]); rec != "" {
 				fmt.Fprintln(activity, "Suggested:", plain(rec))
 			}
-			fmt.Fprint(activity, "> ")
-			if !scan.Scan() || ctx.Err() != nil || strings.TrimSpace(scan.Text()) == "" {
+			line, err := editor.Readline()
+			if errors.Is(err, readline.ErrInterrupt) {
+				cancel()
+			}
+			if err != nil || ctx.Err() != nil || strings.TrimSpace(line) == "" || len(line) >= bufio.MaxScanTokenSize {
 				return nil, errors.New("question cancelled")
 			}
 			choice := func(v string) string {
@@ -154,13 +177,13 @@ func cliQuestion(stdin *os.File, activity io.Writer) ada.QuestionHandler {
 				return v
 			}
 			if q["multiple"] == true {
-				parts := strings.Split(scan.Text(), ",")
+				parts := strings.Split(line, ",")
 				for i, v := range parts {
 					parts[i] = choice(v)
 				}
 				answers = append(answers, parts)
 			} else {
-				answers = append(answers, choice(scan.Text()))
+				answers = append(answers, choice(line))
 			}
 		}
 		return wire.Object{"answers": answers}, nil

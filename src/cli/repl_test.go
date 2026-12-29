@@ -20,6 +20,7 @@ func TestReplHelpStylesAndAlignsCommands(t *testing.T) {
 		"\x1b[1mcommands\x1b[0m\n  \x1b[36m/help                       \x1b[0m Show commands\n",
 		"\x1b[1magent commands\x1b[0m\n  \x1b[36m/group [任务]               \x1b[0m Group notes\n",
 		"@path attaches a file",
+		"https://ada.agi.li/",
 		"Ctrl+C cancels a turn · Ctrl+D exits",
 	} {
 		if !strings.Contains(help, want) {

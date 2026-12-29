@@ -8,6 +8,7 @@ require (
 	github.com/MoeForge/moejs v0.1.1
 	github.com/bmatcuk/doublestar/v4 v4.10.9
 	github.com/charmbracelet/x/ansi v0.12.2
+	github.com/chzyer/readline v1.5.1
 	github.com/danieljoos/wincred v1.2.3
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/gofrs/flock v0.13.2

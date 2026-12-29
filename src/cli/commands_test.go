@@ -244,6 +244,9 @@ func TestCLIHandlesArgumentsAndSecretsBeforeProviderValidation(t *testing.T) {
 		if code := Run(t.Context(), append([]string{"--db", db}, args...), in, &out, &stderr); code != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), want) {
 			t.Fatalf("%q: exit=%d stdout=%q stderr=%q", args, code, &out, &stderr)
 		}
+		if len(args) == 1 && !strings.Contains(out.String(), "https://ada.agi.li/") {
+			t.Errorf("%q: missing Ada website in help", args)
+		}
 	}
 	if value, err := ada.GetSecret("fixture"); value != "fixture-value" || err != nil {
 		t.Fatalf("failed to store the fixture credential: %v", err)

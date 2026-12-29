@@ -14,13 +14,13 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/chzyer/readline"
 	ada "github.com/miantiao-me/ada/src"
 	"golang.org/x/term"
 )
 
 func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os.File, out, stderr io.Writer) int {
 	client := newLineClient(out, stderr)
-	client.question = cliQuestion(in, stderr)
 	notice := func(u ada.Update) {
 		client.mu.Lock()
 		defer client.mu.Unlock()
@@ -53,20 +53,45 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 		base.PermissionMode = current.PermissionMode
 		return nil
 	}
-	for ctx.Err() == nil {
-		fmt.Fprint(stderr, "\x1b[1;32m› \x1b[0m")
-		if !scan.Scan() {
-			fmt.Fprintln(stderr)
-			if err := scan.Err(); errors.Is(err, bufio.ErrTooLong) {
-				fmt.Fprintln(stderr, "ada: line too long, use --prompt-file - for a longer prompt")
-				return 1
-			} else if err != nil {
-				fmt.Fprintln(stderr, "ada: cannot read prompt from stdin")
-				return 1
-			}
-			return status
+	const marker = "\x1b[1;32m› \x1b[0m"
+	readLine := func() (string, error) {
+		fmt.Fprint(stderr, marker)
+		if scan.Scan() {
+			return scan.Text(), nil
 		}
-		prompt := strings.Trim(scan.Text(), terminalWhitespace)
+		fmt.Fprintln(stderr)
+		if err := scan.Err(); err != nil {
+			return "", err
+		}
+		return "", io.EOF
+	}
+	if tty, ok := stderr.(*os.File); interactive && ok && term.IsTerminal(int(tty.Fd())) {
+		editor, err := terminalEditor(in, stderr, marker)
+		if err != nil {
+			fmt.Fprintln(stderr, "ada:", err)
+			return 1
+		}
+		defer editor.Close()
+		readLine = editor.Readline
+	}
+	for ctx.Err() == nil {
+		line, err := readLine()
+		switch {
+		case errors.Is(err, readline.ErrInterrupt):
+			if command := sessionResumeCommand(k.CWD, opt.db, id); command != "" {
+				fmt.Fprintln(stderr, "Resume with:", command)
+			}
+			return 130
+		case errors.Is(err, io.EOF):
+			return status
+		case errors.Is(err, bufio.ErrTooLong), len(line) >= bufio.MaxScanTokenSize:
+			fmt.Fprintln(stderr, "ada: line too long, use --prompt-file - for a longer prompt")
+			return 1
+		case err != nil:
+			fmt.Fprintln(stderr, "ada: cannot read prompt from stdin")
+			return 1
+		}
+		prompt := strings.Trim(line, terminalWhitespace)
 		if prompt == "" {
 			continue
 		}
@@ -161,7 +186,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 				continue
 			}
 		}
-		if err := client.turn(ctx, k, id, prompt, approve); err != nil && !interactive {
+		if err := client.turn(ctx, k, id, prompt, in, approve); err != nil && !interactive {
 			status = 1
 		}
 	}
@@ -450,7 +475,6 @@ func providerSelection(cfg ada.Config, arg string) (ada.ProviderInfo, string) {
 }
 
 type lineClient struct {
-	question      ada.QuestionHandler
 	mu            sync.Mutex
 	out, activity io.Writer
 	tty           bool
@@ -480,7 +504,7 @@ func terminalPrompt(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt)
 	return k.Prompt(ctx, id, p)
 }
 
-func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string, approve ada.Approve) error {
+func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string, in *os.File, approve ada.Approve) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	finished := false
@@ -498,7 +522,7 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string,
 		}
 	})
 	defer unsubscribe()
-	result, err := terminalPrompt(ctx, k, id, ada.Prompt{Text: prompt, Approve: approve, Question: c.question})
+	result, err := terminalPrompt(ctx, k, id, ada.Prompt{Text: prompt, Approve: approve, Question: cliQuestion(in, c.activity, stop)})
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	finished = true
@@ -850,6 +874,6 @@ func replHelp(commands []ada.Command) string {
 			fmt.Fprintf(&b, "  %s%s%s%s %s\n", terminalAccent, label, padding, terminalReset, description)
 		}
 	}
-	b.WriteString(terminalDim + "@path attaches a file, @path:10-20 attaches a range\nCtrl+C cancels a turn · Ctrl+D exits" + terminalReset)
+	b.WriteString(terminalDim + "@path attaches a file, @path:10-20 attaches a range\nCtrl+C cancels a turn · Ctrl+D exits\n" + websiteURL + terminalReset)
 	return b.String()
 }

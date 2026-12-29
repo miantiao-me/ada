@@ -170,7 +170,10 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, opt op
 	finished := false
 	if format == "text" && p.OnTask == nil {
 		p.Approve = cliApproval(in, stderr)
-		p.Question = cliQuestion(in, stderr)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		p.Question = cliQuestion(in, stderr, cancel)
 	}
 	p.Emit = func(u ada.Update) {
 		printMu.Lock()

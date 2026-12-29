@@ -13,6 +13,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const websiteURL = "https://ada.agi.li/"
+
 type options struct {
 	defaults                                *ada.Config
 	interactive, inline                     bool
@@ -100,6 +102,7 @@ func parse(args []string) (options, error) {
 	}
 	root := &cobra.Command{
 		Use: "ada [flags] [--] [prompt]", Short: "Run a task or read a complete prompt from stdin",
+		Long:    "Run a task or read a complete prompt from stdin.\n\nAda website and documentation: " + websiteURL,
 		Example: "  ada \"Explain this project\"\n  git diff | ada --read-only --json \"Review this diff\"\n  ada -c \"Run the tests\"\n  ada -- help",
 		Args:    cobra.ArbitraryArgs, Run: run, SilenceErrors: true, SilenceUsage: true,
 	}
