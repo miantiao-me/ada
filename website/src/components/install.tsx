@@ -46,12 +46,11 @@ export function Snippet({ code, label }: { code: string; label: string }) {
 export function Install() {
   const base = useInstallBase()
   const prerelease = site.version.includes("-")
-  const brewFlags = prerelease ? "--HEAD " : ""
   const methods = [
     ["Shell", `curl -fsSL ${base}/install.sh | sh`],
     ["PowerShell", `irm ${base}/install.ps1 | iex`],
     ["npm", `npm install -g ada${prerelease ? "@next" : ""}`],
-    ["Homebrew", `brew tap miantiao-me/ada ${site.repo} &&\nbrew install ${brewFlags}miantiao-me/ada/ada`],
+    ["Homebrew", "brew install ada"],
     ["mise", prerelease
       ? `mise use -g 'github:miantiao-me/ada[prerelease=true]@${site.version.slice(1)}'`
       : "mise use -g github:miantiao-me/ada@latest"],

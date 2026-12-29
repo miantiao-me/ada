@@ -37,11 +37,10 @@ Update with `npm install -g ada@latest`. Pin v2 or later in CI, for example `npx
 
 ### Homebrew
 
-On Apple silicon or Linux, add the tap and install Ada.
+macOS (Apple silicon) and Linux
 
 ```sh
-brew tap miantiao-me/ada https://github.com/miantiao-me/ada &&
-brew install miantiao-me/ada/ada
+brew install ada
 ```
 
 Use `brew upgrade ada` to update or `brew uninstall ada` to remove it.
