@@ -51,10 +51,8 @@ export function HalftoneLogo() {
     const box = canvas.parentElement!
     const ctx = canvas.getContext("2d")
     if (!ctx) return
-    const css = getComputedStyle(canvas)
-    const ink = css.color, accent = css.getPropertyValue("--accent").trim()
-    const colors = Array.from({ length: 17 }, (_, i) =>
-      `color-mix(in srgb, ${ink}, ${accent} ${i * 100 / 16}%)`)
+    const scheme = matchMedia("(prefers-color-scheme: dark)")
+    let ink: string, accent: string, colors: string[]
     const motion = matchMedia("(prefers-reduced-motion: no-preference)")
     const image = new Image()
     let dots: Dot[] = []
@@ -130,6 +128,11 @@ export function HalftoneLogo() {
       dots = []
       canvas.hidden = true
       if (!visible || !motion.matches || !image.naturalWidth) return
+      const css = getComputedStyle(canvas)
+      ink = css.color
+      accent = css.getPropertyValue("--accent").trim()
+      colors = Array.from({ length: 17 }, (_, i) =>
+        `color-mix(in srgb, ${ink}, ${accent} ${i * 100 / 16}%)`)
       const { clientWidth: width, clientHeight: height } = box
       const dpr = Math.min(devicePixelRatio, 2)
       canvas.width = Math.round(width * dpr)
@@ -148,6 +151,7 @@ export function HalftoneLogo() {
     resize.observe(box)
     observer.observe(box)
     motion.addEventListener("change", layout)
+    scheme.addEventListener("change", layout)
     canvas.addEventListener("pointermove", move)
     canvas.addEventListener("pointerleave", leave)
     canvas.addEventListener("pointerdown", ripple)
@@ -158,6 +162,7 @@ export function HalftoneLogo() {
       resize.disconnect()
       observer.disconnect()
       motion.removeEventListener("change", layout)
+      scheme.removeEventListener("change", layout)
       canvas.removeEventListener("pointermove", move)
       canvas.removeEventListener("pointerleave", leave)
       canvas.removeEventListener("pointerdown", ripple)

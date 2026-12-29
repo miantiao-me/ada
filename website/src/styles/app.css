@@ -96,7 +96,7 @@ code, pre { font-family: var(--mono) }
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr);
   align-items: center;
   gap: 3%;
-  padding-block: clamp(3rem, 6vw, 6rem);
+  padding-block: clamp(3rem, 5.25vw, 5rem);
 }
 .hero h1 { font-size: clamp(3.5rem, .5rem + 6.6vw, 6.5rem); line-height: .9 }
 .hero h1 span { color: var(--accent) }
@@ -130,14 +130,14 @@ code, pre { font-family: var(--mono) }
   background: var(--surface);
   font: .875rem/1.5 var(--mono);
 }
-.terminal::after {
+.terminal::after, .sample::after {
   content: "";
   position: absolute;
   inset: .35rem -.55rem -.55rem .35rem;
   z-index: -1;
   background: radial-gradient(var(--accent) .75px, transparent 1px) 0 0 / 3px 3px;
 }
-.terminal legend, .terminal input {
+.terminal legend, .terminal input, .visually-hidden {
   position: absolute;
   clip-path: inset(50%);
   inline-size: 1px;
@@ -177,8 +177,8 @@ code, pre { font-family: var(--mono) }
   background: transparent;
   font-size: .875rem;
 }
-.terminal .snippet::before { content: "$" / ""; align-self: baseline; color: var(--accent); font-weight: bold }
-.terminal .snippet code { align-self: baseline; padding-block: .65rem }
+.terminal .snippet::before, .sample .snippet::before { content: "$" / ""; align-self: baseline; color: var(--accent); font-weight: bold }
+.terminal .snippet code, .sample .snippet code { align-self: baseline; padding-block: .65rem }
 .terminal:has([value="PowerShell"]:checked) .snippet::before { content: ">" / "" }
 .copy {
   display: inline-flex;
@@ -214,28 +214,89 @@ code, pre { font-family: var(--mono) }
   .terminal .snippet { padding-inline: .5rem; gap: .375rem }
   .terminal .snippet::before { display: none }
 }
-.start, .section-head a { font: .9375rem/1.5 var(--mono); color: var(--accent) }
+.start, .actions, .section-head a { font: .9375rem/1.5 var(--mono); color: var(--accent) }
 .start { display: inline-block; margin-block-start: 1.625rem }
-.start:hover, .section-head a:hover, .footer-links a:hover { text-decoration: underline; text-underline-offset: .25em }
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem clamp(1rem, 2vw, 2rem);
+  margin-block-start: 2rem;
+}
+.actions a { padding-block: .75rem }
+.actions .primary { padding-inline: 1.125rem; color: var(--paper); background: var(--accent) }
+.actions .primary:is(:focus-visible, :hover) { color: var(--paper); background: var(--ink) }
+.actions a:not(.primary):hover, .start:hover, .section-head a:hover, .footer-links a:hover { text-decoration: underline; text-underline-offset: .25em }
 .section-head { flex-wrap: wrap; padding-block-end: 1.25rem; border-bottom: 1px dashed var(--ink) }
 .section-head h2 { font-size: clamp(2.375rem, 1.5rem + 2.3vw, 3.75rem) }
-.examples-grid {
+.examples {
+  display: grid;
+  grid-template-columns: minmax(17rem, 1fr) minmax(0, 2fr);
+  min-inline-size: 0;
+  column-gap: 5%;
+  padding-block: 2.5rem 3.5rem;
+  border-block-end: 1px dashed var(--line);
+  accent-color: var(--accent);
+}
+.examples label {
+  grid-column: 1;
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  border-block-end: 1px dashed var(--line);
+  padding: .875rem;
+  cursor: pointer;
+  font: clamp(1.5rem, .5rem + 1.8vw, 2.125rem)/1 var(--display);
+  font-size-adjust: ch-width .4;
+}
+.examples input { flex: none; inline-size: 1rem; block-size: 1rem }
+.examples label span { margin-inline-start: auto; visibility: hidden }
+.examples label:has(:checked) { background: var(--tint); color: var(--accent) }
+.examples label:has(:checked) span { visibility: visible }
+.examples label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px }
+.examples label:hover { color: var(--accent) }
+/* Overlap the panels so switching tasks keeps the controls in place. */
+.examples label:not(:has(:checked)) + .sample { visibility: hidden }
+.sample {
+  grid-area: 1 / 2 / 4;
+  position: relative;
+  min-inline-size: 0;
+  border: 1px solid var(--ink);
+  background: var(--surface);
+  font-size: .875rem;
+  line-height: 1.7;
+}
+.sample .snippet {
+  border-block-end: 1px solid var(--ink);
+  padding-inline: 1.25rem;
+  background: var(--tint);
+  font-size: inherit;
+  container-type: inline-size;
+}
+.transcript { padding: 1.25rem; color: var(--muted) }
+.transcript h3 { font-size: 1.5rem; margin-block-end: .75rem }
+.transcript span { color: var(--accent) }
+.transcript p { margin-block-start: .875rem; color: var(--ink); text-wrap: pretty }
+.guides {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  column-gap: 3%;
-  padding-block: 2.125rem 3rem;
-  border-bottom: 1px dashed var(--line);
+  gap: 4%;
+  padding-block: clamp(2rem, 4vw, 3.5rem);
+  border-block-end: 1px dashed var(--line);
 }
-.example {
+.guides a {
   display: grid;
   grid-row: span 2;
   grid-template-rows: auto 1fr;
   grid-template-rows: subgrid;
-  gap: 1.125rem;
+  grid-template-columns: auto 1fr;
+  gap: .875rem;
+  align-items: center;
 }
-.example h3 { font-size: 2.125rem }
-.example .snippet { container-type: inline-size }
-.example code { text-wrap: balance }
+.guides svg { inline-size: 2rem; color: var(--accent) }
+.guides h2 { font-size: 2.25rem }
+.guides span { color: var(--accent) }
+.guides p { grid-column: 1 / -1; align-self: start; font-size: .9375rem; line-height: 1.7; color: var(--muted); text-wrap: pretty }
+.guides a:hover h2 { text-decoration: underline; text-underline-offset: .15em }
 @container (width < 22rem) {
   .snippet .copy { gap: .15rem }
   .snippet .bracket { font-size: .5rem }
@@ -289,11 +350,24 @@ code, pre { font-family: var(--mono) }
   .hero { grid-template-columns: minmax(0, 1fr); gap: 2.25rem; padding-block: 3rem }
   .illustration { inline-size: 100%; max-inline-size: 34rem; justify-self: center }
   .hero h1 { font-size: clamp(3rem, .5rem + 13.5vw, 6.375rem) }
-  .examples-grid { grid-template-columns: minmax(0, 1fr); row-gap: 2rem }
-  .example { gap: .75rem }
+  .examples { grid-template-columns: minmax(0, 1fr); padding-block: 1.5rem 2.5rem }
+  .examples label span { rotate: 90deg }
+  .sample { grid-area: 4 / 1; margin-block-start: 1.5rem }
+  .sample .snippet, .transcript { padding-inline: .875rem }
+  .guides { grid-template-columns: minmax(0, 1fr); gap: 2rem }
+  .guides a { gap: .625rem }
+  .guides p { max-inline-size: 62ch }
   .integrations a:first-child { flex-basis: 100% }
 }
+@media (width < 40rem) {
+  .home-nav { display: none }
+}
 @media (width < 26rem) {
+  .actions { font-size: .8125rem; column-gap: .75rem }
+  .actions .primary { padding-inline: .75rem }
+  .sample .snippet { flex-wrap: wrap; gap: 0 .5rem }
+  .sample .snippet code { flex: 1 1 85% }
+  .sample .copy { margin-inline-start: auto }
   .bar nav, .section-head a { font-size: .8125rem }
   .brand { inline-size: 3.75rem }
   .section-head { gap: .5rem }

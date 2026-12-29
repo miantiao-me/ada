@@ -60,15 +60,15 @@ export const machine = `<svg class="machine" xmlns="http://www.w3.org/2000/svg" 
   ${layer(0, 45, "lid", "case", "vents")}
   <g transform="matrix(1 -.5 1 .5 100 114)">
     <rect x="8" y="8" width="184" height="184" fill="none" stroke="#c1b2d2"/>
-    <g font-size="10.8" stroke-width=".85" stroke="currentColor" fill="currentColor">
-      ${logo.map((line, i) => `<text x="12" y="${58 + 12 * i}">${line.slice(0, 25)}<tspan fill="var(--accent)" stroke="var(--accent)">${line.slice(25)}</tspan></text>`).join("")}
+    <g font-size="10.8" stroke-width=".85" stroke="#201d27" fill="#201d27">
+      ${logo.map((line, i) => `<text x="12" y="${58 + 12 * i}">${line.slice(0, 25)}<tspan fill="#7842c5" stroke="#7842c5">${line.slice(25)}</tspan></text>`).join("")}
     </g>
   </g>
-  <g transform="matrix(1 .5 0 1 116 144)">
-    <rect width="38" height="9" fill="currentColor"/>
-    <rect x="48" width="38" height="9" fill="currentColor"/>
-    <rect x="134" width="9" height="9" fill="currentColor"/>
-    <rect x="155" width="9" height="9" fill="var(--accent)"/>
+  <g transform="matrix(1 .5 0 1 116 144)" fill="#201d27">
+    <rect width="38" height="9"/>
+    <rect x="48" width="38" height="9"/>
+    <rect x="134" width="9" height="9"/>
+    <rect x="155" width="9" height="9" fill="#7842c5"/>
   </g>
   <g transform="matrix(1 -.5 0 1 316 215)" fill="#201a2b" font-size="18">
     <text y="8">|||||||||||||||</text>
