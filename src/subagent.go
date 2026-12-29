@@ -283,11 +283,17 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 		cancel()
 		return failure(ErrBusy)
 	}
+	activity, err := k.activityLocked(k.Store, &childScope.Session)
+	if err != nil {
+		k.mu.Unlock()
+		cancel()
+		return failure(err)
+	}
 	var ticket string
 	if background && !s.replay {
-		var err error
 		ticket, err = k.queueReport(s.Session.ID, child.ID, profile, description)
 		if err != nil {
+			k.advanceSessionLocked(child.ID, nil)
 			k.mu.Unlock()
 			cancel()
 			return failure(err)
@@ -298,7 +304,6 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 		state: agentQueued, background: background, session: child.ID, parentSession: s.Session.ID, parentTurn: s.state, resultPublished: s.toolResultPublished,
 		profile: profile, description: description, promptDriver: s.promptDriver,
 	}
-	activity := k.activityLocked(child.ID)
 	// A blocking client must keep the parent alive until detached descendants report back.
 	if activity.parent == nil {
 		activity.parent = s.activity

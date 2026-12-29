@@ -697,6 +697,10 @@ func TestInstallUpdateBinaryRespectsUmask(t *testing.T) {
 			}
 			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", `umask "$1" && shift && exec "$@"`,
 				"sh", tc.mask, self, "-test.run=^TestInstallUpdateBinaryRespectsUmask$")
+			if testing.CoverMode() != "" {
+				// With umask 0111 the child cannot traverse a directory it creates itself.
+				cmd.Args = append(cmd.Args, "-test.gocoverdir="+t.TempDir())
+			}
 			cmd.Env = append(os.Environ(), destination+"="+target)
 			if output, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("install with umask %s: %v\n%s", tc.mask, err, output)

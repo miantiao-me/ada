@@ -207,7 +207,7 @@ func mentions(s Scope, prompt string) ([]wire.Block, string) {
 		} else {
 			budget = max(160, page-len(textAttachment("path", name, "", 0, 0).Text))
 		}
-		result := env.readPage(context.Background(), cwd, path, path, m.from, limit, budget, s.redact)
+		result := s.readPage(context.Background(), path, path, m.from, limit, budget)
 		if result.IsError {
 			if !info.IsDir() && !strings.HasPrefix(result.Content, "cannot read ") {
 				blocks = append(blocks, binaryAttachment(name, "", size))

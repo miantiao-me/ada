@@ -43,13 +43,18 @@ type Client struct {
 	cmd         *exec.Cmd
 	input       io.WriteCloser
 	ctx         context.Context
-	stop        context.CancelFunc
+	stop        context.CancelCauseFunc
 	closed      chan struct{}
 	writeMu, mu sync.Mutex
 	next        int
-	calls       map[int]chan Object
+	calls       map[int]pendingCall
 	sessions    map[string]*Session
 	listeners   map[int]*inbox
+}
+
+type pendingCall struct {
+	reply  chan Object
+	prompt *inbox
 }
 
 type Session struct {
@@ -61,9 +66,10 @@ type Session struct {
 
 // A slow stream consumer must not prevent the reader from handling approvals.
 type inbox struct {
-	mu    sync.Mutex
-	queue []Object
-	ready chan struct{}
+	mu           sync.Mutex
+	queue        []Object
+	ready        chan struct{}
+	acknowledged bool // Prompt updates start at the ACP reply. Guarded by Client.mu.
 }
 
 func (q *inbox) push(event Object) {
@@ -129,8 +135,8 @@ func New(ctx context.Context, o Options) (*Client, error) {
 	if err = cmd.Start(); err != nil {
 		return nil, err
 	}
-	life, cancel := context.WithCancel(context.Background())
-	c := &Client{opts: o, cmd: cmd, input: input, ctx: life, stop: cancel, closed: make(chan struct{}), calls: map[int]chan Object{}, sessions: map[string]*Session{}, listeners: map[int]*inbox{}}
+	life, cancel := context.WithCancelCause(context.Background())
+	c := &Client{opts: o, cmd: cmd, input: input, ctx: life, stop: cancel, closed: make(chan struct{}), calls: map[int]pendingCall{}, sessions: map[string]*Session{}, listeners: map[int]*inbox{}}
 	go c.read(out)
 	_, err = c.call(ctx, "initialize", Object{"protocolVersion": 2, "capabilities": Object{}, "_meta": Object{"taskEvents": true, "questions": o.OnQuestion != nil, "tools": defs}})
 	if err != nil {
@@ -148,6 +154,10 @@ func (c *Client) send(msg Object) error {
 }
 
 func (c *Client) call(ctx context.Context, method string, params Object) (Object, error) {
+	return c.callWithStream(ctx, method, params, nil)
+}
+
+func (c *Client) callWithStream(ctx context.Context, method string, params Object, prompt *inbox) (Object, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -155,7 +165,7 @@ func (c *Client) call(ctx context.Context, method string, params Object) (Object
 	c.mu.Lock()
 	c.next++
 	id := c.next
-	c.calls[id] = reply
+	c.calls[id] = pendingCall{reply: reply, prompt: prompt}
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.calls, id); c.mu.Unlock() }()
 	if err := c.send(Object{"method": method, "params": params, "id": id}); err != nil {
@@ -165,7 +175,7 @@ func (c *Client) call(ctx context.Context, method string, params Object) (Object
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-c.ctx.Done():
-		return nil, io.EOF
+		return nil, context.Cause(c.ctx)
 	case frame := <-reply:
 		if e, ok := frame["error"].(Object); ok {
 			return nil, fmt.Errorf("ada: %v", e["message"])
@@ -182,21 +192,39 @@ func (c *Client) read(out io.Reader) {
 	decoder.UseNumber()
 	for {
 		var f Object
-		if decoder.Decode(&f) != nil {
+		if err := decoder.Decode(&f); err != nil {
+			c.stop(err)
 			break
 		}
 		method, _ := f["method"].(string)
 		p, _ := f["params"].(Object)
+		// A reply without an ID cannot be attributed to a pending request.
+		if method == "" && f["id"] == nil {
+			if problem, ok := f["error"].(Object); ok {
+				c.stop(fmt.Errorf("ada: %v", problem["message"]))
+			} else {
+				c.stop(errors.New("ada: invalid ACP frame"))
+			}
+			break
+		}
+		if (method == "session/update" || method == "_ada/task") && p == nil {
+			c.stop(errors.New("ada: invalid ACP params"))
+			break
+		}
 		switch method {
 		case "":
 			n, _ := f["id"].(json.Number)
 			id, _ := n.Int64()
 			c.mu.Lock()
-			ch := c.calls[int(id)]
+			call := c.calls[int(id)]
 			delete(c.calls, int(id))
+			// Accept updates in wire order even if the prompt goroutine has not resumed.
+			if call.prompt != nil && f["error"] == nil {
+				call.prompt.acknowledged = true
+			}
 			c.mu.Unlock()
-			if ch != nil {
-				ch <- f
+			if call.reply != nil {
+				call.reply <- f
 			}
 		case "_ada/question", "_ada/tool", "session/request_permission":
 			id, _ := f["id"].(string)
@@ -208,7 +236,8 @@ func (c *Client) read(out io.Reader) {
 				c.handle(ctx, id, method, p)
 			}()
 		case "$/cancel_request":
-			if cancel, ok := handlers.Load(p["requestId"]); ok {
+			id, _ := p["requestId"].(string)
+			if cancel, ok := handlers.Load(id); ok {
 				cancel.(context.CancelFunc)()
 			}
 		case "_ada/task", "session/update":
@@ -216,7 +245,7 @@ func (c *Client) read(out io.Reader) {
 			c.mu.Lock()
 			if method == "session/update" {
 				p["type"] = "update"
-				if s := c.sessions[sid]; s != nil && s.stream != nil {
+				if s := c.sessions[sid]; s != nil && s.stream != nil && s.stream.acknowledged {
 					u, _ := p["update"].(Object)
 					s.stream.push(u)
 				}
@@ -229,15 +258,20 @@ func (c *Client) read(out io.Reader) {
 			c.mu.Unlock()
 		}
 	}
-	c.stop()
+	_ = c.input.Close()
 	_ = c.cmd.Wait()
 }
 
 func (c *Client) handle(ctx context.Context, id, method string, p Object) {
-	var result Object
+	var result any
 	if method == "_ada/question" {
 		if c.opts.OnQuestion != nil {
-			result = c.opts.OnQuestion(ctx, p)
+			// Encode once so an invalid answer still gets a cancellation reply.
+			if answer := c.opts.OnQuestion(ctx, p); answer != nil {
+				if data, err := json.Marshal(answer); err == nil {
+					result = json.RawMessage(data)
+				}
+			}
 		}
 		if result == nil {
 			result = Object{"cancelled": true}
@@ -485,7 +519,7 @@ func (s *Session) prompt(ctx context.Context, text string, task Object, recoverT
 		s.stream = nil
 		c.mu.Unlock()
 	}()
-	_, err := s.request(ctx, "session/prompt", Object{"prompt": []Object{{"type": "text", "text": text}}, "_meta": Object{"task": task, "recover": recoverTask}})
+	_, err := c.callWithStream(ctx, "session/prompt", Object{"sessionId": s.ID, "prompt": []Object{{"type": "text", "text": text}}, "_meta": Object{"task": task, "recover": recoverTask}}, q)
 	if err != nil {
 		return result, err
 	}
@@ -495,7 +529,7 @@ func (s *Session) prompt(ctx context.Context, text string, task Object, recoverT
 		case <-ctx.Done():
 			return result, ctx.Err()
 		case <-c.ctx.Done():
-			return result, io.EOF
+			return result, context.Cause(c.ctx)
 		case <-q.ready:
 			for _, u := range q.drain() {
 				var event Object
@@ -560,7 +594,7 @@ func (s *Session) Close() error {
 }
 
 func (c *Client) Close() error {
-	c.stop()
+	c.stop(io.EOF)
 	_ = c.input.Close()
 	select {
 	case <-c.closed:

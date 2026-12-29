@@ -13,7 +13,17 @@ function parseNumber(_, value, context) {
 }
 
 function encode(value) {
-  return JSON.stringify(value, (_, v) => typeof v === "bigint" ? JSON.rawJSON(v.toString()) : v)
+  const json = JSON.stringify(value, (_, v) => typeof v === "bigint" ? JSON.rawJSON(v.toString()) : v)
+  // Boxed strings and JSON.rawJSON can produce surrogate escapes after the replacer runs.
+  if (json && (!json.isWellFormed() || /\\ud[89a-f]/i.test(json))) {
+    JSON.parse(json, (key, v) => {
+      if (!key.isWellFormed() || (typeof v === "string" && !v.isWellFormed())) {
+        throw new TypeError("ACP strings must contain valid Unicode")
+      }
+      return v
+    })
+  }
+  return json
 }
 
 function rpcError({ message, code, data }) {
@@ -31,17 +41,31 @@ export function createAda(options = {}) {
     }
   }
   const hostCalls = new Map()
-  async function host({ id, params }) {
+  async function host({ id, method, params }) {
     const controller = new AbortController()
     const { signal } = controller
     hostCalls.set(id, controller)
+    let fallback = { isError: true, content: "Host tool failed" }
     try {
-      const result = await options.tools[params.name].execute(params.input, { sessionId: params.sessionId, executionId: params.executionId, signal })
-      if (!signal.aborted) send({ id, result: { content: typeof result === "string" ? result : encode(result ?? null) } })
+      // A cancellation can follow in the same stdout chunk.
+      await Promise.resolve()
+      if (signal.aborted) return
+      let result
+      if (method === "session/request_permission") {
+        fallback = approval("reject")
+        result = await options.onPermission?.(params) === true ? approval("allow") : fallback
+      } else if (method === "_ada/question") {
+        fallback = { cancelled: true }
+        result = await options.onQuestion(params, signal) ?? fallback
+      } else {
+        const value = await options.tools[params.name].execute(params.input, { sessionId: params.sessionId, executionId: params.executionId, signal })
+        result = { content: typeof value === "string" ? value : encode(value ?? null) }
+      }
+      if (!signal.aborted) send({ id, result })
     } catch {
-      if (!signal.aborted) send({ id, result: { isError: true, content: "Host tool failed" } })
+      if (!signal.aborted) send({ id, result: fallback })
     } finally {
-      hostCalls.delete(id)
+      if (hostCalls.get(id) === controller) hostCalls.delete(id)
     }
   }
   const child = spawn(options.binary ?? nativeBinary(), args, {
@@ -88,58 +112,52 @@ export function createAda(options = {}) {
     if (failure) return
     child.stdin.write(encode({ jsonrpc: "2.0", ...frame }) + "\n")
   }
-  function call(method, params) {
+  function call(method, params, turn) {
     if (failure) return Promise.reject(failure)
     const id = ++nextId
     return new Promise((resolve, reject) => {
       send({ id, method, params })
-      pending.set(id, { resolve, reject })
+      pending.set(id, { resolve, reject, turn })
     })
   }
 
-  async function approve({ id, params }) {
-    let optionId = "reject"
-    try {
-      if (await options.onPermission?.(params) === true) optionId = "allow"
-    } catch {
-      // An approval handler failure must never grant permission.
-    }
-    send({ id, result: { outcome: { outcome: "selected", optionId } } })
+  function approval(optionId) {
+    return { outcome: { outcome: "selected", optionId } }
   }
 
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
   lines.on("error", stop)
+  lines.once("close", () => stop(new Error("Ada closed its output stream")))
   lines.on("line", line => {
-    let frame
-    try { frame = JSON.parse(line, parseNumber) } catch (error) { return stop(error) }
+    if (failure) return
+    try { receive(JSON.parse(line, parseNumber)) } catch (error) { stop(error) }
+  })
+  function receive(frame) {
+    if (!frame?.method && frame?.id == null && !frame?.error) throw new Error("Invalid ACP frame")
     if (!frame.method) {
+      if (frame.id == null && frame.error) return stop(rpcError(frame.error))
       const call = pending.get(frame.id)
       pending.delete(frame.id)
       if (frame.error) call?.reject(rpcError(frame.error))
-      else call?.resolve(frame.result)
+      else if (call) {
+        // The same stdout chunk can contain both the acknowledgement and the first updates.
+        if (call.turn) call.turn.acknowledged = true
+        call.resolve(frame.result)
+      }
       return
     }
     if (frame.method === "$/cancel_request") return hostCalls.get(frame.params.requestId)?.abort()
-    if (frame.method === "_ada/question") {
-      const controller = new AbortController()
-      hostCalls.set(frame.id, controller)
-      void Promise.resolve().then(() => options.onQuestion(frame.params, controller.signal))
-        .then(result => send({ id: frame.id, result: result ?? { cancelled: true } }))
-        .catch(() => send({ id: frame.id, result: { cancelled: true } }))
-        .finally(() => hostCalls.delete(frame.id))
-      return
-    }
-    if (frame.method === "_ada/tool") return void host(frame)
+    if (frame.method === "_ada/question" || frame.method === "_ada/tool" || frame.method === "session/request_permission") return void host(frame)
     if (frame.method === "_ada/task") {
       publish({ type: "task", ...frame.params })
       return
     }
-    if (frame.method === "session/request_permission") return void approve(frame)
     if (frame.method !== "session/update") return
     publish({ type: "update", ...frame.params })
     const { sessionId, update } = frame.params
     const turn = turns.get(sessionId)
-    if (!turn || turn.cancelling) return
+    // A resumed session can still deliver the previous prompt's final idle state.
+    if (!turn?.acknowledged || turn.cancelling) return
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
         turn.events.emit("update", { type: "text", text: update.content.text })
@@ -157,7 +175,7 @@ export function createAda(options = {}) {
         if (update.stopReason === "end_turn" && update.background?.length) break
         finish(sessionId, undefined, update.stopReason)
     }
-  })
+  }
 
   const tools = Object.entries(options.tools ?? {}).map(([name, tool]) => ({
     name, description: tool.description, inputSchema: tool.inputSchema ?? { type: "object" },
@@ -229,7 +247,7 @@ export function createAda(options = {}) {
         const updates = on(turn.events, "update", { close: ["end"] })
         signal?.addEventListener("abort", cancel, { once: true })
         try {
-          await call("session/prompt", { sessionId: id, prompt: [{ type: "text", text }], _meta: { task, recover } }).catch(error => {
+          await call("session/prompt", { sessionId: id, prompt: [{ type: "text", text }], _meta: { task, recover } }, turn).catch(error => {
             if (turns.get(id) === turn) finish(id, error)
             throw error
           })

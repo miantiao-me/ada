@@ -29,6 +29,41 @@ func TestBatchSchedulesOnlyIndependentCalls(t *testing.T) {
 	}
 }
 
+func TestClaimsPreserveOrderWhileHooksResolve(t *testing.T) {
+	claims := NewClaims(func(a, b string) bool { return a == b || a == "" || b == "" })
+	claims.Reserve(0, "")
+	claims.Reserve(1, "")
+	claims.Reserve(2, "")
+	unexpected := func() { t.Fatal("independent call blocked") }
+	waits := 0
+	if !claims.Acquire(t.Context(), 2, "file", func() {
+		waits++
+		switch waits {
+		case 1:
+			if !claims.Acquire(t.Context(), 0, "other", unexpected) {
+				t.Fatal("failed to acquire an earlier call")
+			}
+		case 2:
+			if !claims.Acquire(t.Context(), 1, "file", unexpected) {
+				t.Fatal("failed to acquire the conflicting call")
+			}
+		case 3:
+			claims.Release(1)
+		default:
+			t.Fatal("still blocked after the conflicting call finished")
+		}
+	}) || waits != 3 {
+		t.Fatalf("successor waited %d times", waits)
+	}
+	claims.Release(2)
+	claims.Release(0)
+	claims.Reserve(3, "")
+	claims.Release(3) // rejected by the hook
+	if !claims.Acquire(t.Context(), 4, "file", unexpected) {
+		t.Fatal("failed after rejected call")
+	}
+}
+
 func TestChangedAccessCanWaitOrCancel(t *testing.T) {
 	claims := NewClaims(func(a, b string) bool { return a == b })
 	unexpected := func() { t.Fatal("unrelated calls blocked") }

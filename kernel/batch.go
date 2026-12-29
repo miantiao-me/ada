@@ -61,46 +61,69 @@ func (b *Batch) Pending() int { return b.pending }
 // Acquire and Release may be called concurrently by workers in a single batch.
 type Claims[T any] struct {
 	mu        sync.Mutex
-	active    map[int]T
+	entries   map[int]claim[T]
 	changed   chan struct{}
 	conflicts func(T, T) bool
 }
 
+type claim[T any] struct {
+	access T
+	active bool
+}
+
 func NewClaims[T any](conflicts func(T, T) bool) *Claims[T] {
-	return &Claims[T]{active: make(map[int]T), changed: make(chan struct{}), conflicts: conflicts}
+	return &Claims[T]{entries: make(map[int]claim[T]), changed: make(chan struct{}), conflicts: conflicts}
+}
+
+// Reserve records a possible access before starting the batch. Release the
+// reservation even if the hook rejects the call before it reaches Acquire.
+func (c *Claims[T]) Reserve(index int, access T) {
+	c.entries[index] = claim[T]{access: access}
+}
+
+func (c *Claims[T]) notifyLocked() {
+	close(c.changed)
+	c.changed = make(chan struct{})
 }
 
 func (c *Claims[T]) Acquire(ctx context.Context, index int, access T, waiting func()) bool {
+	c.mu.Lock()
+	// Publish the actual target even while waiting for an earlier call. This
+	// lets independent successors proceed as soon as the hook finishes.
+	if _, reserved := c.entries[index]; reserved {
+		c.notifyLocked()
+	}
+	c.entries[index] = claim[T]{access: access}
 retry:
-	for {
-		c.mu.Lock()
-		for _, other := range c.active {
-			if !c.conflicts(access, other) {
-				continue
-			}
-			changed := c.changed
-			c.mu.Unlock()
-			waiting()
-			select {
-			case <-changed:
-				if ctx.Err() != nil {
-					return false
+	for ctx.Err() == nil {
+		for i, other := range c.entries {
+			if (i < index || other.active) && c.conflicts(access, other.access) {
+				changed := c.changed
+				c.mu.Unlock()
+				waiting()
+				select {
+				case <-changed:
+				case <-ctx.Done():
 				}
+				c.mu.Lock()
 				continue retry
-			case <-ctx.Done():
-				return false
 			}
 		}
-		c.active[index] = access
+		c.entries[index] = claim[T]{access: access, active: true}
 		c.mu.Unlock()
 		return true
 	}
+	delete(c.entries, index)
+	c.notifyLocked()
+	c.mu.Unlock()
+	return false
 }
 
 func (c *Claims[T]) Release(index int) {
 	c.mu.Lock()
-	delete(c.active, index)
-	close(c.changed)
-	c.changed = make(chan struct{})
+	if _, ok := c.entries[index]; ok {
+		delete(c.entries, index)
+		c.notifyLocked()
+	}
 	c.mu.Unlock()
 }

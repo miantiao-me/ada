@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -171,11 +172,25 @@ func parse(args []string) (options, error) {
 		}
 		o.args = []string{addr}
 	}
-	if f.Changed("session") && o.session == "" {
+	switch {
+	case f.Changed("session") && o.session == "":
 		return o, errors.New("--session needs an ID")
-	}
-	if f.Changed("model") && o.model == "" {
+	case f.Changed("model") && o.model == "":
 		return o, errors.New("--model needs a model ID")
+	case f.Changed("db") && o.db == "":
+		return o, errors.New("--db needs a path")
+	case cmd.Flags().Changed("profile") && o.task.Profile == "":
+		return o, errors.New("--profile needs a name")
+	case cmd.Flags().Changed("schema") && len(o.task.Schema) == 0:
+		return o, errors.New("--schema needs a JSON schema")
+	case slices.Contains(o.files, ""):
+		return o, errors.New("--file needs a path")
+	case slices.Contains(o.images, ""):
+		return o, errors.New("--image needs a path")
+	case slices.Contains(o.plugins, ""):
+		return o, errors.New("--plugin needs a path")
+	case slices.Contains(o.writeRoots, ""):
+		return o, errors.New("--write-root requires a directory")
 	}
 	o.modelSet = f.Changed("model") || os.Getenv("ADA_MODEL") != ""
 	if f.Changed("effort") && !ada.ValidEffort(o.effort) {

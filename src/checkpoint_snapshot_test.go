@@ -538,6 +538,89 @@ func TestPortableCheckpointRollsBackCyclicHistory(t *testing.T) {
 	}
 }
 
+func TestCheckpointReunitesUnchangedStandaloneAgent(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"task":"Create a file"}}
+{"agent":"general","tool":"write","input":{"path":"note","content":"created"}}
+{"agent":"general","text":"Created."}
+{"text":"Done."}`, func(c *Config) { c.Titles = false })
+	ctx := t.Context()
+	parent, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Prompt(ctx, parent.ID, Prompt{Text: "Delegate", Mode: "yolo"}); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := func(id string) Checkpoint {
+		t.Helper()
+		cp, err := k.Store.Checkpoint(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded Checkpoint
+		if err := json.Unmarshal([]byte(wire.JSON(cp)), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		return decoded
+	}
+	bundle := checkpoint(parent.ID)
+	if len(bundle.Children) != 1 {
+		t.Fatal("missing child")
+	}
+	child := bundle.Children[0].Session.ID
+	for _, scenario := range []string{"matching", "busy", "continued", "different content", "different usage", "different workspace"} {
+		t.Run(scenario, func(t *testing.T) {
+			target, workspace := mockKernel(t, `{"text":"Done."}`)
+			standalone := checkpoint(child)
+			location := workspace
+			switch scenario {
+			case "different usage":
+				standalone.Session.Events[0].TokensIn++
+			case "different workspace":
+				location = t.TempDir()
+			case "different content":
+				standalone.Session.Events[0].Payload = json.RawMessage(`{"text":"unrelated"}`)
+			}
+			if _, err := target.Store.ImportAt(ctx, standalone, location); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "continued" {
+				if _, err := target.Store.Append(ctx, child, "user", wire.Object{"text": "another task"}, 0, 0, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "busy" {
+				// Re-import while the turn holds its lock but before its first event.
+				var imported bool
+				_, err := target.Prompt(ctx, child, Prompt{Text: "Continue directly", OnTask: func(phase string) {
+					if phase == "running" && !imported {
+						_, err := target.Store.ImportAt(ctx, bundle, workspace)
+						if err != nil {
+							t.Errorf("import during prompt: %v", err)
+						}
+						imported = true
+					}
+				}})
+				if err != nil || !imported {
+					t.Fatalf("prompt: %v, imported: %v", err, imported)
+				}
+			} else if _, err := target.Store.ImportAt(ctx, bundle, workspace); err != nil {
+				t.Fatal(err)
+			}
+			children, err := target.Store.Children(parent.ID)
+			if err != nil || (len(children) == 1) != (scenario == "matching") {
+				t.Fatalf("children = %v, %v", children, err)
+			}
+			file := filepath.Join(workspace, "note")
+			writeConfigFixture(t, file, "created")
+			result, err := target.Rewind(parent.ID, bundle.Session.Events[0].ID, true, false)
+			if err != nil || (len(result.Restored) == 1) != (scenario == "matching") {
+				t.Fatalf("rewind = %+v, %v", result, err)
+			}
+		})
+	}
+}
+
 func TestCheckpointMakesSnapshotsAvailableToExistingChildren(t *testing.T) {
 	k, cwd := mockKernel(t, "")
 	before, after := []byte("before"), []byte("after")

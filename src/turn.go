@@ -105,6 +105,7 @@ type turnContext struct {
 
 // Fields are guarded by Kernel.mu. Child work can outlive its turn.
 type sessionActivity struct {
+	unlock            func()
 	task              *taskRun
 	ctx               context.Context
 	cancel            context.CancelCauseFunc
@@ -254,7 +255,7 @@ func (k *Kernel) start(ctx context.Context, store *Store, id string, p Prompt, r
 		cfg.PermissionMode = base.PermissionMode
 		cfg.Sandbox, cfg.Network = base.Sandbox, base.Network
 	}
-	return k.startConfigured(ctx, session, cfg, p, reportTurn)
+	return k.startConfigured(ctx, store, session, cfg, p, reportTurn)
 }
 
 func (k *Kernel) sessionForTurn(session Session, hostBase string) (Session, Config) {
@@ -270,7 +271,7 @@ func (k *Kernel) sessionForTurn(session Session, hostBase string) (Session, Conf
 	return session, cfg
 }
 
-func (k *Kernel) startConfigured(ctx context.Context, session Session, cfg Config, p Prompt, reportTurn bool) (<-chan Result, error) {
+func (k *Kernel) startConfigured(ctx context.Context, store *Store, session Session, cfg Config, p Prompt, reportTurn bool) (<-chan Result, error) {
 	id := session.ID
 	if cfg.PermissionMode == "read-only" {
 		p.Mode = "read-only"
@@ -287,10 +288,13 @@ func (k *Kernel) startConfigured(ctx context.Context, session Session, cfg Confi
 	if k.sessionBusyLocked(id, p) {
 		return nil, ErrBusy
 	}
+	activity, err := k.activityLocked(store, &session)
+	if err != nil {
+		return nil, err
+	}
 	if p.promptDriver != nil {
 		p.promptDriver.session = id
 	}
-	activity := k.activityLocked(id)
 	turnEvents := activity.scope.turnEvents
 	if k.orderedTurnEvents && turnEvents == nil {
 		turnEvents = &toolEvents{wake: make(chan struct{}, 1)}
@@ -328,16 +332,26 @@ func (k *Kernel) sessionConfig(cwd string) Config {
 	return cfg
 }
 
-func (k *Kernel) activityLocked(id string) *sessionActivity {
-	activity := k.sessionActivity[id]
-	if activity == nil {
-		activity = &sessionActivity{idle: make(chan struct{})}
-		k.sessionActivity[id] = activity
+func (k *Kernel) activityLocked(store *Store, session *Session) (*sessionActivity, error) {
+	id := session.ID
+	unlock, err := k.Store.lockSession(id)
+	if err != nil {
+		return nil, err
 	}
-	if activity.ctx == nil {
-		activity.ctx, activity.cancel = context.WithCancelCause(k.ctx)
+	// The head may have moved since resolving the session ID. Keep using
+	// the caller's reader so ACP admission does not wait on a pending write.
+	if err := store.db.QueryRow("SELECT COALESCE(head,'') FROM sessions WHERE id=?", id).Scan(&session.Head); err != nil {
+		unlock()
+		return nil, err
 	}
-	return activity
+	if activity := k.sessionActivity[id]; activity != nil {
+		unlock()
+		return activity, nil
+	}
+	activity := &sessionActivity{idle: make(chan struct{}), unlock: unlock}
+	activity.ctx, activity.cancel = context.WithCancelCause(k.ctx)
+	k.sessionActivity[id] = activity
+	return activity, nil
 }
 
 var (
@@ -581,6 +595,7 @@ func (k *Kernel) advanceSessionLocked(id string, admission *reportAdmission) boo
 		k.forgetReportsLocked(activity.reports)
 		activity.cancel(nil)
 		delete(k.sessionActivity, id)
+		activity.unlock()
 		close(activity.idle)
 		if parent := activity.parent; parent != nil {
 			parent.children--

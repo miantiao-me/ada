@@ -419,7 +419,7 @@ func (r *rpc) startPrompt(sid string, session *rpcSession, request *rpcPrompt) b
 		}
 	}
 	_, err := r.k.start(session.ctx, r.readStore(), sid, input, false)
-	if errors.Is(err, ErrBusy) {
+	if errors.Is(err, ErrBusy) && !errors.Is(err, errSessionLocked) {
 		return false
 	}
 	if err != nil {

@@ -700,12 +700,125 @@ func TestToolBatchRunsIndependentWritesAndOrdersConflicts(t *testing.T) {
 	}
 }
 
+func TestToolBatchOrdersNewFilesAndTheirDirectories(t *testing.T) {
+	k, dir := mockKernel(t, `{"tools":[{"name":"write","input":{"path":"out/file.txt","content":"created"}},{"name":"read","input":{"path":"out"}}]}
+{"text":"done"}`)
+	s := Scope{Session: Session{CWD: dir}, Config: k.Config}
+	access := func(name, path string) toolAccess {
+		return s.fileAccess(wire.Block{Input: wire.Object{"path": path}}, name)
+	}
+	write := access("write", "out/file.txt")
+	for _, path := range []string{".", "out", "out/file.txt"} {
+		if read := access("read", path); !write.conflicts(read) || !read.conflicts(write) {
+			t.Errorf("missing conflict with %q", path)
+		}
+	}
+	if write.conflicts(access("read", "out/file")) || write.conflicts(access("write", "out/file.txt.bak")) {
+		t.Error("independent sibling names conflict")
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		if !write.conflicts(access("read", "OUT/File.txt")) {
+			t.Error("case variants of a new file can race")
+		}
+	}
+	if runtime.GOOS == "darwin" && !access("write", "café").conflicts(access("read", "cafe\u0301")) {
+		t.Error("canonically equivalent names can race")
+	}
+	session, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := k.Prompt(t.Context(), session.ID, Prompt{Text: "Create and list", Mode: "ask", Approve: func(context.Context, Ask) Answer {
+		time.Sleep(50 * time.Millisecond)
+		return Allow
+	}})
+	if err != nil || result.Stop != "end_turn" {
+		t.Fatal(result, err)
+	}
+	events, err := k.Store.Events(session.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Kind == "tool_result" {
+			value := wire.Parse(string(event.Payload))
+			if value["name"] == "read" {
+				if listing := wire.Str(value["content"]); value["is_error"] == true || !strings.Contains(listing, "file.txt") || strings.Contains(listing, ".ada-") {
+					t.Errorf("unexpected directory listing %q", listing)
+				}
+				return
+			}
+		}
+	}
+	t.Error("directory listing did not contain the new file")
+}
+
+func TestToolBatchReadsAfterForegroundShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell command")
+	}
+	k, dir := mockKernel(t, `{"tools":[{"name":"bash","input":{"command":"sleep 0.1 && echo updated > note.txt"}},{"name":"read","input":{"path":"note.txt"}},{"name":"grep","input":{"path":".","pattern":"^updated$"}}]}
+{"text":"Done."}`)
+	writeConfigFixture(t, filepath.Join(dir, "note.txt"), "original")
+	_, requests := runProfile(t, k, dir, "coding")
+	messages := wire.Arr(requests[1]["messages"])
+	results := wire.Arr(wire.Obj(messages[len(messages)-1])["content"])
+	if len(results) != 3 || !strings.Contains(wire.Str(wire.Obj(results[1])["content"]), "updated") ||
+		!strings.Contains(wire.Str(wire.Obj(results[2])["content"]), "note.txt") {
+		t.Fatalf("file tools missed the shell write: %v", results)
+	}
+	shell := k.accessOf(Scope{}, wire.Block{Name: "bash"})
+	if shell.conflicts(shell) {
+		t.Error("independent shell commands must still run in parallel")
+	}
+}
+
+func TestToolBatchOrdersShellIDsFilledByHooks(t *testing.T) {
+	k, dir := mockKernel(t, `{"tools":[{"name":"bash_output","input":{}},{"name":"bash_output","input":{"id":"sh_1"}}]}
+{"text":"done"}`)
+	plugin := filepath.Join(dir, "shell-id.js")
+	writeConfigFixture(t, plugin, `ada.on("before_tool", async ({name, input}) => {
+  if (name === "bash_output" && !input.id) {
+    await new Promise(resolve => setTimeout(resolve, 60));
+    return {input: {id: "sh_1"}};
+  }
+});`)
+	k.PluginPaths = []string{plugin}
+	session, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &shellJob{owner: session.ID, status: "exited", done: make(chan struct{}), cancel: func() {}}
+	job.buf.Write([]byte("first poll\n"))
+	close(job.done)
+	k.jobs["sh_1"] = job
+	if result, err := k.Prompt(t.Context(), session.ID, Prompt{Text: "Read output twice", Mode: "yolo"}); err != nil || result.Stop != "end_turn" {
+		t.Fatal(result, err)
+	}
+	events, err := k.Store.Events(session.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results []string
+	for _, e := range events {
+		if e.Kind == "tool_result" {
+			results = append(results, wire.Str(wire.ParseExact(e.Payload)["content"]))
+		}
+	}
+	if len(results) != 2 || !strings.Contains(results[0], "first poll") || !strings.Contains(results[1], "[no new output]") {
+		t.Fatalf("unexpected poll order: %q", results)
+	}
+}
+
 func TestToolBatchUsesThePathsRewrittenByHooks(t *testing.T) {
 	k, dir := mockKernel(t, `{"tools":[{"name":"write","input":{"path":"one.txt","content":"first"}},{"name":"edit","input":{"path":"two.txt","old_string":"first","new_string":"second"}}]}
 {"text":"done"}
 `)
 	plugin := filepath.Join(dir, "rewrite.js")
-	writeConfigFixture(t, plugin, `ada.on("before_tool", ({input}) => ({input: {...input, path: "shared.txt"}}));`)
+	writeConfigFixture(t, plugin, `ada.on("before_tool", async ({input}) => {
+  if (input.path === "one.txt") await new Promise(resolve => setTimeout(resolve, 60));
+  return {input: {...input, path: "shared.txt"}};
+});`)
 	k.PluginPaths = []string{plugin}
 	writeConfigFixture(t, filepath.Join(dir, "shared.txt"), "original")
 

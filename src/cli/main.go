@@ -309,6 +309,9 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		if summary := r.Summary(k.CWD); summary != "" {
 			fmt.Fprintln(out, summary)
 		}
+		if hint := r.RetryHint("ada rewind"); hint != "" {
+			fmt.Fprintln(out, hint)
+		}
 		if len(r.Conflicts) > 0 || len(r.Failed) > 0 {
 			return 1
 		}

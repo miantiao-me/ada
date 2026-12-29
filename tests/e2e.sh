@@ -3590,6 +3590,7 @@ check "rewinding onto the other branch redoes its changes with current permissio
 echo hand > "$W/keep.txt"
 out=$(cd "$W" && "$ADA" rewind "$UEV" 2>&1); rc=$?
 check "a file changed by hand is left alone" '[ $rc -eq 1 ] && [ "$(cat "$W/keep.txt")" = hand ] && [ ! -e "$W/new.txt" ] && grep -q "left 1 file alone" <<<"$out"' "$out"
+check "rewind explains how to retry after moving the conversation" 'grep -Fq "rewind $TEV --no-files" <<<"$out" && grep -Fq "rewind $UEV --force" <<<"$out"' "$out"
 out=$(cd "$W" && "$ADA" rewind "$TEV" --no-files 2>&1)
 RHEAD=$(sqlite3 "$ADA_DB" "select head from sessions where id='$RSID'")
 check "--no-files moves only the conversation" '[ ! -e "$W/new.txt" ] && [ "$RHEAD" = "$TEV" ]' "$out"
@@ -3974,7 +3975,7 @@ mock shell_bg_capture <<'EOF'
 {"text":"Finished."}
 EOF
 out=$(SCRIPT=shell_bg_capture run "$W" --yolo -p "background capture" 2>&1); rc=$?
-python3 - "$T/shell_bg_capture.rec" "$rc" <<'PY' && ok "background shell output is trimmed before preview and keeps the exit status" || bad "background shell output cap" "$out"
+python3 - "$T/shell_bg_capture.rec" "$rc" <<'PY' && ok "background shell saves the full buffer and previews the exit status" || bad "background shell output capture" "$out"
 import json, sys
 from pathlib import Path
 
@@ -3983,8 +3984,9 @@ reply = json.loads(Path(sys.argv[1]).read_text().splitlines()[-1])
 content = next(b["content"] for b in reply["messages"][-1]["content"] if b["type"] == "tool_result")
 path = content.split("The full output is saved at ", 1)[1].split(";", 1)[0]
 saved = Path(path).read_text()
-assert saved.startswith("START\n") and saved.endswith("\nEND\n[sh_1 exited with code 0]")
-assert "bytes elided" in saved and saved.count("q") + int(saved.split(" bytes elided", 1)[0].rsplit(" ", 1)[-1]) == 65536
+assert len(content.encode()) <= 8192 and "START\n" in content and "not shown" in content
+assert "END\n[sh_1 exited with code 0]" in content
+assert saved == "START\n" + "q" * 65536 + "\nEND\n[sh_1 exited with code 0]"
 PY
 
 mock b2 <<'EOF'

@@ -3,6 +3,7 @@ package ada
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -155,41 +156,66 @@ func TestShellCancellationStopsDescendants(t *testing.T) {
 		return cmd
 	}
 	switch os.Getenv(role) {
-	case "parent":
-		if err := command(context.Background(), "child").Run(); err != nil {
+	case "hook":
+		child := command(context.Background(), "orphan")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if err := child.Start(); err != nil {
 			t.Fatal(err)
 		}
 		return
+	case "orphan":
+		// Signal readiness only once the hook shell has exited.
+		if parent, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(os.Getppid())); err == nil {
+			defer windows.CloseHandle(parent)
+			if status, err := windows.WaitForSingleObject(parent, 5000); err != nil || status != windows.WAIT_OBJECT_0 {
+				t.Fatalf("hook shell did not exit: %d, %v", status, err)
+			}
+		}
+		fallthrough
 	case "child":
 		if err := os.WriteFile("child-pid", []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(20 * time.Second)
 		return
+	case "parent":
+		if err := command(context.Background(), "child").Run(); err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	parent := command(ctx, "parent")
-	parent.Dir = t.TempDir()
-	configureProcess(parent)
-	if err := parent.Start(); err != nil {
-		t.Fatal(err)
+	for _, mode := range []string{"parent", "hook"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			parent := command(ctx, mode)
+			parent.Dir = t.TempDir()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if mode == "hook" {
+					_ = runHookCommand(parent, "{}", io.Discard, io.Discard)
+				} else {
+					configureProcess(parent)
+					_ = parent.Run()
+				}
+			}()
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
+			checkShellChildStopped(t, parent.Dir, cancel)
+		})
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = parent.Wait()
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
+}
 
+func checkShellChildStopped(t *testing.T, dir string, cancel context.CancelFunc) {
+	t.Helper()
 	var pid uint64
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) && pid == 0 {
-		data, _ := os.ReadFile(filepath.Join(parent.Dir, "child-pid"))
+		data, _ := os.ReadFile(filepath.Join(dir, "child-pid"))
 		pid, _ = strconv.ParseUint(string(data), 10, 32)
 		if pid == 0 {
 			time.Sleep(20 * time.Millisecond)

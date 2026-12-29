@@ -39,6 +39,16 @@ func (env environment) lookPath(name string) (string, error) {
 	return "", &exec.Error{Name: name, Err: reason}
 }
 
+func startHookProcess(cmd *exec.Cmd, closePipes func()) (func(), error) {
+	configureProcess(cmd)
+	kill := cmd.Cancel
+	cmd.Cancel = func() error {
+		defer closePipes()
+		return kill()
+	}
+	return func() {}, cmd.Start()
+}
+
 func configureProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

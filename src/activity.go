@@ -1,8 +1,10 @@
 package ada
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +28,70 @@ type activityTracker struct {
 	err     error
 	mu      sync.Mutex
 	waiting map[string]int
+}
+
+var errSessionLocked = fmt.Errorf("%w or locked by another operation", ErrBusy)
+
+type sessionLock struct {
+	file      *flock.Flock
+	refs      int
+	exclusive bool
+}
+
+// A turn holds one reference through its reports and children. Standalone
+// writes also take a reference, sharing the file lock only within this Store.
+func (s *Store) lockSession(id string) (func(), error) {
+	return s.acquireSession(id, false)
+}
+
+// A parent changing a child's ownership or restoring its files must exclude
+// direct prompts to the child, even from the same Store.
+func (s *Store) lockIdleSession(id string) (func(), error) {
+	return s.acquireSession(id, true)
+}
+
+func (s *Store) acquireSession(id string, exclusive bool) (func(), error) {
+	if s.readOnly {
+		return func() {}, nil
+	}
+	s.lockMu.Lock()
+	defer s.lockMu.Unlock()
+	lock := s.locks[id]
+	if lock != nil && (exclusive || lock.exclusive) {
+		return nil, errSessionLocked
+	}
+	if lock == nil {
+		lock = &sessionLock{exclusive: exclusive}
+		if !s.ephemeral {
+			if err := os.MkdirAll(s.activityDir, 0700); err != nil {
+				return nil, err
+			}
+			// Keep this file separate from run_* owners and never unlink it.
+			// Concurrent openers must always contend on the same file.
+			name := fmt.Sprintf("session_%x", sha256.Sum256([]byte(id)))
+			lock.file = flock.New(filepath.Join(s.activityDir, name))
+			ok, err := lock.file.TryLock()
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, errSessionLocked
+			}
+		}
+		s.locks[id] = lock
+	}
+	lock.refs++
+	return func() {
+		s.lockMu.Lock()
+		defer s.lockMu.Unlock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(s.locks, id)
+			if lock.file != nil {
+				_ = lock.file.Unlock()
+			}
+		}
+	}, nil
 }
 
 // The OS releases the lock even on SIGKILL. No heartbeat or PID reuse heuristic is needed.

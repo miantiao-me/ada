@@ -641,10 +641,11 @@ func FileErrorReason(err error) error {
 }
 
 func (env environment) readPath(cwd, path, label string, offset, limit int) ToolResult {
-	return env.readPage(context.Background(), cwd, path, label, offset, limit, maxToolOutput, env.redact)
+	s := Scope{Session: Session{CWD: cwd}, Config: Config{env: env}}
+	return s.readPage(context.Background(), path, label, offset, limit, maxToolOutput)
 }
 
-func (env environment) readPage(ctx context.Context, cwd, path, label string, offset, limit, budget int, redact func(string) string) ToolResult {
+func (s Scope) readPage(ctx context.Context, path, label string, offset, limit, budget int) ToolResult {
 	info, err := os.Stat(path)
 	if err != nil {
 		return fileError("read", label, err)
@@ -654,13 +655,16 @@ func (env environment) readPage(ctx context.Context, cwd, path, label string, of
 		if err != nil {
 			return fileError("list", label, err)
 		}
+		protected := s.readGuard()
+		blocked := func(p string) bool { return protected(p) || searchRuleBlocks(s, "read", p) }
+		requested := s.Config.env.absoluteFilePath(s.Session.CWD, label)
 		names := make([]string, 0, len(items))
 		for _, e := range items {
 			if err := ctx.Err(); err != nil {
 				return failure(err)
 			}
 			entry := filepath.Join(path, e.Name())
-			if env.protectedWorkspacePath(cwd, entry) {
+			if blocked(entry) || requested != path && blocked(filepath.Join(requested, e.Name())) {
 				continue
 			}
 			mode, err := directoryEntryMode(entry, e)
@@ -668,7 +672,7 @@ func (env environment) readPage(ctx context.Context, cwd, path, label string, of
 				continue
 			}
 			if mode&os.ModeSymlink != 0 {
-				if target, err := ResolveExistingPath(entry); err == nil && env.protectedWorkspacePath(cwd, target) {
+				if target, err := ResolveExistingPath(entry); err == nil && blocked(canonicalFileSpelling(target)) {
 					continue
 				}
 			}
@@ -697,7 +701,7 @@ func (env environment) readPage(ctx context.Context, cwd, path, label string, of
 	if result, handled := readMedia(r, info.Size(), label); handled {
 		return result
 	}
-	text, err := readText(ctx, r, offset, limit, budget, redact)
+	text, err := readText(ctx, r, offset, limit, budget, s.redact)
 	if err != nil {
 		return fileError("read", label, err)
 	}

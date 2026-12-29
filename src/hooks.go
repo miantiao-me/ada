@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -537,6 +539,47 @@ func (o *hookOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Wait stops exec.Cmd's cancellation watcher as soon as the shell exits.
+// Keep it active while a descendant still holds any of the hook's pipes.
+func runHookCommand(cmd *exec.Cmd, input string, stdout, stderr io.Writer) error {
+	type pipe struct{ read, write *os.File }
+	var in, out, diag pipe
+	for _, p := range []*pipe{&in, &out, &diag} {
+		var err error
+		p.read, p.write, err = os.Pipe()
+		if err != nil {
+			return err
+		}
+		defer p.read.Close()
+		defer p.write.Close()
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in.read, out.write, diag.write
+	release, err := startHookProcess(cmd, func() {
+		_ = in.write.Close()
+		_ = out.read.Close()
+		_ = diag.read.Close()
+	})
+	if err != nil {
+		return err
+	}
+	defer release()
+	_ = in.read.Close()
+	_ = out.write.Close()
+	_ = diag.write.Close()
+
+	var copies sync.WaitGroup
+	var outErr, diagErr error
+	copies.Go(func() {
+		// Hooks can ignore some or all of the input.
+		_, _ = io.WriteString(in.write, input)
+		_ = in.write.Close()
+	})
+	copies.Go(func() { _, outErr = io.Copy(stdout, out.read) })
+	copies.Go(func() { _, diagErr = io.Copy(stderr, diag.read) })
+	copies.Wait()
+	return errors.Join(cmd.Wait(), outErr, diagErr)
+}
+
 func runHook(ctx context.Context, s Scope, h ShellHook, event, toolName string, input wire.Object) (wire.Object, string, error) {
 	timeout := h.Timeout
 	if timeout <= 0 {
@@ -552,7 +595,6 @@ func runHook(ctx context.Context, s Scope, h ShellHook, event, toolName string, 
 	if err != nil {
 		return nil, "", startError(err)
 	}
-	configureProcess(cmd)
 	cmd.Env = append(cmd.Env, "ADA_HOOK_EVENT="+event, "ADA_SESSION_ID="+s.Session.ID)
 	if toolName != "" {
 		cmd.Env = append(cmd.Env, "ADA_TOOL_NAME="+toolName)
@@ -563,11 +605,8 @@ func runHook(ctx context.Context, s Scope, h ShellHook, event, toolName string, 
 	if message := wire.Str(input["message"]); message != "" {
 		cmd.Env = append(cmd.Env, "ADA_MESSAGE="+message)
 	}
-	cmd.Stdin = strings.NewReader(wire.JSON(input))
 	var stdout, stderr hookOutput
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.WaitDelay = time.Second
-	err = cmd.Run()
+	err = runHookCommand(cmd, wire.JSON(input), &stdout, &stderr)
 	text := Redact(strings.Trim(stdout.buf.String(), " \t\r\n"))
 	if ctx.Err() == context.Canceled {
 		return nil, "", ctx.Err()

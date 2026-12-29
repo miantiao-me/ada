@@ -8,6 +8,19 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
+func (s *Store) cloneEvents(session Session) ([]Event, error) {
+	// A fork can inherit its head or an alternate branch's ancestors from another session.
+	events, err := queryRows(s.db, scanEvent, `WITH RECURSIVE tree(id) AS (
+		SELECT id FROM events WHERE session_id=?
+		UNION SELECT ?
+		UNION SELECT e.parent_id FROM events e JOIN tree t ON e.id=t.id WHERE e.parent_id IS NOT NULL
+	) SELECT `+eventColumns+` FROM tree t JOIN events e ON e.id=t.id ORDER BY e.id`, session.ID, session.Head)
+	if err != nil {
+		return nil, err
+	}
+	return checkpointEventOrder(events)
+}
+
 // Fork copies a path. Clone retains the alternate paths too. Neither operation
 // transfers live clients, approvals, child ownership or file undo rights.
 func (k *Kernel) Branch(ctx context.Context, id, target string, clone, summary bool) (Session, error) {
@@ -27,16 +40,14 @@ func (k *Kernel) Branch(ctx context.Context, id, target string, clone, summary b
 		}
 		head = e.ID
 	}
-	path, err := st.eventPath(head)
+	var events []Event
+	if clone {
+		events, err = st.cloneEvents(original)
+	} else {
+		events, err = st.eventPath(head)
+	}
 	if err != nil {
 		return Session{}, err
-	}
-	events := path
-	if clone {
-		events, err = st.Events(original.ID, false)
-		if err != nil {
-			return Session{}, err
-		}
 	}
 	ids := map[string]string{}
 	for _, e := range events {

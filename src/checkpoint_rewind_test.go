@@ -16,6 +16,126 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
+func TestRewindRepeatedCallsToSameChild(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"task":"Create note"}}
+{"agent":"general","tool":"write","input":{"path":"note","content":"one"}}
+{"agent":"general","text":"Created."}
+{"text":"First reply."}`, func(c *Config) { c.Titles = false })
+	ctx := t.Context()
+	s, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := func(text string) string {
+		t.Helper()
+		if r, err := k.Prompt(ctx, s.ID, Prompt{Mode: "yolo", Text: text}); err != nil || r.IsError {
+			t.Fatal(r, err)
+		}
+		parent, err := k.Store.Session(s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parent.Head
+	}
+	first := prompt("Delegate the edit")
+	children, err := k.Store.Children(s.ID)
+	if err != nil || len(children) != 1 {
+		t.Fatal(children, err)
+	}
+	writeConfigFixture(t, os.Getenv("ADA_MOCK_SCRIPT"), fmt.Sprintf(`{"tool":"agent","input":{"to":%[1]q,"task":"Say hello"}}
+{"agent":"general","text":"Hello."}
+{"text":"Second reply."}
+{"tool":"agent","input":{"to":%[1]q,"task":"Edit note"}}
+{"agent":"general","tool":"write","input":{"path":"note","content":"two"}}
+{"agent":"general","text":"Edited."}
+{"text":"Third reply."}`, children[0].ID))
+	if err := k.llm.loadMockScript(); err != nil {
+		t.Fatal(err)
+	}
+	second := prompt("Ask the agent a question")
+	third := prompt("Delegate another edit")
+	cp, err := k.Store.Checkpoint(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := cp.Session.Events[0].ID
+	check := func(t *testing.T, k *Kernel, dir string) {
+		t.Helper()
+		path := filepath.Join(dir, "note")
+		for _, step := range []struct {
+			head, content string
+			restored      int
+		}{
+			{second, "one", 1}, {first, "one", 0}, {start, "", 1},
+			{first, "one", 1}, {second, "one", 0}, {third, "two", 1},
+		} {
+			r, err := k.Rewind(s.ID, step.head, true, false)
+			if err != nil || len(r.Restored) != step.restored || len(r.Failed)+len(r.Conflicts) != 0 {
+				t.Fatalf("rewind to %s: %+v, %v", step.head, r, err)
+			}
+			data, err := os.ReadFile(path)
+			if step.content == "" && !os.IsNotExist(err) || step.content != "" && (err != nil || string(data) != step.content) {
+				t.Fatalf("rewind to %s: note = %q, %v, want %q", step.head, data, err, step.content)
+			}
+		}
+	}
+	t.Run("saved", func(t *testing.T) { check(t, k, dir) })
+	for _, scenario := range []string{"imported", "clock moved backwards"} {
+		t.Run(scenario, func(t *testing.T) {
+			other, workspace := mockKernel(t, "")
+			var copy Checkpoint
+			if err := json.Unmarshal([]byte(wire.JSON(cp)), &copy); err != nil {
+				t.Fatal(err)
+			}
+			// Import accepts events before their parents, including after a clock change.
+			for _, part := range []*CheckpointSession{&copy.Session, &copy.Children[0]} {
+				if scenario == "clock moved backwards" {
+					for i := range part.Events {
+						part.Events[i].Time = int64(len(part.Events) - i)
+					}
+				}
+				slices.Reverse(part.Events)
+			}
+			if _, err := other.Store.ImportAt(ctx, copy, workspace); err != nil {
+				t.Fatal(err)
+			}
+			writeConfigFixture(t, filepath.Join(workspace, "note"), "two")
+			check(t, other, workspace)
+		})
+	}
+	t.Run("opaque IDs and equal timestamps", func(t *testing.T) {
+		other, workspace := mockKernel(t, "")
+		var copy Checkpoint
+		if err := json.Unmarshal([]byte(wire.JSON(cp)), &copy); err != nil {
+			t.Fatal(err)
+		}
+		// Keep the rewind targets, but make the other IDs sort in reverse.
+		for _, part := range []*CheckpointSession{&copy.Session, &copy.Children[0]} {
+			ids := map[string]string{"": ""}
+			for i, e := range part.Events {
+				ids[e.ID] = fmt.Sprintf("%s_%03d", part.Session.ID, len(part.Events)-i)
+				if e.ID == first || e.ID == second || e.ID == third || e.ID == start {
+					ids[e.ID] = e.ID
+				}
+			}
+			part.Session.Head = ids[part.Session.Head]
+			if part == &copy.Session {
+				copy.Children[0].Session.SpawnEvent = ids[copy.Children[0].Session.SpawnEvent]
+			}
+			for i := range part.Events {
+				e := &part.Events[i]
+				e.ID, e.Parent, e.Time = ids[e.ID], ids[e.Parent], 1
+			}
+			slices.Reverse(part.Events)
+		}
+		if _, err := other.Store.ImportAt(ctx, copy, workspace); err != nil {
+			t.Fatal(err)
+		}
+		writeConfigFixture(t, filepath.Join(workspace, "note"), "two")
+		check(t, other, workspace)
+	})
+}
+
 func TestCheckpointRewindsAdaChildChangesAtTheToolResult(t *testing.T) {
 	const sid, child = "s_parent", "s_child"
 	const start, result, end, childStart, write = "e_parent_start", "e_parent_result", "e_parent_end", "e_child_start", "e_child_write"

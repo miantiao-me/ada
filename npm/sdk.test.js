@@ -62,6 +62,97 @@ test("run and resume stream until idle", { timeout: 10000 }, async t => {
   await session.close()
 })
 
+test("a resumed prompt ignores the closing turn's final updates", { timeout: 10000 }, async t => {
+  const ada = fixture(t, [{ text: "one", delay_ms: 1000 }, { text: "two" }, { text: "three" }])
+  const first = await ada.createSession()
+  const stream = first.prompt("first")
+  assert.equal((await stream.next()).value.text, "one")
+  await first.close()
+  await assert.rejects(stream.next(), /Session closed/)
+  const session = await ada.resumeSession(first.id)
+  for (const text of ["two", "three"]) {
+    const events = await Array.fromAsync(session.prompt(text))
+    assert.equal(events.filter(event => event.type === "text").map(event => event.text).join(""), text)
+    assert.equal(events.at(-1).stopReason, "end_turn")
+  }
+  await session.close()
+})
+
+test("an output EOF ends pending calls while the child waits for input", { timeout: 5000, skip: process.platform === "win32" }, async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "ada-eof-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const binary = join(cwd, "close-output")
+  writeFileSync(binary, "#!/bin/sh\nexec 1>&-\ncat >/dev/null\n", { mode: 0o700 })
+  const ada = createAda({ binary, cwd })
+  t.after(() => ada.close())
+  await assert.rejects(ada.createSession(), /closed its output stream/)
+})
+
+test("invalid child output rejects pending requests without dispatching later frames", { timeout: 5000, skip: process.platform === "win32" }, async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "ada-invalid-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const binary = join(cwd, "invalid-output")
+  writeFileSync(binary, `#!/bin/sh
+read request
+printf '%s\\n' 'null' '{"id":"q","method":"_ada/question","params":{}}'
+cat >/dev/null
+`, { mode: 0o700 })
+  let called = false
+  const ada = createAda({ binary, cwd, onQuestion() { called = true } })
+  t.after(() => ada.close())
+  await assert.rejects(ada.createSession(), /Invalid ACP frame/)
+  assert.equal(called, false)
+})
+
+async function checkWithdrawal(t, method) {
+  const cwd = mkdtempSync(join(tmpdir(), "ada-withdraw-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const binary = join(cwd, "withdraw-question")
+  writeFileSync(binary, `#!/bin/sh
+read request
+echo '{"id":1,"result":{}}'
+echo '{"id":"q","method":"${method}","params":{}}'
+read request
+echo '{"method":"$/cancel_request","params":{"requestId":"q"}}'
+echo '{"id":2,"result":{"sessions":[]}}'
+read request
+case "$request" in
+  *'"id":"q"'*) echo '{"id":null,"error":{"message":"late reply"}}' ;;
+  *) echo '{"id":3,"result":{"sessions":[]}}' ;;
+esac
+cat >/dev/null
+`, { mode: 0o700 })
+  const answer = Promise.withResolvers()
+  const ada = createAda({ binary, cwd, onQuestion: () => answer.promise, onPermission: () => answer.promise })
+  t.after(() => ada.close())
+  await ada.listSessions()
+  answer.resolve(method === "_ada/question" ? { answers: ["yes"] } : true)
+  await delay(0)
+  assert.deepEqual(await ada.listSessions(), [])
+}
+
+for (const method of ["_ada/question", "session/request_permission"]) {
+  test(`a withdrawn ${method} cannot send a late answer`, { timeout: 5000, skip: process.platform === "win32" }, t => checkWithdrawal(t, method))
+}
+
+test("invalid Unicode in a question answer leaves the session usable", { timeout: 5000 }, async t => {
+  const ada = fixture(t, [
+    { tool: "ask_user", input: { question: "Choose" } }, { text: "worked" }, { text: "next" },
+  ], { onQuestion: () => ({ answers: [JSON.rawJSON('"\\ud83d"')] }) })
+  const session = await ada.createSession()
+  const events = await Array.fromAsync(session.prompt("choose"))
+  assert.equal(events.at(-1).stopReason, "end_turn")
+  assert.equal((await Array.fromAsync(session.prompt("again")))[0].text, "next")
+})
+
+test("an unpaired surrogate rejects the prompt without blocking later requests", { timeout: 5000 }, async t => {
+  const ada = fixture(t, [{ text: "ok" }])
+  const session = await ada.createSession()
+  await assert.rejects(Array.fromAsync(session.prompt("abc😀".slice(0, 4))), TypeError)
+  const events = await Array.fromAsync(session.prompt("abc😀"))
+  assert.equal(events[0].text, "ok")
+})
+
 test("an unserializable prompt rejects once and leaves the session usable", { timeout: 10000 }, async t => {
   const ada = fixture(t, [{ text: "ok" }])
   const session = await ada.createSession()

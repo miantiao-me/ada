@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,21 @@ func outputLines(text string) int {
 	return lines
 }
 
+var portableSessionName = regexp.MustCompile(`^[a-z0-9_-]+$`)
+
+func toolOutputDir(dataDir, session string) string {
+	// A checkpoint can supply its own session ID. It must be one directory name.
+	if !filepath.IsLocal(session) || session == "." || filepath.Base(session) != session {
+		return ""
+	}
+	// Preserve Ada's native IDs. Keep other IDs distinct on filesystems that
+	// fold case or normalize Unicode. The dot reserves a separate namespace.
+	if !portableSessionName.MatchString(session) {
+		session = "session." + snapshotHash([]byte(session))
+	}
+	return filepath.Join(dataDir, "tool-output", session)
+}
+
 func (r *ToolResult) spill(s Scope, callID, name string, save bool) (batchFile string) {
 	content := r.Content
 	limit := s.previewLimit()
@@ -52,10 +68,10 @@ func (r *ToolResult) spill(s Scope, callID, name string, save bool) (batchFile s
 		return
 	}
 	path := ""
-	if save {
-		dataDir := s.Config.env.dataDir()
+	dataDir := s.Config.env.dataDir()
+	if save && s.Session.ID != "" {
 		pruneToolOutputOnce.Do(func() { pruneToolOutput(dataDir, time.Now().Add(-toolOutputRetention)) })
-		saved, err := saveToolOutput(filepath.Join(dataDir, "tool-output", s.Session.ID), callID, content)
+		saved, err := saveToolOutput(dataDir, s.Session.ID, callID, content)
 		if err == nil {
 			path = saved
 		}
@@ -101,7 +117,53 @@ func (r *ToolResult) spill(s Scope, callID, name string, save bool) (batchFile s
 	return batchFile
 }
 
-func saveToolOutput(dir, callID, content string) (string, error) {
+func saveToolOutput(dataDir, session, callID, content string) (string, error) {
+	dir := toolOutputDir(dataDir, session)
+	if dir == "" {
+		return "", fs.ErrInvalid
+	}
+	// The configured data directory may be an alias. Below it, pin each
+	// directory and reject redirects, including links to another session.
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	for _, name := range []string{"tool-output", filepath.Base(dir)} {
+		if err := root.Mkdir(name, 0700); err != nil && !os.IsExist(err) {
+			return "", err
+		}
+		info, err := root.Lstat(name)
+		if err != nil || !info.IsDir() {
+			return "", fs.ErrInvalid
+		}
+		root, err = root.OpenRoot(name)
+		if err != nil {
+			return "", err
+		}
+		defer root.Close()
+		if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
+			return "", fs.ErrInvalid
+		}
+	}
+	tmp := NewID(".ada")
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", err
+	}
+	defer root.Remove(tmp)
+	if err = f.Chmod(0600); err == nil {
+		_, err = f.WriteString(content)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", err
+	}
 	if callID != "" {
 		base := []byte(callID[:min(len(callID), 80)])
 		for i, c := range base {
@@ -109,14 +171,14 @@ func saveToolOutput(dir, callID, content string) (string, error) {
 				base[i] = '_'
 			}
 		}
-		path := filepath.Join(dir, string(base)+".txt")
+		name := string(base) + ".txt"
 		// Calls can reuse an ID after a rewind or model switch. Keep earlier previews pointing to their original output.
-		if err := writeAtomicFile(path, []byte(content), 0600, os.Link); err == nil {
-			return path, nil
+		if err := root.Link(tmp, name); err == nil {
+			return filepath.Join(dir, name), nil
 		}
 	}
-	path := filepath.Join(dir, NewID("out")+".txt")
-	return path, atomicWrite(path, []byte(content), 0600)
+	name := NewID("out") + ".txt"
+	return filepath.Join(dir, name), root.Rename(tmp, name)
 }
 
 func pruneToolOutput(dataDir string, cutoff time.Time) {

@@ -238,22 +238,64 @@ func credentialPath(path string) bool {
 }
 
 func (env environment) protectedWorkspacePath(cwd, path string) bool {
-	if credentialPath(path) || env.privatePath(cwd, path) {
-		return true
-	}
-	// The embedding environment can add private paths alongside the process defaults.
-	return env != nil && environment(nil).privatePath(cwd, path)
+	return env.workspaceGuard(cwd, "")(path)
 }
 
-func (env environment) privatePath(cwd, path string) bool {
-	if name := env.get("ADA_KEYCHAIN_FILE"); name != "" && filepath.Clean(name) == path {
-		return true
+// Resolve private roots once per directory listing or search. File tools use
+// resolved paths even when the configured data directory contains a symlink.
+func (env environment) workspaceGuard(cwd, readSession string) func(string) bool {
+	var dataDirs, keys []string
+	add := func(paths []string, name string) []string {
+		if name == "" {
+			return paths
+		}
+		if clean := filepath.Clean(name); !slices.Contains(paths, clean) {
+			paths = append(paths, clean)
+		}
+		if target, err := resolveWriteTarget(name); err == nil && !slices.Contains(paths, target) {
+			paths = append(paths, target)
+		}
+		return paths
 	}
-	data := env.dataDir()
-	if contained(filepath.Join(data, "worktrees"), cwd) && contained(cwd, path) {
+	dataDirs = add(dataDirs, env.dataDir())
+	keys = add(keys, env.get("ADA_KEYCHAIN_FILE"))
+	var outputs []string
+	if readSession != "" {
+		for _, data := range dataDirs {
+			outputs = append(outputs, toolOutputDir(data, readSession))
+		}
+	}
+	// Embedded clients can have private paths alongside the host defaults.
+	if env != nil {
+		host := environment(nil)
+		if host.dataDir() != env.dataDir() {
+			dataDirs = add(dataDirs, host.dataDir())
+		}
+		keys = add(keys, host.get("ADA_KEYCHAIN_FILE"))
+	}
+	return func(path string) bool {
+		if credentialPath(path) || slices.Contains(keys, path) {
+			return true
+		}
+		for i, data := range dataDirs {
+			if !contained(data, path) || contained(filepath.Join(data, "uploads"), path) {
+				continue
+			}
+			if contained(filepath.Join(data, "worktrees"), cwd) && contained(cwd, path) {
+				continue
+			}
+			if i < len(outputs) && outputs[i] != "" && contained(outputs[i], path) {
+				// A nested output directory still has to pass the host's rules.
+				continue
+			}
+			return true
+		}
 		return false
 	}
-	return contained(data, path) && !contained(filepath.Join(data, "uploads"), path)
+}
+
+func (s Scope) readGuard() func(string) bool {
+	return s.Config.env.workspaceGuard(s.Session.CWD, s.Session.ID)
 }
 
 var permissionRanks = map[string]int{"yolo": 0, "auto": 1, "ask": 2, "read-only": 3}
@@ -392,8 +434,11 @@ func (k *Kernel) authorizeTool(ctx context.Context, s Scope, name, arg, path, di
 	read := access.Policy == "read" || access.Policy == "process" && s.readOnlyShell()
 	mcpTool := strings.HasPrefix(name, "mcp__")
 	publicWeb := access.Policy == "web"
-	ownOutput := read && s.Session.ID != "" && !credentialPath(path) && contained(filepath.Join(c.env.dataDir(), "tool-output", s.Session.ID), path)
-	if path != "" && c.env.protectedWorkspacePath(s.Session.CWD, path) && !ownOutput {
+	var readSession string
+	if read {
+		readSession = s.Session.ID
+	}
+	if path != "" && c.env.workspaceGuard(s.Session.CWD, readSession)(path) {
 		if access.Files == "write" {
 			return fmt.Errorf("writing %s is blocked by policy (credential store)", path)
 		}

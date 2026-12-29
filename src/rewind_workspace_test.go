@@ -1,6 +1,7 @@
 package ada
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -8,10 +9,190 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/miantiao-me/ada/src/wire"
 )
+
+func TestRewindRetryHint(t *testing.T) {
+	result := RewindResult{previousHead: "prev_123", Head: "next-456", Conflicts: []string{"note"}}
+	if hint := result.RetryHint("ada rewind"); !strings.Contains(hint, "ada rewind prev_123 --no-files") || !strings.Contains(hint, "ada rewind next-456 --force") {
+		t.Fatalf("missing recovery steps: %s", hint)
+	}
+	for _, id := range []string{"", "abc", "--help", "e_1;echo", "e_1\nmore", "$(pwd)"} {
+		for _, head := range []*string{&result.previousHead, &result.Head} {
+			old := *head
+			*head = id
+			if hint := result.RetryHint("ada rewind"); hint != "" {
+				t.Errorf("suggested an unusable command for %q: %s", id, hint)
+			}
+			*head = old
+		}
+	}
+}
+
+func TestSessionExclusiveBeforeTurnStart(t *testing.T) {
+	k, dir := mockKernel(t, `{"text":"Ready."}`, func(c *Config) { c.Titles = false })
+	ctx := t.Context()
+	s, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := Open(dir, filepath.Join(dir, "session.db"), k.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	k.AttachSession(s.ID)
+	other.AttachSession(s.ID)
+	checked := false
+	_, err = k.Prompt(ctx, s.ID, Prompt{Text: "First", OnTask: func(phase string) {
+		if phase != "running" || checked {
+			return
+		}
+		checked = true
+		// Neither the user event nor the running activity row has been written yet.
+		other.Store.pruneActivity()
+		if _, err := other.Rewind(s.ID, "", false, false); !errors.Is(err, ErrBusy) {
+			t.Errorf("concurrent rewind: %v", err)
+		}
+		if _, err := other.Prompt(ctx, s.ID, Prompt{Text: "Concurrent"}); !errors.Is(err, ErrBusy) {
+			t.Errorf("concurrent prompt: %v", err)
+			return
+		}
+		// ACP can wait on local activity, but retrying a remote lock would spin.
+		var out bytes.Buffer
+		r := &rpc{k: other, out: json.NewEncoder(&out), protocol: 2}
+		session := &rpcSession{ctx: ctx, base: other.Config}
+		request := rpcPrompt{id: 1, version: 2, input: &Prompt{Text: "Concurrent"}}
+		if !r.startPrompt(s.ID, session, &request) || wire.Int(wire.Obj(wire.Parse(out.String())["error"])["code"]) != -32602 {
+			t.Errorf("ACP should reject the busy session without retrying: %s", out.String())
+		}
+	}})
+	if err != nil || !checked {
+		t.Fatal(checked, err)
+	}
+	if _, err := other.Prompt(ctx, s.ID, Prompt{Text: "Second"}); err != nil {
+		t.Fatalf("prompt after the other client became idle: %v", err)
+	}
+	branch, err := k.Store.Events(s.ID, true)
+	if err != nil || len(branch) != 4 || transcript(branch[0]) != "First" || transcript(branch[2]) != "Second" {
+		t.Fatalf("unexpected branch after two prompts: %d events, %v", len(branch), err)
+	}
+}
+
+func TestRewindDuringTurnInAnotherKernel(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"write","input":{"path":"note","content":"first"}}
+{"text":"Created."}
+{"text":"Second reply."}`, func(c *Config) { c.Titles = false })
+	ctx := t.Context()
+	s, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Prompt(ctx, s.ID, Prompt{Text: "Create note", Mode: "yolo"}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := k.Store.Events(s.ID, true)
+	if err != nil || len(events) < 2 {
+		t.Fatal(events, err)
+	}
+	other, err := Open(dir, filepath.Join(dir, "session.db"), k.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	file := filepath.Join(dir, "note")
+	var prompt string
+	_, err = k.Prompt(ctx, s.ID, Prompt{Text: "Second prompt", Emit: func(u Update) {
+		if u.Kind != "turn_start" {
+			return
+		}
+		prompt = u.Text
+		if _, err := other.Store.Append(ctx, s.ID, "plugin_reload", wire.Object{}, 0, 0, false); !errors.Is(err, ErrBusy) {
+			t.Errorf("plugin event during a running turn: %v", err)
+		}
+		if err := other.Store.MoveHead(s.ID, events[0].ID); !errors.Is(err, ErrBusy) {
+			t.Errorf("moving the head during a running turn: %v", err)
+		}
+		if _, err := other.Rewind(s.ID, events[0].ID, true, true); !errors.Is(err, ErrBusy) {
+			t.Errorf("forced rewind during a running turn: %v", err)
+		}
+		k.waitingForPermission(s.ID, 1)
+		defer k.waitingForPermission(s.ID, -1)
+		if _, err := other.Rewind(s.ID, events[0].ID, false, false); !errors.Is(err, ErrBusy) {
+			t.Errorf("conversation rewind during approval: %v", err)
+		}
+	}})
+	if err != nil || prompt == "" {
+		t.Fatal(prompt, err)
+	}
+	branch, err := other.Store.Events(s.ID, true)
+	if err != nil || len(branch) != len(events)+2 || branch[len(branch)-1].Parent != prompt {
+		t.Fatalf("lost the prompt for the second reply: %+v, %v", branch, err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "first" {
+		t.Fatalf("note changed during a running turn: %q, %v", data, err)
+	}
+	if r, err := other.Rewind(s.ID, events[0].ID, true, false); err != nil || !slices.Equal(r.Restored, []string{file}) {
+		t.Fatalf("rewind after the turn finished: %+v, %v", r, err)
+	}
+}
+
+func TestRewindDuringDirectChildTurn(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"task":"Create the note"}}
+{"agent":"general","tool":"write","input":{"path":"note","content":"child"}}
+{"agent":"general","text":"Created."}
+{"text":"Done."}
+{"text":"Follow-up."}`, func(c *Config) { c.Titles = false })
+	ctx := t.Context()
+	s, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Prompt(ctx, s.ID, Prompt{Mode: "yolo", Text: "Delegate"}); err != nil {
+		t.Fatal(err)
+	}
+	children, err := k.Store.Children(s.ID)
+	if err != nil || len(children) != 1 {
+		t.Fatal(children, err)
+	}
+	parent, err := k.Store.Events(s.ID, true)
+	if err != nil || len(parent) < 2 {
+		t.Fatal(parent, err)
+	}
+	other, err := Open(dir, filepath.Join(dir, "session.db"), k.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	checked := false
+	_, err = k.Prompt(ctx, children[0].ID, Prompt{Text: "Continue directly", OnTask: func(phase string) {
+		if phase != "running" || checked {
+			return
+		}
+		checked = true
+		for _, host := range []*Kernel{other, k} {
+			if _, err := host.Rewind(s.ID, parent[0].ID, true, true); !errors.Is(err, ErrBusy) {
+				t.Errorf("parent rewind during child turn: %v", err)
+			}
+		}
+		if err := other.Store.Fork(children[0].ID, parent[0].ID); !errors.Is(err, ErrBusy) {
+			t.Errorf("replacing child head during its turn: %v", err)
+		}
+	}})
+	if err != nil || !checked {
+		t.Fatal(checked, err)
+	}
+	file := filepath.Join(dir, "note")
+	if data, err := os.ReadFile(file); err != nil || string(data) != "child" {
+		t.Fatalf("child file changed while busy: %q, %v", data, err)
+	}
+	if r, err := other.Rewind(s.ID, parent[0].ID, true, false); err != nil || !slices.Equal(r.Restored, []string{file}) {
+		t.Fatalf("after child turn: %+v, %v", r, err)
+	}
+}
 
 func TestRewindExistingFileWithoutWritableTemporaryDirectory(t *testing.T) {
 	k, cwd := mockKernel(t, "")

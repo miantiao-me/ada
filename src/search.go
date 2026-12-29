@@ -99,18 +99,15 @@ func searchRuleBlocks(s Scope, tool, path string) bool {
 	return call.matchingRule(rules.Deny, true) != "" || call.matchingRule(rules.Ask, true) != ""
 }
 
-func searchPathBlocked(s Scope, tool, path string) bool {
-	return s.Config.env.protectedWorkspacePath(s.Session.CWD, path) || searchRuleBlocks(s, tool, path)
-}
-
 func walkSearch(ctx context.Context, s Scope, start searchRoot, tool string, includes func(string) bool, visit func(searchFile) bool) (int, error) {
 	root := start.path
 	cwd := s.Session.CWD
 	ignores := repoIgnores(root)
 	inherited := len(ignores)
+	protected := s.readGuard()
+	blocked := func(path string) bool { return protected(path) || searchRuleBlocks(s, tool, path) }
 	policyBlocks := func(path, rel string) bool {
-		return searchPathBlocked(s, tool, path) ||
-			start.alias != "" && searchPathBlocked(s, tool, filepath.Join(start.alias, filepath.FromSlash(rel)))
+		return blocked(path) || start.alias != "" && blocked(filepath.Join(start.alias, filepath.FromSlash(rel)))
 	}
 	skipped := 0
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
@@ -142,7 +139,7 @@ func walkSearch(ctx context.Context, s Scope, start searchRoot, tool string, inc
 		rel, _ := filepath.Rel(root, path)
 		rel = filepath.ToSlash(rel)
 		if entry.IsDir() {
-			if strings.Count(rel, "/") >= 63 || s.Config.env.protectedWorkspacePath(cwd, path) {
+			if strings.Count(rel, "/") >= 63 || protected(path) {
 				return filepath.SkipDir
 			}
 			if path != root && policyBlocks(path, rel) {
@@ -163,12 +160,13 @@ func walkSearch(ctx context.Context, s Scope, start searchRoot, tool string, inc
 			if err != nil {
 				return nil
 			}
+			target = canonicalFileSpelling(target)
 		}
 		info, err := os.Stat(target)
 		if err != nil || !info.Mode().IsRegular() {
 			return nil
 		}
-		if policyBlocks(path, rel) || target != path && searchPathBlocked(s, tool, target) {
+		if policyBlocks(path, rel) || target != path && blocked(target) {
 			skipped++
 			return nil
 		}
@@ -252,12 +250,13 @@ func globWalkRoot(s Scope, root, pattern string) (searchRoot, string, int, error
 	if filepath.IsAbs(base) || hasParentComponent(base) {
 		return searchRoot{path: root}, pattern, 0, nil
 	}
+	protected := s.readGuard()
 	for part := range strings.SplitSeq(base, "/") {
 		if part == "." || part == "" {
 			continue
 		}
 		requested = filepath.Join(requested, part)
-		if s.Config.env.protectedWorkspacePath(s.Session.CWD, requested) {
+		if protected(requested) {
 			return searchRoot{}, "", 0, nil
 		}
 		if searchRuleBlocks(s, "glob", requested) {
@@ -273,7 +272,7 @@ func globWalkRoot(s Scope, root, pattern string) (searchRoot, string, int, error
 				if dir != resolved && !contained(s.Session.CWD, dir) && !contained(root, dir) {
 					break
 				}
-				if s.Config.env.protectedWorkspacePath(s.Session.CWD, dir) {
+				if protected(dir) {
 					return searchRoot{}, "", 0, nil
 				}
 				if searchRuleBlocks(s, "glob", dir) {

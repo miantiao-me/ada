@@ -164,6 +164,39 @@ func TestCLIPromptRouting(t *testing.T) {
 	}
 }
 
+func TestCLIRejectsEmptyOptionValuesBeforeInference(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	dir := t.TempDir()
+	script := filepath.Join(dir, "mock.jsonl")
+	if err := os.WriteFile(script, []byte(`{"text":"not JSON"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ADA_MOCK_SCRIPT", script)
+	t.Setenv("ADA_MOCK_RECORD", filepath.Join(dir, "requests"))
+	t.Setenv("ADA_DB", filepath.Join(dir, "sessions.db"))
+	for _, args := range [][]string{
+		{"--file", ".", "--file", ""}, {"--image="}, {"--plugin", ""}, {"--write-root="},
+		{"--db", ""}, {"--schema", ""}, {"--profile="}, {"acp", "--schema="}, {"serve", "--profile="},
+	} {
+		if args[0] == "acp" || args[0] == "serve" {
+			if _, err := parse(args); err == nil {
+				t.Errorf("accepted %q", args)
+			}
+			continue
+		}
+		var out, stderr strings.Builder
+		code := Run(t.Context(), append(args, "-p", "Read this"), nil, &out, &stderr)
+		flag, _, _ := strings.Cut(args[0], "=")
+		if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), flag) {
+			t.Errorf("%q: exit=%d, stdout=%q, stderr=%q", args, code, &out, &stderr)
+		}
+	}
+	if _, err := os.Stat(os.Getenv("ADA_MOCK_RECORD")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected model request: %v", err)
+	}
+}
+
 func TestACPTerminalAuthUsesProviderLogin(t *testing.T) {
 	o, err := parse([]string{"acp", "login", "codex"})
 	if err != nil || o.command != "login" || len(o.args) != 1 || o.args[0] != "codex" {

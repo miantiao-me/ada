@@ -28,6 +28,85 @@ class SDKTest(unittest.IsolatedAsyncioTestCase):
             async with fixture_client(cwd, script) as client:
                 self.assertEqual((await client.run("hello"))["text"], "ok")
 
+    async def test_resume_while_previous_turn_is_closing(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            script = Path(cwd, "mock.jsonl")
+            script.write_text('{"text":"one","delay_ms":1000}\n{"text":"two"}\n{"text":"three"}')
+            async with fixture_client(cwd, script) as client:
+                first = await client.create_session()
+                stream = first.prompt("first")
+                self.assertEqual((await anext(stream))["text"], "one")
+                await first.close()
+                with self.assertRaisesRegex(AdaError, "Session closed"):
+                    await anext(stream)
+                session = await client.resume_session(first.id)
+                for text in ("two", "three"):
+                    events = [e async for e in session.prompt(text)]
+                    self.assertEqual([e["text"] for e in events if e["type"] == "text"], [text])
+                    self.assertEqual(events[-1]["stopReason"], "end_turn")
+
+    async def test_done_releases_session_before_next_iteration(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            script = Path(cwd, "mock.jsonl")
+            script.write_text('{"text":"one"}\n{"text":"two"}')
+            async with fixture_client(cwd, script) as client:
+                session = await client.create_session()
+                first = session.prompt("first")
+                async for event in first:
+                    if event["type"] == "done":
+                        break
+                second = [e async for e in session.prompt("second")]
+                self.assertEqual(second[0]["text"], "two")
+                await first.aclose()
+
+    async def test_invalid_unicode_does_not_block_session(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            script = Path(cwd, "mock.jsonl")
+            script.write_text('{"text":"ok"}')
+            async with fixture_client(cwd, script) as client:
+                session = await client.create_session()
+                with self.assertRaises(UnicodeError):
+                    await asyncio.wait_for(anext(session.prompt("abc\ud83d")), 2)
+                events = [e async for e in session.prompt("abc😀\ud83d\ude00")]
+                self.assertEqual(events[0]["text"], "ok")
+                self.assertIn("abc😀😀", await session.export())
+
+    @unittest.skipIf(os.name == "nt", "uses a POSIX shell child")
+    async def test_run_preserves_protocol_error_during_cleanup(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            binary = Path(cwd, "fail-prompt")
+            binary.write_text('''#!/bin/sh
+read request
+echo '{"id":1,"result":{}}'
+read request
+echo '{"id":2,"result":{"sessionId":"one"}}'
+read request
+echo '{"id":3,"result":{"messageId":"m"}}'
+echo '{"id":null,"error":{"message":"parse error"}}'
+cat >/dev/null
+''')
+            binary.chmod(0o700)
+            async with Ada(binary=str(binary), cwd=cwd) as client:
+                with self.assertRaisesRegex(AdaError, "parse error"):
+                    await asyncio.wait_for(client.run("one"), 3)
+
+    async def test_cancelled_question_future_does_not_stall_prompt(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            script = Path(cwd, "mock.jsonl")
+            script.write_text('{"tool":"ask_user","input":{"question":"Choose"}}\n'
+                              '{"text":"worked"}\n{"text":"next"}')
+            answer = asyncio.get_running_loop().create_future()
+            answer.cancel()
+            async with fixture_client(cwd, script, on_question=lambda _: answer) as client:
+                session = await client.create_session()
+
+                async def consume(text):
+                    return [e async for e in session.prompt(text)]
+
+                first = await asyncio.wait_for(consume("choose"), 3)
+                self.assertEqual(first[-1]["stopReason"], "end_turn")
+                self.assertEqual((await consume("again"))[0]["text"], "next")
+
     async def test_round_trip(self):
         with tempfile.TemporaryDirectory() as cwd:
             script = Path(cwd, "mock.jsonl")
@@ -163,7 +242,20 @@ class SDKTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("cancelled", states)
                 self.assertFalse(Path(cwd, "unexpected").exists())
 
+    @unittest.skipUnless(hasattr(asyncio, "eager_task_factory"), "requires Python 3.12+")
+    async def test_eager_question_callback(self):
+        loop = asyncio.get_running_loop()
+        factory = loop.get_task_factory()
+        try:
+            loop.set_task_factory(asyncio.eager_task_factory)
+            await asyncio.wait_for(self._question_and_clone(), 3)
+        finally:
+            loop.set_task_factory(factory)
+
     async def test_question_and_clone(self):
+        await self._question_and_clone()
+
+    async def _question_and_clone(self):
         with tempfile.TemporaryDirectory() as cwd:
             script = Path(cwd, "questions")
             script.write_text('{"tool":"ask_user","input":{"question":"Choose"}}\n{"text":"answered"}\n')

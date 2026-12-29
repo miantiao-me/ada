@@ -818,6 +818,9 @@ func sessionCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg
 		if summary := result.Summary(k.CWD); summary != "" {
 			fmt.Fprintln(out, summary)
 		}
+		if hint := result.RetryHint("/rewind"); hint != "" {
+			fmt.Fprintln(out, hint)
+		}
 	default:
 		return false, nil
 	}

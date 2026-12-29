@@ -602,6 +602,7 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 		return "", err
 	}
 	imported := make([]CheckpointSession, 0, len(data))
+	var existing []CheckpointSession
 	for i, d := range data {
 		v := d.Session
 		v.originalCWD = nil
@@ -617,6 +618,9 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 		if !inserted {
 			if i == 0 {
 				return "", errors.New("that session already exists in this store")
+			}
+			if v.SpawnEvent != "" && v.ParentSession != "" {
+				existing = append(existing, CheckpointSession{Session: v, Events: d.Events})
 			}
 			continue
 		}
@@ -674,7 +678,61 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 			return "", errors.New("checkpoint event references a missing parent")
 		}
 	}
+	for _, child := range existing {
+		// Only a spawn actually added by this import can claim a standalone child.
+		if _, added := eventParents[child.Session.SpawnEvent]; !added {
+			continue
+		}
+		unlock, err := s.lockIdleSession(child.Session.ID)
+		if errors.Is(err, ErrBusy) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		defer unlock()
+		if err := s.reconnectAgent(ctx, tx, child); err != nil {
+			return "", err
+		}
+	}
 	return cp.Session.Session.ID, tx.Commit()
+}
+
+// Importing a child alone clears its parent, but keeps the original spawn ID.
+// Never transfer undo rights to a parent if either copy has since diverged.
+func (s *Store) reconnectAgent(ctx context.Context, tx *sql.Tx, child CheckpointSession) error {
+	v := child.Session
+	stored, err := lookupSession(tx, v.ID)
+	if err != nil {
+		return err
+	}
+	if stored.ParentSession != "" || stored.SpawnEvent != v.SpawnEvent || stored.Agent != v.Agent ||
+		stored.CWD != v.CWD || stored.Head != v.Head || stored.Events != len(child.Events) {
+		return nil
+	}
+	events, err := s.sessionEvents(tx, v.ID)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]Event, len(events))
+	for _, e := range events {
+		byID[e.ID] = e
+	}
+	for _, e := range child.Events {
+		old, ok := byID[e.ID]
+		payload, err := canonicalJSONPayload(e.Payload)
+		if !ok || err != nil || e.Session != "" && e.Session != v.ID || old.Parent != e.Parent || old.Time != e.Time ||
+			old.Kind != e.Kind || old.PluginID != e.PluginID || old.Tainted != e.Tainted ||
+			old.TokensIn != e.TokensIn || old.TokensOut != e.TokensOut || !bytes.Equal(old.Payload, payload) {
+			return nil
+		}
+		delete(byID, e.ID)
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE sessions SET parent_session=? WHERE id=? AND EXISTS (
+		SELECT 1 FROM events WHERE id=? AND session_id=? AND kind='agent_spawn' AND json_extract(payload,'$.child')=?
+	) AND NOT EXISTS (SELECT 1 FROM ada_activity WHERE session=? AND state<>'idle')`,
+		v.ParentSession, v.ID, v.SpawnEvent, v.ParentSession, v.ID, v.ID)
+	return err
 }
 
 func checkCheckpointSessions(data []CheckpointSession) error {

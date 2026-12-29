@@ -12,6 +12,7 @@ import (
 
 	"github.com/miantiao-me/ada/kernel"
 	"github.com/miantiao-me/ada/src/wire"
+	"golang.org/x/text/unicode/norm"
 )
 
 type fileAccess uint8
@@ -21,19 +22,27 @@ const (
 	accessRead
 	accessWrite
 	accessWorkspace
+	accessExecute
 )
 
 type toolAccess struct {
 	files fileAccess
 	path  string
+	group string
 	key   string
 	info  os.FileInfo
 }
 
 func (a toolAccess) conflicts(b toolAccess) bool {
-	return a.key != "" && a.key == b.key ||
-		a.files == accessWrite && b.touches(a) ||
-		b.files == accessWrite && a.touches(b)
+	if a.group != "" && a.group == b.group && (a.key == b.key || a.key == "" || b.key == "") {
+		return true
+	}
+	// Shells, agents and scripts may change unknown files. Order them with
+	// explicit file operations while allowing independent executions to overlap.
+	if a.files == accessExecute || b.files == accessExecute {
+		return a.files != b.files && a.files != accessNone && b.files != accessNone
+	}
+	return a.files == accessWrite && b.touches(a) || b.files == accessWrite && a.touches(b)
 }
 
 func (a toolAccess) touches(other toolAccess) bool {
@@ -41,7 +50,7 @@ func (a toolAccess) touches(other toolAccess) bool {
 		return false
 	}
 	return a.files == accessWorkspace || a.path == "" || other.path == "" ||
-		a.path == other.path || runtime.GOOS == "windows" && strings.EqualFold(a.path, other.path) ||
+		contained(a.path, other.path) || contained(other.path, a.path) ||
 		a.info != nil && other.info != nil && os.SameFile(a.info, other.info)
 }
 
@@ -53,15 +62,18 @@ func (k *Kernel) accessOf(s Scope, b wire.Block) toolAccess {
 	meta, known := official().byName[b.Name]
 	if !known {
 		if server, _, ok := splitMCPName(b.Name); ok {
-			return toolAccess{key: "mcp:" + server}
+			return toolAccess{group: "mcp", key: server}
 		}
 		return toolAccess{}
 	}
 	spec := meta.Access
 	access := s.fileAccess(b, spec.Files)
+	if access.files == accessWorkspace && spec.Policy != "read" {
+		access.files = accessExecute
+	}
 	if spec.Key != "" {
 		if id := wire.Str(b.Input[spec.Field]); id != "" {
-			access.key = spec.Key + ":" + id
+			access.group, access.key = spec.Key, id
 		}
 	}
 	return access
@@ -83,6 +95,14 @@ func (s Scope) fileAccess(b wire.Block, files string) toolAccess {
 		access.path = file.resolved
 		if access.path != "" {
 			access.info, _ = os.Stat(access.path)
+			// A new name does not have a file identity yet. Compare a conservative
+			// spelling for scheduling only, including on case-sensitive volumes.
+			if runtime.GOOS == "darwin" {
+				access.path = norm.NFC.String(access.path)
+			}
+			if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+				access.path = strings.ToUpper(access.path)
+			}
 		}
 	case "workspace":
 		access.files = accessWorkspace
@@ -164,6 +184,16 @@ func (k *Kernel) executeCalls(ctx context.Context, s Scope, calls []wire.Block, 
 		b = k.coerceToolCall(s, b)
 		slot.call = b
 		slot.access = k.accessOf(s, b)
+		if claims != nil {
+			// A hook can supply a missing handle as well as replace an existing one.
+			group := slot.access.group
+			if group == "" {
+				group = official().byName[b.Name].Access.Key
+			}
+			if slot.access.files != accessNone || group != "" {
+				claims.Reserve(i, toolAccess{files: slot.access.files, group: group})
+			}
+		}
 	}
 	queue := &toolEvents{wake: make(chan struct{}, 1)}
 	cancelled := toolRejected(skipCancelled.message())
@@ -173,6 +203,9 @@ func (k *Kernel) executeCalls(ctx context.Context, s Scope, calls []wire.Block, 
 		for i := range batch.Ready {
 			b := slots[i].call
 			if ctx.Err() != nil {
+				if claims != nil {
+					claims.Release(i)
+				}
 				batch.Complete(i)
 				slots[i].output = k.prepareToolResult(s, b, cancelled)
 			} else {
@@ -195,6 +228,9 @@ func (k *Kernel) executeCalls(ctx context.Context, s Scope, calls []wire.Block, 
 					result := cancelled
 					if ctx.Err() == nil {
 						result = k.executeTool(ctx, callScope, &b, b.ToolInput())
+					}
+					if claims != nil {
+						claims.Release(i)
 					}
 					finish := func() {
 						defer k.wakeDaemonPluginTimers()
@@ -340,7 +376,6 @@ func (k *Kernel) executeTool(ctx context.Context, s Scope, b *wire.Block, input 
 			if !p.claims.Acquire(ctx, p.index, k.accessOf(s, *b), s.releaseToolPreflight) {
 				return toolRejected(skipCancelled.message())
 			}
-			defer p.claims.Release(p.index)
 		}
 	}
 	// The gate announces the resolved call after approval, before work starts.

@@ -41,6 +41,22 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// consume removes the snapshot read by a poll. Writers may have appended
+// more output or evicted some or all of the snapshot during filtering.
+func (b *tailBuffer) consume(ctx context.Context, n int) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.data = b.data[max(0, n-b.dropped):]
+	b.dropped = max(0, b.dropped-n)
+	if len(b.data) == 0 {
+		b.data = nil
+	}
+	return nil
+}
+
 // shellCapture keeps the start of a foreground command when its tail overflows.
 type shellCapture struct {
 	head, tail []byte
@@ -65,11 +81,19 @@ func (c *shellCapture) String() string {
 	if c.skipped == 0 {
 		return string(c.head) + string(c.tail)
 	}
-	tail := c.tail
+	head, tail := c.head, c.tail
+	// Either edge of the gap can fall inside a multi-byte rune.
+	for i := max(0, len(head)-utf8.UTFMax+1); i < len(head); i++ {
+		if !utf8.FullRune(head[i:]) {
+			head = head[:i]
+			break
+		}
+	}
 	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
 		tail = tail[1:]
 	}
-	return fmt.Sprintf("%s\n[… %d bytes of output not kept …]\n%s", c.head, c.skipped, tail)
+	skipped := c.skipped + len(c.head) - len(head) + len(c.tail) - len(tail)
+	return fmt.Sprintf("%s\n[… %d bytes of output not kept …]\n%s", head, skipped, tail)
 }
 
 type shellJob struct {
@@ -77,6 +101,7 @@ type shellJob struct {
 	command string
 	cancel  context.CancelFunc
 	done    chan struct{}
+	poll    sync.Mutex // Serialize readers without blocking output or stop during filtering.
 	buf     tailBuffer
 	// The buffer mutex also guards status changes so output and status are read together.
 	code   int
@@ -326,6 +351,14 @@ func (k *Kernel) background(ctx context.Context, s Scope, name string, input wir
 		}
 		return ToolResult{Content: fmt.Sprintf("Stopping %s (%s)", id, firstLine(job.command, 120))}
 	}
+	var re *searchRegex
+	if filter := wire.Str(input["filter"]); filter != "" {
+		var err error
+		re, err = compileSearchRegex(filter, false, false)
+		if err != nil {
+			return failure(errors.New("invalid filter regular expression"))
+		}
+	}
 	if input["wait"] == true {
 		select {
 		case <-ctx.Done():
@@ -333,26 +366,39 @@ func (k *Kernel) background(ctx context.Context, s Scope, name string, input wir
 		case <-job.done:
 		}
 	}
+	job.poll.Lock()
+	defer job.poll.Unlock()
+	if err := ctx.Err(); err != nil {
+		return failure(err)
+	}
 	job.buf.mu.Lock()
 	text, dropped := string(job.buf.data), job.buf.dropped
-	job.buf.data, job.buf.dropped = nil, 0
 	status, code := job.status, job.code
 	job.buf.mu.Unlock()
 
-	if filter := wire.Str(input["filter"]); filter != "" {
-		re, err := compileSearchRegex(filter, false, false)
-		if err != nil {
-			return failure(errors.New("invalid filter regular expression"))
+	through := dropped + len(text)
+	if dropped > 0 {
+		for len(text) > 0 && !utf8.RuneStart(text[0]) {
+			text = text[1:]
+			dropped++
 		}
+	}
+	if re != nil {
 		var filtered strings.Builder
-		for line := range strings.SplitSeq(text, "\n") {
-			if re.match(line) {
-				filtered.WriteString(line + "\n")
+		for line := range strings.Lines(text) {
+			if err := ctx.Err(); err != nil {
+				return failure(err)
+			}
+			if re.match(strings.TrimSuffix(line, "\n")) {
+				filtered.WriteString(line)
 			}
 		}
 		text = filtered.String()
 	}
-	text = truncateMiddle(text, maxToolOutput)
+	if err := job.buf.consume(ctx, through); err != nil {
+		return failure(err)
+	}
+	// prepareToolResult redacts and saves the buffered output before previewing it.
 	var out strings.Builder
 	if dropped > 0 {
 		fmt.Fprintf(&out, "[%d earlier bytes were dropped (buffer full)]\n", dropped)

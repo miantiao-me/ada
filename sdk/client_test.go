@@ -2,8 +2,10 @@ package sdk
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +35,144 @@ func TestInheritReadOnly(t *testing.T) {
 	result, err := client.Run(t.Context(), "hello", nil)
 	if err != nil || result.Text != "ok" {
 		t.Fatalf("got %+v, %v", result, err)
+	}
+}
+
+func TestUnattributedProtocolErrorReleasesCaller(t *testing.T) {
+	binary := os.Getenv("ADA_SDK_TEST_BINARY")
+	if binary == "" {
+		t.Skip("set ADA_SDK_TEST_BINARY to a local build")
+	}
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	// encoding/json passes a raw, unpaired surrogate through. ACP reports
+	// a parse error without an ID, including during initialization.
+	c, err := New(ctx, Options{Binary: binary, CWD: dir, NoSave: true, Env: map[string]string{
+		"HOME": dir, "USERPROFILE": dir, "XDG_CONFIG_HOME": dir, "XDG_DATA_HOME": dir, "XDG_CACHE_HOME": dir,
+		"ADA_OFFLINE": "1", "ADA_KEYCHAIN_FILE": filepath.Join(dir, "keys"),
+	}, Tools: map[string]Tool{"lookup": {
+		InputSchema: Object{"description": json.RawMessage(`"\ud83d"`)},
+		Execute:     func(context.Context, string, Object) (any, error) { return nil, nil },
+	}}})
+	if c != nil {
+		defer c.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "parse error") || ctx.Err() != nil {
+		t.Fatalf("unexpected initialization error: %v", err)
+	}
+}
+
+func TestInvalidOutputFailsInitialization(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell child")
+	}
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "invalid-output")
+	if err := os.WriteFile(binary, []byte(`#!/bin/sh
+read request
+echo null
+echo '{"id":"q","method":"_ada/question","params":{}}'
+cat >/dev/null
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	called := make(chan struct{}, 1)
+	c, err := New(ctx, Options{Binary: binary, CWD: dir, OnQuestion: func(context.Context, Object) Object {
+		called <- struct{}{}
+		return nil
+	}})
+	if c != nil {
+		defer c.Close()
+	}
+	if err == nil || ctx.Err() != nil || len(called) != 0 {
+		t.Fatalf("invalid frame: error %v, callbacks %d", err, len(called))
+	}
+}
+
+func TestUnserializableQuestionAnswer(t *testing.T) {
+	binary := os.Getenv("ADA_SDK_TEST_BINARY")
+	if binary == "" {
+		t.Skip("set ADA_SDK_TEST_BINARY to a local build")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "mock.jsonl")
+	if err := os.WriteFile(script, []byte(`{"tool":"ask_user","input":{"question":"Choose"}}
+{"text":"worked"}
+{"text":"next"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	c, err := New(ctx, Options{Binary: binary, CWD: dir, NoSave: true, Env: map[string]string{
+		"HOME": dir, "USERPROFILE": dir, "XDG_CONFIG_HOME": dir, "XDG_DATA_HOME": dir, "XDG_CACHE_HOME": dir,
+		"ADA_OFFLINE": "1", "ADA_MOCK_SCRIPT": script, "ADA_KEYCHAIN_FILE": filepath.Join(dir, "keys"),
+	}, OnQuestion: func(context.Context, Object) Object {
+		return Object{"answers": make(chan string)}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	session, err := c.CreateSession(ctx, SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"worked", "next"} {
+		if result, err := session.Prompt(ctx, "choose", nil, nil); err != nil || result.Text != text {
+			t.Fatalf("want %q, got %+v, %v", text, result, err)
+		}
+	}
+}
+
+func TestResumeWhilePreviousTurnIsClosing(t *testing.T) {
+	binary := os.Getenv("ADA_SDK_TEST_BINARY")
+	if binary == "" {
+		t.Skip("set ADA_SDK_TEST_BINARY to a local build")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "model.jsonl")
+	if err := os.WriteFile(script, []byte(`{"text":"one","delay_ms":1000}
+{"text":"two"}
+{"text":"three"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	c, err := New(ctx, Options{Binary: binary, CWD: dir, Env: map[string]string{
+		"HOME": dir, "USERPROFILE": dir, "XDG_CONFIG_HOME": dir, "XDG_DATA_HOME": dir, "XDG_CACHE_HOME": dir,
+		"ADA_DB": filepath.Join(dir, "test.db"), "ADA_OFFLINE": "1", "ADA_MOCK_SCRIPT": script, "ADA_KEYCHAIN_FILE": filepath.Join(dir, "keys"),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	first, err := c.CreateSession(ctx, SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := first.Prompt(ctx, "first", nil, func(event Object) {
+		if event["type"] == "text" {
+			if err := first.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if err != nil || r.Text != "one" {
+		t.Fatal(r, err)
+	}
+	session, err := c.ResumeSession(ctx, first.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	for _, text := range []string{"two", "three"} {
+		r, err := session.Prompt(ctx, text, nil, nil)
+		if err != nil || r.Text != text || r.StopReason != "end_turn" {
+			t.Fatalf("prompt %q: got %+v, %v", text, r, err)
+		}
 	}
 }
 

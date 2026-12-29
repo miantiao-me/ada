@@ -402,7 +402,7 @@ type cachedRead struct {
 func (s Scope) readFile(ctx context.Context, path, label string, args wire.Object) ToolResult {
 	budget := s.previewLimit()
 	read := func() ToolResult {
-		return s.Config.env.readPage(ctx, s.Session.CWD, path, label, wire.Int(args["offset"]), wire.Int(args["limit"]), budget, s.redact)
+		return s.readPage(ctx, path, label, wire.Int(args["offset"]), wire.Int(args["limit"]), budget)
 	}
 	if !s.Config.CacheReads || s.state == nil {
 		return read()

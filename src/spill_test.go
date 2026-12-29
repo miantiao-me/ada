@@ -61,6 +61,7 @@ func TestLargeBatchSharesOutputDirectory(t *testing.T) {
 		calls[i] = wire.Object{"name": "grep", "input": wire.Object{"path": "data.txt", "pattern": "match", "output_mode": "content"}}
 	}
 	k, dir := mockKernel(t, wire.JSON(wire.Object{"tools": calls})+"\n"+`{"text":"Done."}`, func(c *Config) { c.Titles = false })
+	t.Setenv("XDG_DATA_HOME", filepath.Join(dir, "data"))
 	writeConfigFixture(t, filepath.Join(dir, "data.txt"), strings.Repeat("matching text in the fixture\n", 90))
 	session, requests := runProfile(t, k, dir, "coding")
 	output := filepath.Join(k.Config.env.dataDir(), "tool-output", session.ID)
@@ -91,10 +92,144 @@ func TestLargeBatchSharesOutputDirectory(t *testing.T) {
 			last = e.ID
 		}
 	}
-	page := k.searchHistory(Scope{Config: k.Config, Session: session}, wire.Object{"id": last})
+	scope := Scope{Session: session, Config: k.Config, state: &scopeState{}}
+	writeConfigFixture(t, filepath.Join(output, ".env"), "matching text")
+	for _, call := range []wire.Block{
+		{Name: "read", Input: wire.Object{"path": output}},
+		{Name: "glob", Input: wire.Object{"path": output, "pattern": "*"}},
+		{Name: "grep", Input: wire.Object{"path": output, "pattern": "matching text"}},
+	} {
+		result := k.dispatch(t.Context(), scope, call)
+		if result.IsError || !strings.Contains(result.Content, files[0].Name()) || strings.Contains(result.Content, ".env") {
+			t.Errorf("%s of own saved output: %q", call.Name, result.Content)
+		}
+		other := scope
+		other.Session.ID = NewID("s")
+		if result := k.dispatch(t.Context(), other, call); !result.IsError {
+			t.Errorf("%s exposed another session's output: %q", call.Name, result.Content)
+		}
+	}
+	page := k.searchHistory(scope, wire.Object{"id": last})
 	var matches []transcriptLine
 	if wire.UnmarshalExact([]byte(page.Content), &matches) != nil || len(matches) != 1 || !strings.Contains(matches[0].Text, output) {
 		t.Error("a single result retrieved by ID lost the directory needed to read its output")
+	}
+}
+
+func TestSavedOutputWithAliasedDataDirectory(t *testing.T) {
+	k, dir := mockKernel(t, "")
+	data := filepath.Join(dir, "store")
+	if err := os.Mkdir(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "data-link")
+	createTestSymlink(t, data, alias)
+	t.Setenv("XDG_DATA_HOME", alias)
+	s := Scope{Session: Session{ID: "s_own", CWD: dir}, Config: k.Config, state: &scopeState{}}
+	own := filepath.Join(alias, "ada", "tool-output", s.Session.ID)
+	other := filepath.Join(data, "ada", "tool-output", "s_other", "other.txt")
+	writeConfigFixture(t, other, "private")
+	for _, name := range []string{"own.txt", "denied.txt", "keys.txt"} {
+		writeConfigFixture(t, filepath.Join(own, name), "match")
+	}
+	t.Setenv("ADA_KEYCHAIN_FILE", filepath.Join(own, "keys.txt"))
+	createTestSymlink(t, other, filepath.Join(own, "link.txt"))
+	s.Config.Permissions.Deny = []string{"read(**/denied.txt)"}
+	for _, call := range []wire.Block{
+		{Name: "read", Input: wire.Object{"path": own}},
+		{Name: "glob", Input: wire.Object{"path": own, "pattern": "*"}},
+		{Name: "grep", Input: wire.Object{"path": own, "pattern": "."}},
+	} {
+		result := k.dispatch(t.Context(), s, call)
+		if result.IsError || !strings.Contains(result.Content, "own.txt") || strings.Count(result.Content, ".txt") != 1 {
+			t.Errorf("%s with aliased storage: %q", call.Name, result.Content)
+		}
+	}
+	for _, path := range []string{other, filepath.Join(own, "link.txt"), filepath.Join(own, "keys.txt")} {
+		if result := k.dispatch(t.Context(), s, wire.Block{Name: "read", Input: wire.Object{"path": path}}); !result.IsError {
+			t.Errorf("read of %s allowed", path)
+		}
+	}
+	if result := k.dispatch(t.Context(), s, wire.Block{Name: "write", Input: wire.Object{"path": filepath.Join(own, "own.txt"), "content": "replacement"}}); !result.IsError {
+		t.Error("saved output was writable")
+	}
+	for _, id := range []string{"", ".", "..", "../s_other", "x/../s_other", dir} {
+		if got := toolOutputDir(data, id); got != "" {
+			t.Errorf("unsafe output directory for %q: %s", id, got)
+		}
+	}
+}
+
+func TestSavedOutputSeparatesSessionSpellings(t *testing.T) {
+	dir := t.TempDir()
+	first, err := saveToolOutput(dir, "s_owned", "first", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := saveToolOutput(dir, "s_Owned", "second", "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(first), filepath.Base(second))); !os.IsNotExist(err) {
+		t.Errorf("other session's output visible in %s: %v", filepath.Dir(first), err)
+	}
+	for id, path := range map[string]string{"s_owned": first, "s_Owned": second} {
+		if filepath.Dir(path) != toolOutputDir(dir, id) {
+			t.Errorf("unexpected output path for %s: %s", id, path)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("missing output for %s: %v", id, err)
+		}
+	}
+}
+
+func TestSavedOutputRespectsEmbeddedAndHostRoots(t *testing.T) {
+	dir := t.TempDir()
+	host := filepath.Join(dir, "host")
+	t.Setenv("XDG_DATA_HOME", host)
+	alias := filepath.Join(dir, "alias")
+	if err := os.MkdirAll(host, 0700); err != nil {
+		t.Fatal(err)
+	}
+	createTestSymlink(t, host, alias)
+	for _, root := range []string{host, alias, filepath.Join(DataDir(), "private")} {
+		env := environment{"XDG_DATA_HOME": root}
+		path := filepath.Join(toolOutputDir(env.dataDir(), "s_own"), "out.txt")
+		writeConfigFixture(t, path, "saved")
+		resolved, err := ResolveExistingPath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantBlocked := root != host && root != alias
+		if env.workspaceGuard(dir, "s_own")(resolved) != wantBlocked {
+			t.Errorf("guard for %s, want blocked=%v", root, wantBlocked)
+		}
+	}
+}
+
+func TestSavedOutputRejectsRedirectedDirectories(t *testing.T) {
+	for _, redirect := range []string{"tool-output", "session"} {
+		t.Run(redirect, func(t *testing.T) {
+			k, dir := mockKernel(t, "")
+			s := Scope{Session: Session{ID: "s_own", CWD: dir}, Config: k.Config}
+			root := filepath.Join(s.Config.env.dataDir(), "tool-output")
+			link, target := root, filepath.Join(dir, "outside")
+			if redirect == "session" {
+				link, target = filepath.Join(root, s.Session.ID), filepath.Join(root, "s_other")
+			}
+			if err := os.MkdirAll(target, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+				t.Fatal(err)
+			}
+			createTestSymlink(t, target, link)
+			result := k.prepareToolResult(s, wire.Block{Name: "grep", ID: "report"}, ToolResult{Content: strings.Repeat("log\n", 3000)})
+			files, err := os.ReadDir(target)
+			if err != nil || len(files) != 0 || strings.Contains(result.result.note, "saved at") {
+				t.Fatalf("redirected output: %v, %v, %q", files, err, result.result.note)
+			}
+		})
 	}
 }
 
@@ -179,18 +314,18 @@ func TestNestedReadPreservesLongLineBoundaries(t *testing.T) {
 func TestSavedToolOutputRetainsResultsWhenACallIDIsReused(t *testing.T) {
 	dir := t.TempDir()
 	callID := "call.report:测试/preview"
-	first, err := saveToolOutput(dir, callID, "Original command output.")
+	first, err := saveToolOutput(dir, "s_reuse", callID, "Original command output.")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, want := filepath.Base(first), "call_report________preview.txt"; got != want {
 		t.Fatalf("saved filename = %q, want %q", got, want)
 	}
-	second, err := saveToolOutput(dir, callID, "Command output after rewind.")
+	second, err := saveToolOutput(dir, "s_reuse", callID, "Command output after rewind.")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first == second || filepath.Dir(second) != dir {
+	if first == second || filepath.Dir(second) != toolOutputDir(dir, "s_reuse") {
 		t.Fatalf("the second result used %q after the first used %q", second, first)
 	}
 	for path, want := range map[string]string{first: "Original command output.", second: "Command output after rewind."} {

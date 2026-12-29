@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -18,11 +19,15 @@ import (
 )
 
 type RewindResult struct {
-	Head      string   `json:"head"`
-	Restored  []string `json:"restored"`
-	Conflicts []string `json:"conflicts"`
-	Failed    []string `json:"failed"`
+	Head         string   `json:"head"`
+	Restored     []string `json:"restored"`
+	Conflicts    []string `json:"conflicts"`
+	Failed       []string `json:"failed"`
+	previousHead string
 }
+
+// Imported event IDs need not be safe to paste into a shell.
+var rewindCommandID = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_-]{3,}$`)
 
 func (r RewindResult) Summary(cwd string) string {
 	paths := func(files []string) string {
@@ -51,7 +56,7 @@ func (r RewindResult) Summary(cwd string) string {
 		parts = append(parts, fmt.Sprintf("restored %d %s: %s", n, word(n), paths(r.Restored)))
 	}
 	if n := len(r.Conflicts); n > 0 {
-		parts = append(parts, fmt.Sprintf("left %d %s alone (changed since ada wrote them; use --force): %s", n, word(n), paths(r.Conflicts)))
+		parts = append(parts, fmt.Sprintf("left %d %s alone (changed since Ada wrote them): %s", n, word(n), paths(r.Conflicts)))
 	}
 	if len(r.Failed) > 0 {
 		parts = append(parts, "could not restore: "+paths(r.Failed))
@@ -59,8 +64,16 @@ func (r RewindResult) Summary(cwd string) string {
 	return strings.Join(parts, "; ")
 }
 
+// RetryHint describes the extra history move needed after a partial rewind.
+func (r RewindResult) RetryHint(command string) string {
+	if len(r.Conflicts) == 0 || !rewindCommandID.MatchString(r.previousHead) || !rewindCommandID.MatchString(r.Head) {
+		return ""
+	}
+	return fmt.Sprintf("The conversation has moved. To overwrite your edits, run `%s %s --no-files` first, then `%s %s --force`.", command, r.previousHead, command, r.Head)
+}
+
 func (k *Kernel) Rewind(sid, id string, files, force bool) (RewindResult, error) {
-	r := RewindResult{id, []string{}, []string{}, []string{}}
+	r := RewindResult{Head: id, Restored: []string{}, Conflicts: []string{}, Failed: []string{}}
 	s, err := k.Store.Session(sid)
 	if err != nil {
 		return r, err
@@ -73,6 +86,11 @@ func (k *Kernel) Rewind(sid, id string, files, force bool) (RewindResult, error)
 		k.mu.Unlock()
 		return r, ErrBusy
 	}
+	unlock, err := k.Store.lockSession(s.ID)
+	if err != nil {
+		k.mu.Unlock()
+		return r, err
+	}
 	done := make(chan struct{})
 	k.rewinds[s.ID] = done
 	k.wg.Add(1)
@@ -80,6 +98,7 @@ func (k *Kernel) Rewind(sid, id string, files, force bool) (RewindResult, error)
 	defer func() {
 		k.mu.Lock()
 		delete(k.rewinds, s.ID)
+		unlock()
 		k.advanceSessionLocked(s.ID, nil)
 		if child := k.agentJobs[s.ID]; child != nil && child.state == agentQueued {
 			k.scheduleAgentsLocked(nil, nil)
@@ -114,11 +133,13 @@ func (k *Kernel) Rewind(sid, id string, files, force bool) (RewindResult, error)
 		common++
 	}
 	workspaces := map[string]string{}
-	undo, err := k.rewindChanges(from[common:], workspaces)
+	childTurns := &rewindChildren{calls: make(map[string]map[string][]rewindCall), turns: make(map[string][]Event)}
+	defer childTurns.release()
+	undo, err := k.rewindChanges(from[common:], workspaces, childTurns)
 	if err != nil {
 		return r, err
 	}
-	redo, err := k.rewindChanges(to[common:], workspaces)
+	redo, err := k.rewindChanges(to[common:], workspaces, childTurns)
 	if err != nil {
 		return r, err
 	}
@@ -187,6 +208,9 @@ func (k *Kernel) Rewind(sid, id string, files, force bool) (RewindResult, error)
 			r.Failed = append(r.Failed, location.reportPath)
 		case !matches:
 			r.Conflicts = append(r.Conflicts, location.reportPath)
+			if len(from) > 0 && from[len(from)-1].Session == s.ID {
+				r.previousHead = from[len(from)-1].ID
+			}
 		default:
 			r.Restored = append(r.Restored, location.reportPath)
 		}
@@ -194,7 +218,112 @@ func (k *Kernel) Rewind(sid, id string, files, force bool) (RewindResult, error)
 	return r, k.moveBranch(s, id)
 }
 
-func (k *Kernel) rewindChanges(events []Event, workspaces map[string]string) ([]Change, error) {
+type rewindCall struct {
+	id, start string
+	time      int64
+}
+
+type rewindChildren struct {
+	calls   map[string]map[string][]rewindCall // parent session → child session → calls
+	turns   map[string][]Event                 // parent result event → child events
+	unlocks []func()
+}
+
+func (c *rewindChildren) release() {
+	for _, unlock := range c.unlocks {
+		unlock()
+	}
+}
+
+// Index all calls from this session once, including those on other branches.
+// A checkpoint can have arbitrary IDs, equal timestamps and child-first rows.
+func (c *rewindChildren) history(s *Store, id string) ([]Event, error) {
+	events, err := queryRows(s.db, func(row rowScanner) (Event, error) {
+		e := Event{Session: id}
+		var payload []byte
+		err := row.Scan(&e.ID, &e.Parent, &e.Time, &e.Kind, &payload)
+		e.Payload = payload
+		return e, err
+	}, `SELECT id,COALESCE(parent_id,''),ts_ns,kind,
+		CASE WHEN kind IN ('user','tool_result','inner_tool_call','agent_report') THEN payload END
+		FROM events WHERE session_id=? ORDER BY ts_ns,id`, id)
+	if err != nil {
+		return nil, err
+	}
+	events, err = checkpointEventOrder(events)
+	if err != nil {
+		return nil, err
+	}
+	calls := make(map[string][]rewindCall)
+	for _, e := range events {
+		if e.Kind != "tool_result" && e.Kind != "inner_tool_call" {
+			continue
+		}
+		p := configObject(e.Payload)
+		if child := configString(p["child"]); child != "" {
+			start := configString(configObject(p["child_range"])["start"])
+			calls[child] = append(calls[child], rewindCall{id: e.ID, time: e.Time, start: start})
+		}
+	}
+	c.calls[id] = calls
+	return events, nil
+}
+
+func (c *rewindChildren) index(s *Store, child Session) error {
+	if c.calls[child.ParentSession] == nil {
+		if _, err := c.history(s, child.ParentSession); err != nil {
+			return err
+		}
+	}
+	calls := c.calls[child.ParentSession][child.ID]
+	if len(calls) == 0 {
+		return nil
+	}
+	unlock, err := s.lockIdleSession(child.ID)
+	if err != nil {
+		return err
+	}
+	c.unlocks = append(c.unlocks, unlock)
+	events, err := c.history(s, child.ID)
+	if err != nil {
+		return err
+	}
+	// A background call can return before doing any work. Split at delegated
+	// prompts in parent order, keeping direct turns (task_policy) and background
+	// work with the preceding call. A fork starts with a synthetic tool result.
+	var prompts []int
+	for j, e := range events {
+		if j == 0 && e.Kind == "tool_result" && e.Parent != "" || e.Kind == "user" && len(configObject(e.Payload)["task_policy"]) == 0 {
+			prompts = append(prompts, j)
+		}
+	}
+	for i := len(calls) - 1; i > 0; i-- {
+		start := len(events)
+		if boundary := calls[i].start; boundary != "" {
+			// Older recordings can have an explicit range but no prompt.
+			if j := slices.IndexFunc(events, func(e Event) bool { return e.Parent == boundary }); j >= 0 {
+				start = j
+			}
+		} else if n := len(prompts); n > 0 {
+			j := prompts[n-1]
+			// Only consult wall time for an incomplete history, such as a
+			// queued call cancelled before its prompt was recorded.
+			ts := events[j].Time
+			if n > i || ts == 0 || ts >= calls[i-1].time && (calls[i].time == 0 || ts <= calls[i].time) {
+				start = j
+			}
+		}
+		c.turns[calls[i].id] = events[start:]
+		events = events[:start]
+		for len(prompts) > 0 && prompts[len(prompts)-1] >= start {
+			prompts = prompts[:len(prompts)-1]
+		}
+	}
+	c.turns[calls[0].id] = events
+	return nil
+}
+
+func (k *Kernel) rewindChanges(events []Event, workspaces map[string]string, childTurns *rewindChildren) ([]Change, error) {
 	s := k.Store
 	var changes []Change
 	var collect func([]Event, int) error
@@ -231,22 +360,22 @@ func (k *Kernel) rewindChanges(events []Event, workspaces map[string]string) ([]
 			if childID == "" || e.Kind == "agent_report" || depth > 8 {
 				continue
 			}
-			child, err := s.Session(childID)
-			if errors.Is(err, ErrNotFound) {
-				continue
+			if _, indexed := childTurns.turns[e.ID]; !indexed {
+				child, err := s.Session(childID)
+				if errors.Is(err, ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if child.ID != childID || child.ParentSession != e.Session {
+					continue
+				}
+				if err := childTurns.index(s, child); err != nil {
+					return err
+				}
 			}
-			if err != nil {
-				return err
-			}
-			if child.ID != childID || child.ParentSession != e.Session {
-				continue
-			}
-			// Ada follows the child's whole event tree, including edits from later direct turns.
-			childEvents, err := s.Events(child.ID, false)
-			if err != nil {
-				return err
-			}
-			if err := collect(childEvents, depth+1); err != nil {
+			if err := collect(childTurns.turns[e.ID], depth+1); err != nil {
 				return err
 			}
 		}

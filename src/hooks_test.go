@@ -658,6 +658,64 @@ func TestStopHookFeedbackMergesWithThePreviousUserMessage(t *testing.T) {
 	t.Fatal("turn did not record the stop hook feedback")
 }
 
+func TestHookInheritedPipes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell")
+	}
+	t.Setenv("ADA_SHELL", "/bin/sh")
+	for _, tc := range []string{"timeout", "cancel", "completed", "detached"} {
+		t.Run(tc, func(t *testing.T) {
+			dir := t.TempDir()
+			s := Scope{Config: Config{Network: true, Sandbox: "off"}, Session: Session{CWD: dir}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			hook := ShellHook{Command: `(sleep 0.45; touch late) & exit 0`, Timeout: 150}
+			var input wire.Object
+			switch tc {
+			case "cancel":
+				// Only the input pipe stays open. Fill it to block the writer.
+				hook.Command = `exec 3<&0; (sleep 0.45; touch late) <&3 >/dev/null 2>&1 & exit 0`
+				input = wire.Object{"text": strings.Repeat("x", 1<<20)}
+				hook.Timeout = 5000
+				timer := time.AfterFunc(150*time.Millisecond, cancel)
+				defer timer.Stop()
+			case "completed":
+				// Honor the hook deadline even when a child takes over a second
+				// to deliver its decision after the shell exits.
+				hook.Command = `(sleep 1.1; echo 'blocked by child' >&2) & exit 2`
+				hook.Timeout = 5000
+			case "detached":
+				hook.Command = `(sleep 0.45; touch late) </dev/null >/dev/null 2>&1 & exit 0`
+			}
+			answer, _, err := runHook(ctx, s, hook, "before_tool", "write", input)
+			switch tc {
+			case "timeout":
+				if err != nil || answer["deny"] != "before_tool hook timed out" {
+					t.Fatalf("deadline: %v, %v", answer, err)
+				}
+			case "cancel":
+				if err != context.Canceled {
+					t.Fatalf("cancellation: %v, %v", answer, err)
+				}
+			case "completed":
+				if err != nil || answer["deny"] != "blocked by child" {
+					t.Fatalf("inherited stderr: %v, %v", answer, err)
+				}
+				return
+			case "detached":
+				if err != nil || answer != nil {
+					t.Fatalf("detached command: %v, %v", answer, err)
+				}
+			}
+			time.Sleep(550 * time.Millisecond)
+			_, err = os.Stat(filepath.Join(dir, "late"))
+			if tc == "detached" && err != nil || tc != "detached" && !os.IsNotExist(err) {
+				t.Fatalf("unexpected child side effect after %s: %v", tc, err)
+			}
+		})
+	}
+}
+
 func TestBeforeToolDeadline(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a POSIX shell")

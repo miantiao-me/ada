@@ -17,6 +17,12 @@ async def _invoke(callback, *args):
     return await result if inspect.isawaitable(result) else result
 
 
+class _PromptStream(asyncio.Queue):
+    def __init__(self):
+        super().__init__()
+        self.ack = asyncio.get_running_loop().create_future()
+
+
 class Ada:
     def __init__(self, *, binary="ada", cwd=".", env=None, mode=None, model=None,
                  save=True, on_permission=None, on_question=None, tools=None, workspaces=()):
@@ -69,17 +75,28 @@ class Ada:
         job.add_done_callback(self._workers.discard)
         if request_id is not None:
             self._handlers[request_id] = job
-            job.add_done_callback(lambda _: self._handlers.pop(request_id, None))
+
+            def forget(done):
+                if self._handlers.get(request_id) is done:
+                    del self._handlers[request_id]
+
+            job.add_done_callback(forget)
 
     def _send(self, **msg):
         if not self._proc or self._reader.done():
             raise AdaError("Client closed")
-        self._proc.stdin.write((json.dumps({"jsonrpc": "2.0", **msg}, allow_nan=False) + "\n").encode())
+        frame = json.dumps({"jsonrpc": "2.0", **msg}, allow_nan=False, ensure_ascii=False)
+        try:
+            data = frame.encode()
+        except UnicodeEncodeError:
+            # Explicit UTF-16 pairs are valid in JSON. Strict decoding rejects lone surrogates.
+            data = frame.encode("utf-16-le", "surrogatepass").decode("utf-16-le").encode()
+        self._proc.stdin.write(data + b"\n")
 
-    async def _call(self, method, **params):
+    async def _call(self, method, *, _reply=None, **params):
         self._seq += 1
         key = self._seq
-        reply = self._pending[key] = asyncio.get_running_loop().create_future()
+        reply = self._pending[key] = _reply or asyncio.get_running_loop().create_future()
         try:
             self._send(id=key, method=method, params=params)
             return await reply
@@ -88,7 +105,7 @@ class Ada:
 
     async def _host_result(self, method, params):
         # A host callback may raise any exception. Never send its details or grant permission on failure.
-        with suppress(Exception):
+        with suppress(Exception, asyncio.CancelledError):
             if method == "_ada/question":
                 return await _invoke(self.on_question, params) or {"cancelled": True}
             if method == "_ada/tool":
@@ -108,9 +125,19 @@ class Ada:
         return {"outcome": {"outcome": "selected", "optionId": "reject"}}
 
     async def _answer(self, msg):
+        # Even an eager task must wait for _spawn to register the request.
+        if msg["id"] not in self._handlers:
+            await asyncio.sleep(0)
         result = await self._host_result(msg["method"], msg["params"])
-        if not self._reader.done():
-            self._send(id=msg["id"], result=result)
+        # A cancelled callback future needs a reply unless Ada cancelled the request.
+        if not self._reader.done() and self._handlers.get(msg["id"]) is asyncio.current_task():
+            try:
+                self._send(id=msg["id"], result=result)
+            except (TypeError, ValueError, RecursionError):
+                # A callback returned data that cannot be sent as UTF-8 JSON.
+                fallback = {"cancelled": True} if msg["method"] == "_ada/question" else {
+                    "content": "Host tool failed", "isError": True}
+                self._send(id=msg["id"], result=fallback)
 
     async def _read(self):
         failure = AdaError("Ada exited")
@@ -119,6 +146,9 @@ class Ada:
                 frame = json.loads(line)
                 method = frame.get("method")
                 if not method:
+                    if frame.get("id") is None and "error" in frame:
+                        failure = AdaError(frame["error"]["message"])
+                        break
                     reply = self._pending.get(frame.get("id"))
                     if reply and not reply.done():
                         if "error" in frame:
@@ -128,7 +158,7 @@ class Ada:
                 elif method in ("_ada/question", "_ada/tool", "session/request_permission"):
                     self._spawn(self._answer(frame), frame["id"])
                 elif method == "$/cancel_request":
-                    handler = self._handlers.get(frame["params"]["requestId"])
+                    handler = self._handlers.pop(frame["params"]["requestId"], None)
                     if handler:
                         handler.cancel()
                 elif method in ("session/update", "_ada/task"):
@@ -137,7 +167,8 @@ class Ada:
                     for listener in tuple(self._listeners):
                         self._spawn(_invoke(listener, event))
                     queue = self._streams.get(params["sessionId"])
-                    if queue and method == "session/update":
+                    # A previous turn may still be finishing when a resumed prompt is queued.
+                    if queue and queue.ack.done() and method == "session/update":
                         queue.put_nowait(params["update"])
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
             failure = error
@@ -228,11 +259,11 @@ class Session:
         client = self._client
         if self.id in client._streams:
             raise AdaError("Prompt already running")
-        queue = client._streams[self.id] = asyncio.Queue()
+        queue = client._streams[self.id] = _PromptStream()
         running = True
         try:
             try:
-                await client._call("session/prompt", sessionId=self.id,
+                await client._call("session/prompt", _reply=queue.ack, sessionId=self.id,
                                    prompt=[{"type": "text", "text": text}],
                                    _meta={"task": task or {}, "recover": _recover})
             except Exception:
@@ -256,14 +287,15 @@ class Session:
                     running = False
                     if u.get("error"):
                         raise AdaError(u["error"]["message"])
-                    yield {"type": "done", "stopReason": u["stopReason"]}
-                    return
+                    break
         finally:
             try:
                 if running and client._sessions.get(self.id) is self and not client._reader.done():
                     await client._call("_ada/cancel_tree", sessionId=self.id)
             finally:
-                client._streams.pop(self.id, None)
+                if client._streams.get(self.id) is queue:
+                    del client._streams[self.id]
+        yield {"type": "done", "stopReason": u["stopReason"]}
 
     def recover(self, *, task=None):
         return self.prompt("", task=task, _recover=True)
@@ -309,7 +341,8 @@ class Session:
         if self._client._sessions.get(self.id) is not self:
             return
         del self._client._sessions[self.id]
-        queue = self._client._streams.get(self.id)
+        queue = self._client._streams.pop(self.id, None)
         if queue:
             queue.put_nowait(AdaError("Session closed"))
-        await self._client._call("session/close", sessionId=self.id)
+        if not self._client._reader.done():
+            await self._client._call("session/close", sessionId=self.id)

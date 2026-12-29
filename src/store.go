@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -21,6 +22,8 @@ import (
 
 type Store struct {
 	activityDir string
+	lockMu      sync.Mutex
+	locks       map[string]*sessionLock
 	db          *sql.DB
 	uri         string
 	ephemeral   bool
@@ -194,7 +197,7 @@ func OpenStore(path string) (*Store, error) {
 		}
 		dsn = (&url.URL{Scheme: "file", Path: clean}).String()
 	}
-	store := &Store{activityDir: path + ".runs", uri: dsn, ephemeral: path == "" || path == ":memory:"}
+	store := &Store{activityDir: path + ".runs", uri: dsn, ephemeral: path == "" || path == ":memory:", locks: make(map[string]*sessionLock)}
 	if openErr != nil {
 		return store.openReadOnlyStore(openErr)
 	}
@@ -250,9 +253,7 @@ func (s *Store) openReadOnly() (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	reader := *s
-	reader.db = db
-	return &reader, nil
+	return &Store{activityDir: s.activityDir, uri: s.uri, db: db, readOnly: true, secrets: s.secrets}, nil
 }
 
 func enableStoreWAL(db *sql.DB, empty bool) error {
@@ -497,6 +498,11 @@ func (s *Store) appendChecked(ctx context.Context, sid, kind string, payload any
 	} else {
 		encoded = []byte(wire.EscapeJSONControls(string(encoded)))
 	}
+	unlock, err := s.lockSession(sid)
+	if err != nil {
+		return Event{}, err
+	}
+	defer unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Event{}, err
@@ -662,6 +668,11 @@ func (s *Store) eventBranch(anchor, id string, previous []Event) ([]Event, error
 }
 
 func (s *Store) MoveHead(sid, id string) error {
+	unlock, err := s.lockSession(sid)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if id != "" {
 		var owner string
 		if err := s.db.QueryRow("SELECT session_id FROM events WHERE id=?", id).Scan(&owner); err != nil || owner != sid {
@@ -714,10 +725,15 @@ func scanEvent(row rowScanner) (Event, error) {
 }
 
 func (s *Store) Fork(child, parentEvent string) error {
+	unlock, err := s.lockIdleSession(child)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var parent string
 	if err := s.db.QueryRow("SELECT session_id FROM events WHERE id=?", parentEvent).Scan(&parent); err != nil {
 		return err
 	}
-	_, err := s.db.Exec("UPDATE sessions SET head=? WHERE id=? AND parent_session=?", parentEvent, child, parent)
+	_, err = s.db.Exec("UPDATE sessions SET head=? WHERE id=? AND parent_session=?", parentEvent, child, parent)
 	return err
 }
