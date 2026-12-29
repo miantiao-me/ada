@@ -42,9 +42,11 @@ var providers, builtinProviderOrder = func() (map[string]Provider, []string) {
 }()
 
 type modelCredential struct {
-	value, source string
-	bearer        bool
+	value, source     string
+	bearer, anonymous bool
 }
+
+func (c modelCredential) available() bool { return c.value != "" || c.anonymous }
 
 func (env environment) providerKey(p Provider, name string) modelCredential {
 	return env.resolveProviderKey(p, name, env.getSecret)
@@ -59,6 +61,9 @@ func (env environment) resolveProviderKey(p Provider, name string, getSecret fun
 
 // Model lists can report a stored key's presence without reading the secret.
 func (env environment) selectProviderKey(p Provider, name string, stored func(string) (string, bool)) modelCredential {
+	if p.APIKey == false {
+		return modelCredential{source: "none (anonymous)", anonymous: true}
+	}
 	if key := wire.Str(p.APIKey); key != "" {
 		return modelCredential{value: key, source: "config"}
 	}
@@ -150,7 +155,7 @@ func (c Config) CheckModelAccess() error {
 		return nil
 	}
 	p, spec := c.modelEndpoint(id, name, false)
-	if keylessModelCredential(p, id, spec).value != "" || c.env.providerKey(p, id).value != "" {
+	if keylessModelCredential(p, id, spec).available() || c.env.providerKey(p, id).available() {
 		return nil
 	}
 	return c.missingModelCredential(p, id)

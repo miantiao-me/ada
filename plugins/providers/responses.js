@@ -19,7 +19,7 @@ function encode(r) {
           if (part) parts.push(part)
         }
       }
-      if (parts.length) input.push({ role: 'user', content: parts })
+      if (parts.length) input.push({ type: 'message', role: 'user', content: parts })
     }
     if (m.role !== 'assistant') continue
     for (const b of m.content) {

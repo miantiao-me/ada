@@ -93,6 +93,7 @@ Add a server under `providers`. Use credential references, never plaintext keys.
 ```
 
 - Pick an [API](#protocol-plugins). Set `api_key` to `{"env":"VAR"}` or `{"keychain":"name"}`. Use `headers` for custom fields and `cache_control: true` for Claude proxy caching.
+- For a custom endpoint that accepts anonymous requests, set `"api_key": false`. Use a provider ID separate from any [subscription](#subscriptions). Ada skips environment and stored keys and omits the automatic authentication header. Explicit `headers` still apply. Public services may log prompts and tool results.
 - Later definitions replace the same provider ID. Models can override `api` and `base_url`. Unlisted models inherit both. Use `provider/` for a server-selected default.
 - Models support `name`, `context`, `max_output`, `reasoning`, `efforts`, `images` and `temperature` (`false` disables it). Set `cost` per million tokens in USD for `input`, `output`, `cache_read` and `cache_write`. [Fast mode](#fast-mode) accepts `"fast": {"tier":"priority","factor":2}`.
 - Override built-in endpoints with `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` or `GOOGLE_GEMINI_BASE_URL`.

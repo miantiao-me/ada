@@ -168,9 +168,9 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 		l.secrets.addProvider(provider, credential)
 	}
 	secret := credential.value
-	if l.replay == nil && credential.value == "" {
+	if l.replay == nil && !credential.available() {
 		credential = keylessModelCredential(p, provider, meta)
-		if credential.value == "" {
+		if !credential.available() {
 			return wire.Response{}, c.missingModelCredential(p, provider)
 		}
 	}
@@ -215,10 +215,12 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 	for name, value := range plan.Headers {
 		req.Header.Set(name, value)
 	}
-	if credential.bearer || plan.KeyHeader == "" {
-		req.Header.Set("Authorization", "Bearer "+credential.value)
-	} else {
-		req.Header.Set(plan.KeyHeader, credential.value)
+	if credential.value != "" {
+		if credential.bearer || plan.KeyHeader == "" {
+			req.Header.Set("Authorization", "Bearer "+credential.value)
+		} else {
+			req.Header.Set(plan.KeyHeader, credential.value)
+		}
 	}
 	if sub.AccountHeader != "" && login.Account != "" {
 		req.Header.Set(sub.AccountHeader, login.Account)

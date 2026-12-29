@@ -366,8 +366,9 @@ assert next(b["input"] for b in a["body"]["messages"][1]["content"] if b["type"]
 r = second(lambda p: p.endswith("/responses"))["body"]
 assert r["store"] is False and r["include"] == ["reasoning.encrypted_content"] and r["reasoning"]["summary"] == "auto"
 assert r["service_tier"] == "priority", r.get("service_tier")
-items = [i.get("type", i.get("role")) for i in r["input"]]
-assert items == ["user", "reasoning", "message", "function_call", "function_call_output"], items
+items = [i["type"] for i in r["input"]]
+assert items == ["message", "reasoning", "message", "function_call", "function_call_output"], items
+assert r["input"][0]["role"] == "user" and r["input"][2]["role"] == "assistant", r["input"]
 assert r["input"][1]["encrypted_content"] == "ENCRYPTED-REASONING-1"
 tool, result = r["input"][3:]
 assert tool["id"] == "fc_1" and tool["call_id"] == "call_RESP_1" and tool["name"] == "read" and json.loads(tool["arguments"]) == input_args, tool

@@ -872,8 +872,11 @@ func (c *Config) finalize() error {
 		if providerConfig(*c, name).BaseURL == "" {
 			return ProviderConfigError(fmt.Sprintf("provider %s: base_url is required", name))
 		}
+		if _, subscribed := subscriptions[name]; subscribed && provider.APIKey == false {
+			return ProviderConfigError(fmt.Sprintf("provider %s: subscriptions require sign-in, use a separate provider ID for anonymous requests", name))
+		}
 		if _, plaintext := provider.APIKey.(string); plaintext {
-			return ProviderConfigError(fmt.Sprintf(`provider %s: api_key must be {"env": "VAR"} or {"keychain": "name"}, not a plaintext value`, name))
+			return ProviderConfigError(fmt.Sprintf(`provider %s: api_key must be {"env": "VAR"}, {"keychain": "name"} or false`, name))
 		}
 	}
 	if ref := canonicalModelRef(*c, c.Model); ref != c.Model && supportedWireAPI(ModelDetails(*c, ref).API) {

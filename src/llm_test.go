@@ -544,6 +544,63 @@ func TestModelRequestCredentialHeaders(t *testing.T) {
 	}
 }
 
+func TestAnonymousCompletions(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Values("Authorization") != nil || r.Header.Get("Accept") != "text/event-stream" {
+			t.Errorf("unexpected request headers: %v", r.Header)
+		}
+		var body wire.Object
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["model"] != "nested/model" || body["stream"] != true {
+			t.Errorf("unexpected request: %v, %v", body, err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"O"}}]}
+
+data: {"choices":[{"delta":{"content":"K"},"finish_reason":"stop"}]}
+
+`)
+	}))
+	defer server.Close()
+	home := t.TempDir()
+	keys := filepath.Join(home, "keys.json")
+	writeConfigFixture(t, filepath.Join(home, "ada", "config.json"), fmt.Sprintf(`{
+		"model":"fixture/nested/model", "providers":{
+			"fixture":{"api":"openai-completions","base_url":%q,"env":["FIXTURE_KEY"],"api_key":false},
+			"ordinary":{"api":"openai-completions","base_url":%q}
+		}}`, server.URL, server.URL))
+	cfg, err := LoadConfigWithEnvironment(t.TempDir(), []string{
+		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "ADA_KEYCHAIN_FILE=" + keys, "ADA_OFFLINE=1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.CheckModelAccess(); err != nil {
+		t.Fatal(err)
+	}
+	if info, ok := ProviderStatus(cfg, "fixture"); !ok || !info.Connected || info.Credential != "none (anonymous)" {
+		t.Fatalf("provider = %+v, available = %t", info, ok)
+	}
+	writeConfigFixture(t, keys, `{"fixture":"stored-fixture-key"}`)
+	cfg.env["FIXTURE_KEY"] = "environment-fixture-key"
+	llm := LLM{client: server.Client()}
+	var text strings.Builder
+	_, err = llm.Complete(t.Context(), cfg, cfg.Model, "", wire.Request{Stream: true}, func(kind, delta string) {
+		if kind == "text" {
+			text.WriteString(delta)
+		}
+	})
+	if err != nil || text.String() != "OK" {
+		t.Fatalf("anonymous stream = %q, error = %v", text.String(), err)
+	}
+	cfg.Model = "ordinary/nested/model"
+	if err := cfg.CheckModelAccess(); err == nil {
+		t.Fatal("remote provider without explicit opt-in accepted a missing key")
+	}
+	if err := cfg.ApplyOptions([]byte(`{"providers":{"codex":{"api_key":false}}}`)); err == nil || !strings.Contains(err.Error(), "subscriptions require sign-in") {
+		t.Fatalf("anonymous subscription override: %v", err)
+	}
+}
+
 func TestModelRequestProviderHeaders(t *testing.T) {
 	requests := make(chan *http.Request, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

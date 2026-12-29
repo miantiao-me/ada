@@ -324,14 +324,14 @@ func (k *Kernel) doctorCredentials(c Config, p *Provider, provider string, model
 	if credential != "" {
 		return credential, logins
 	}
-	if key := c.env.resolveProviderKey(*p, provider, reader.get); key.value != "" {
+	if key := c.env.resolveProviderKey(*p, provider, reader.get); key.available() {
 		k.llm.secrets.addProvider(provider, key)
 		if key.source == "stored key" {
 			return "keychain", logins
 		}
 		return key.source, logins
 	}
-	if key := keylessModelCredential(*p, provider, model); key.value != "" {
+	if key := keylessModelCredential(*p, provider, model); key.available() {
 		return key.source, logins
 	}
 	return "missing: " + c.missingModelCredential(*p, provider).Error(), logins

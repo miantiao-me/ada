@@ -157,6 +157,8 @@ func (p *Provider) UnmarshalJSON(data []byte) error {
 		p.Env = configStrings(items)
 	}
 	switch key := fields["api_key"]; configKind(key) {
+	case 'f':
+		p.APIKey = false
 	case '"':
 		p.APIKey = configString(key)
 	case '{':

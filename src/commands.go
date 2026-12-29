@@ -372,7 +372,7 @@ func providerStatuses(c Config, ids []string) []ProviderInfo {
 		if alias := wire.Str(wire.Obj(p.APIKey)["keychain"]); alias != "" {
 			keys = append(keys, alias)
 		}
-		if wire.Str(p.APIKey) == "" && !c.ExternalProvider(id) {
+		if p.APIKey != false && wire.Str(p.APIKey) == "" && !c.ExternalProvider(id) {
 			keys = append(keys, id)
 		}
 	}
