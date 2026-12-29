@@ -39,7 +39,7 @@
 #nd-page[data-full="true"] { padding-inline-end: 1rem }
 #nd-page figure.shiki {
   border-radius: 0;
-  border-inline-start: 3px double var(--accent);
+  border-inline-start: 2px solid var(--accent);
 }
 @media (prefers-color-scheme: dark) {
   #nd-page .shiki span { color: var(--shiki-dark, inherit) !important }

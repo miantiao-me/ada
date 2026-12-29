@@ -126,7 +126,7 @@ code, pre { font-family: var(--mono) }
   container-type: inline-size;
   min-inline-size: 0;
   max-inline-size: 33rem;
-  border: 3px double var(--ink);
+  border: 1px solid var(--ink);
   background: var(--surface);
   font: .875rem/1.5 var(--mono);
 }
