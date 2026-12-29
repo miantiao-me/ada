@@ -20,7 +20,7 @@ Windows PowerShell
 irm https://ada.agi.li/install.ps1 | iex
 ```
 
-The installers verify the checksum of the latest [GitHub release](https://github.com/miantiao-me/ada/releases/latest). The default directory is `~/.local/bin` or `%LOCALAPPDATA%\Programs\ada` on Windows.
+The installers download a gzip archive from the latest [GitHub release](https://github.com/miantiao-me/ada/releases/latest) and verify the SHA256 checksums of both the archive and the executable. Linux and macOS require `gzip`. The default directory is `~/.local/bin` or `%LOCALAPPDATA%\Programs\ada` on Windows.
 
 - Set `ADA_INSTALL_DIR` for a different path, `ADA_VERSION` to pin a release or `ADA_RELEASES_URL` for a mirror.
 - To disable daily updates, set `"auto_update": false` in [configuration](configuration.md).
@@ -63,7 +63,7 @@ For a prerelease, replace `"2.0.0"` with `{ version = "2.0.0-beta.1", prerelease
 
 ## First run
 
-Choose one connection below. Sign-in lists available models and leaves your default unchanged. Run `ada` and enter `/model provider/model` with a full ID from `ada models` to save it. Use `-m provider/model` for one task.
+Choose a connection below. If the default model has no credentials, the terminal offers a model picker after sign-in. A working default stays in place. Run `ada models` to see model IDs. Use `-m provider/model` for one task or `/model provider/model --global` in a conversation to save a default.
 
 ### ChatGPT or Grok
 
@@ -78,7 +78,7 @@ Start [Magpie](providers.md#magpie), run `ada login magpie` and press Enter twic
 Set `DEEPSEEK_API_KEY` to use the default `deepseek/deepseek-flash`. For Ollama, LM Studio or another provider, see [Providers](providers.md).
 
 ```sh
-ada --profile tiny -p "Explain recursion in one sentence"
+ada "Explain this project"
 ```
 
 ## Work with files
@@ -86,9 +86,9 @@ ada --profile tiny -p "Explain recursion in one sentence"
 Open your project and run `ada`. The default `auto` mode can edit ordinary workspace files immediately. Enter `/mode ask` to [review changes](permissions.md) first. Attach a file with `@notes.md` or [select lines](prompts.md#mentions). Ctrl+C cancels a turn and `/exit` quits.
 
 ```sh
-ada --profile research -p "List the open questions in notes.md"
-ada --profile coding -p "Fix the failing test and rerun it"
-ada -c          # continue the latest session here
+ada --read-only "Review the latest changes"
+ada "Fix the failing tests"
+ada -c "Run them again"
 ada --no-save   # keep this session in memory
 ```
 
@@ -101,13 +101,13 @@ ada --no-save   # keep this session in memory
 | Check your connection | `ada doctor models` |
 | Check local setup | `ada doctor` or `ada doctor sandbox --json` |
 | Find pending approvals | `ada sessions --live` |
-| Inspect or resume a session | `ada sessions`, then `ada log SESSION_ID` or `ada -s SESSION_ID` |
+| Inspect or resume a session | `ada sessions` for this folder or `ada sessions --all` across folders, then `ada log SESSION_ID` or `ada -s SESSION_ID` |
 
 Filter `doctor` by `runtime`, `sessions`, `sandbox`, `models`, `skills`, `plugins` or `mcp`. Use `--deep` only in trusted projects. It can run plugins, contact servers and check the session database. Exit codes are 0 for success including warnings, 1 for failed checks, 2 for invalid options and 130 for cancellation.
 
 ## Scripting
 
-Use `ada -p "Summarize notes.md"` for one answer on stdout. Progress goes to stderr. See [Integrations](integrations.md) for JSON output, CI and SDKs.
+Use `ada "Summarize notes.md"` for one answer on stdout. Progress goes to stderr. See [Integrations](integrations.md) for JSON output, CI and SDKs.
 
 ## Next
 

@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +27,7 @@ import (
 	"github.com/gofrs/flock"
 	ada "github.com/miantiao-me/ada/src"
 	"github.com/miantiao-me/ada/src/wire"
+	"golang.org/x/mod/semver"
 )
 
 func releaseBase() string {
@@ -234,7 +234,7 @@ func nativeUpdateCommand(exe string) string {
 
 func managedUpdateCommand() string {
 	tag := "latest"
-	if strings.Contains(ada.Version, "-") {
+	if semver.Prerelease("v"+strings.TrimPrefix(ada.Version, "v")) != "" {
 		tag = "next"
 	}
 	switch os.Getenv("ADA_MANAGED_BY") {
@@ -281,28 +281,7 @@ func Update(ctx context.Context, out, stderr io.Writer, check bool) error {
 }
 
 func newerRelease(version string) bool {
-	latest, current := releaseNumber(version), releaseNumber(ada.Version)
-	return slices.Compare(latest[:], current[:]) > 0
-}
-
-func releaseNumber(version string) [3]uint64 {
-	version = strings.TrimPrefix(version, "v")
-	if suffix := strings.IndexAny(version, "-+"); suffix >= 0 {
-		version = version[:suffix]
-	}
-	var parts [3]uint64
-	for i, field := range strings.SplitN(version, ".", len(parts)+1) {
-		if i == len(parts) {
-			break
-		}
-		if strings.HasPrefix(field, "_") || strings.HasSuffix(field, "_") {
-			continue
-		}
-		if n, err := strconv.ParseUint(strings.ReplaceAll(field, "_", ""), 10, 64); err == nil {
-			parts[i] = n
-		}
-	}
-	return parts
+	return semver.Compare("v"+version, "v"+strings.TrimPrefix(ada.Version, "v")) > 0
 }
 
 func installRelease(ctx context.Context, version string) error {
@@ -351,12 +330,11 @@ func downloadRelease(ctx context.Context, version, name string) ([]byte, error) 
 		}
 		sums[file] = strings.ToLower(f[0])
 	}
-	if sums[name] == "" {
-		return nil, fmt.Errorf("release v%s has no %s", version, name)
-	}
-	file := name
-	if sums[name+".gz"] != "" {
-		file += ".gz"
+	file := name + ".gz"
+	for _, asset := range []string{name, file} {
+		if sums[asset] == "" {
+			return nil, fmt.Errorf("release v%s has no %s", version, asset)
+		}
 	}
 	data, err := fetch(ctx, base+"/"+file, limit)
 	if err != nil && err != wire.ErrHTTPDecode {
@@ -364,9 +342,6 @@ func downloadRelease(ctx context.Context, version, name string) ([]byte, error) 
 	}
 	if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != sums[file] {
 		return nil, fmt.Errorf("%s: checksum mismatch, not installed", file)
-	}
-	if file == name {
-		return data, nil
 	}
 	reader, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {

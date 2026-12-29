@@ -13,10 +13,10 @@ export const Route = createFileRoute("/")({
   component: Home,
 })
 
-const profiles = [
-  { name: "tiny", title: "Ask a question", task: "Explain recursion in one sentence" },
-  { name: "research", title: "Find setup steps", task: "Summarize the setup steps in README.md" },
-  { name: "coding", title: "Fix a test", task: "Fix the failing test and rerun it" },
+const examples = [
+  { title: "Explore a project", command: 'ada "Explain this project"' },
+  { title: "Review changes", command: 'ada --read-only "Review the latest changes"' },
+  { title: "Fix a test", command: 'ada "Fix the failing tests"' },
 ]
 
 function Home() {
@@ -40,9 +40,9 @@ function Home() {
           <Link to="/docs/$slug" params={{ slug: "tasks" }} hash="profiles-and-workspaces">Compare profiles <span aria-hidden="true">→</span></Link>
         </div>
         <div className="examples-grid">
-          {profiles.map(({ name, title, task }) => <div className="example" key={name}>
+          {examples.map(({ title, command }) => <div className="example" key={title}>
             <h3>{title}</h3>
-            <Snippet code={`ada --profile ${name} -p "${task}"`} label={name + " example"} />
+            <Snippet code={command} label={title} />
           </div>)}
         </div>
       </section>

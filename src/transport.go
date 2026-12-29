@@ -181,7 +181,6 @@ type modelHTTPError struct {
 	status                 int
 	detail                 string
 	overflow               bool
-	modelNotFound          bool
 	unsupportedOutputLimit bool
 }
 
@@ -255,7 +254,6 @@ func readModelResponse(res *http.Response, kind, provider, key string, subscribe
 			return result, false, nil
 		}
 		retry := wire.RetryableStreamError(err)
-		_, modelNotFound := errors.AsType[wire.ModelNotFoundError](err)
 		contextOverflow := overflowMessage(0, err.Error())
 		if errors.Is(err, wire.ErrHTTPDecode) || wire.NetworkErrorName(err) != "" {
 			err = modelRequestFailure(err)
@@ -263,8 +261,8 @@ func readModelResponse(res *http.Response, kind, provider, key string, subscribe
 		if key != "" && strings.Contains(err.Error(), key) {
 			err = errors.New(strings.ReplaceAll(err.Error(), key, "[REDACTED]"))
 		}
-		if contextOverflow || modelNotFound {
-			return result, retry, &modelHTTPError{detail: err.Error(), overflow: contextOverflow, modelNotFound: modelNotFound}
+		if contextOverflow {
+			return result, retry, &modelHTTPError{detail: err.Error(), overflow: true}
 		}
 		return result, retry, err
 	}
@@ -289,7 +287,6 @@ func readModelResponse(res *http.Response, kind, provider, key string, subscribe
 	if subscribed && status == http.StatusBadRequest {
 		rejection := wire.ClassifyBadRequest(kind, detail, redact(wire.Str(fields["code"])), redact(wire.Str(fields["param"])))
 		problem.unsupportedOutputLimit = rejection.UnsupportedOutputLimit
-		problem.modelNotFound = rejection.Missing
 	}
 	if subscribed && status == http.StatusTooManyRequests && subscriptions[provider].Quota != "" && strings.Contains(raw, subscriptions[provider].Quota) {
 		problem.detail += " (your " + SubscriptionLabel(provider) + " plan's usage limit; `ada usage` shows when it resets)"

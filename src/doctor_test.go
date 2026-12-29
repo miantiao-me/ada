@@ -169,7 +169,7 @@ func TestDoctorTracksSelectedCredentials(t *testing.T) {
 			config: `{"model":"grok/grok-4.5"}`,
 			env:    []string{"FIXTURE_TOKEN=" + grokRefresh},
 			keys: map[string]string{
-				"login:codex": wire.JSON(Login{Access: "fixture-codex-access", Refresh: "fixture-codex-refresh"}),
+				"login:codex": wire.JSON(Login{Access: "fixture-codex-access", Refresh: "fixture-codex-refresh", Account: "fixture-account"}),
 				"login:grok":  wire.JSON(Login{Access: grokAccess, Refresh: grokRefresh}),
 			},
 			want: []string{

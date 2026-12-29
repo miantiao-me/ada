@@ -151,13 +151,13 @@ func TestCatalogRetainsValidEntriesAndModelOrder(t *testing.T) {
 		"unsupported-entry": 13,
 		"anthropic": {
 			"models": {"fixture": {"images": true}},
-			"api": "chat",
+			"api": "openai-completions",
 			"base_url": "https://fixture.test/v1"
 		},
 		"duplicate": {
-			"api": "anthropic", "base_url": "https://first.example.test",
+			"api": "anthropic-messages", "base_url": "https://first.example.test",
 			"models": {"z": {"images": true}, "m": {"max_output": 50}},
-			"api": "chat", "base_url": "https://second.example.test",
+			"api": "openai-completions", "base_url": "https://second.example.test",
 			"models": {"m": {"max_output": 100}}
 		},
 		"ignored": null,
@@ -227,7 +227,7 @@ func TestCatalogAppliesRepeatedModelFieldsInOrder(t *testing.T) {
 	setupCatalogTest(t)
 	writeConfigFixture(t, ModelCatalogPath(), `{
 		"fixture": {
-			"api": "chat", "base_url": "https://provider.example.test",
+			"api": "openai-completions", "base_url": "https://provider.example.test",
 			"models": {"entry": {
 				"name": "Fixture", "name": null,
 				"api": "openai-responses", "api": null,
@@ -383,12 +383,12 @@ func TestLiveCatalogMergesRefreshUntilKernelReopens(t *testing.T) {
 	setupCatalogTest(t)
 	cache := ModelCatalogPath()
 	writeConfigFixture(t, cache, `{"fixture":{
-		"base_url":"http://127.0.0.1:1/before","api":"chat",
+		"base_url":"http://127.0.0.1:1/before","api":"openai-completions",
 		"models":{"old":{},"shared":{"max_output":8}}
 	}}`)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"fixture":{
-			"base_url":"http://127.0.0.1:1/after","api":"chat",
+			"base_url":"http://127.0.0.1:1/after","api":"openai-completions",
 			"models":{"shared":{"max_output":17},"new":{}}
 		}}`)
 	}))
@@ -444,7 +444,7 @@ func TestLiveCatalogKeepsConfiguredRoutes(t *testing.T) {
 	setupCatalogTest(t)
 	cache := ModelCatalogPath()
 	writeConfigFixture(t, cache, `{"fixture":{
-		"base_url":"https://before.example.test","api":"chat","models":{"old":{}}
+		"base_url":"https://before.example.test","api":"openai-completions","models":{"old":{}}
 	}}`)
 	cfg := Config{Providers: map[string]Provider{"fixture": {BaseURL: "https://configured.example.test"}}}
 	k, err := OpenWithOptions(t.TempDir(), ":memory:", cfg, OpenOptions{SkipMCPConfig: true})
@@ -453,7 +453,7 @@ func TestLiveCatalogKeepsConfiguredRoutes(t *testing.T) {
 	}
 	defer k.Close()
 	if err := atomicWrite(cache, []byte(`{"fixture":{
-		"base_url":"https://after.example.test","api":"anthropic",
+		"base_url":"https://after.example.test","api":"anthropic-messages",
 		"models":{"new":{},"separate":{"base_url":"https://model.example.test"}}
 	}}`), 0600); err != nil {
 		t.Fatal(err)
@@ -474,7 +474,7 @@ func TestSetModelResolvesColdCatalogAndKeepsPreviousSelectionOnError(t *testing.
 	setupCatalogTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{
-			"fixture":{"api":"chat","base_url":"https://example.test/v1","models":{"pick-me":{}}},
+			"fixture":{"api":"openai-completions","base_url":"https://example.test/v1","models":{"pick-me":{}}},
 			"openai":{"models":{"unusable":{"api":"unsupported"}}},
 			"retired":{"api":"unsupported","base_url":"https://example.test/retired","models":{"old":{}}}
 		}`)
@@ -549,13 +549,13 @@ func TestRegistryModelRoutingKeepsExistingAndExplicitRoutes(t *testing.T) {
 	if err := atomicWrite(ModelCatalogPath(), []byte(`{
 		"openai": {
 			"models": {"gpt-6.1-terra": {}, "chat": {}, "empty-endpoint": {"base_url":"///"}},
-			"api": "chat", "base_url": "https://example.test/openai"
+			"api": "openai-completions", "base_url": "https://example.test/openai"
 		},
 		"fresh": {
-			"api": "chat", "base_url": "https://example.test/fresh",
+			"api": "openai-completions", "base_url": "https://example.test/fresh",
 			"models": {
 				"inherited": {"api": "unsupported"},
-				"pinned": {"api": "anthropic", "base_url": "https://example.test/pinned"},
+				"pinned": {"api": "anthropic-messages", "base_url": "https://example.test/pinned"},
 				"empty-endpoint": {"base_url":"///"}
 			}
 		},

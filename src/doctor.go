@@ -47,6 +47,7 @@ func (k *Kernel) Doctor(ctx context.Context, dbPath string, out io.Writer) error
 
 func (k *Kernel) Diagnose(ctx context.Context, dbPath string, areas []string, deep bool) (Diagnostics, error) {
 	all := []string{"runtime", "sessions", "sandbox", "models", "skills", "plugins", "mcp"}
+	requireModel := deep || slices.Contains(areas, "models")
 	if len(areas) == 0 {
 		areas = all
 	}
@@ -65,6 +66,9 @@ func (k *Kernel) Diagnose(ctx context.Context, dbPath string, areas []string, de
 		if err := k.checkArea(ctx, &d, dbPath, deep, &out); err != nil {
 			d.Status = "error"
 			fmt.Fprintf(&out, "%-11s %s\n", name, err)
+		}
+		if name == "models" && requireModel && d.Status == "warning" {
+			d.Status = "error"
 		}
 		if d.Status != "ok" && d.Suggestion == "" {
 			d.Suggestion = map[string]string{
@@ -205,11 +209,8 @@ func (k *Kernel) checkArea(ctx context.Context, d *Diagnostic, dbPath string, de
 		fmt.Fprintf(out, "keys found  %s\nlogins      %s\n", strings.Join(keys, " "), strings.Join(logins, " "))
 		fmt.Fprintf(out, "secrets     %d value(s) tracked for redaction\n", k.llm.secrets.count(c.env))
 
-		if strings.HasPrefix(credential, "missing:") {
+		if strings.HasPrefix(credential, "missing:") && !c.HasMockScript() {
 			d.Status = "warning"
-			if deep {
-				d.Status = "error"
-			}
 			d.Suggestion = strings.TrimPrefix(credential, "missing: ")
 		}
 	case "skills":

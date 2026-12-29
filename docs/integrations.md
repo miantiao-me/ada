@@ -5,20 +5,22 @@
 ## CLI
 
 ```sh
-ada --read-only -p "Summarize notes.md" --output-format json
-ada --prompt-file - --output-format stream-json < prompt.txt
+ada --read-only "Summarize notes.md" --json
+ada --output-format stream-json < prompt.txt
 ```
 
-Read stdout for results and stderr for diagnostics. `json` returns one object. `stream-json` emits one update per line followed by the result. Use `--no-save` for an in-memory session. See [task limits](tasks.md#limits-and-structured-results) for deadlines, budgets and schemas.
+Use `ada help` or `ada help models` to see available commands and flags. A positional prompt such as `ada "Summarize notes.md"` runs one task. Use `ada -p "help"` or `ada -- help` to send literal text that looks like a command. After `--`, every argument is part of the prompt.
+
+In a terminal, `ada` opens a conversation. When input is piped or redirected, Ada reads it as a single task. A positional prompt goes before that input. Use `ada -i` for one prompt or slash command per line. With piped input, a failed CLI command stops the script before the next line runs. `-p` takes its prompt from the argument and leaves stdin available for `--steer-stdin`.
+
+Read stdout for results and stderr for diagnostics. `--json` is shorthand for `--output-format json` and returns one object per task. `stream-json` emits one update per line followed by the result. Use `--no-save` for an in-memory session. See [task limits](tasks.md#limits-and-structured-results) for deadlines, budgets and schemas.
 
 ## CI
 
 Install Ada, provide a [key](providers.md#api-keys) through your CI secret store and check out the commit and its parent. Review the diff for secrets before sending it to the model.
 
 ```sh
-printf '%s\n' 'Review this diff for regressions.' > review.txt
-git diff HEAD^ HEAD >> review.txt
-ada --read-only --no-save --prompt-file - --output-format json < review.txt > review.json
+git diff HEAD^ HEAD | ada --read-only --no-save --json "Review this diff for regressions" > review.json
 ```
 
 Check the exit status before reading `result`. Structured and non-interactive CLI runs deny calls that require confirmation. [Read-only mode](permissions.md#permission-modes) blocks edits, main-session shell commands and MCP tool calls. Review [hooks](hooks.md#trust) and [plugins](plugins.md) separately.
@@ -63,7 +65,7 @@ try {
 }
 ```
 
-Run `node summary.mjs`. Python and Go use `ada` on PATH by default.
+Run `node summary.mjs`. Python and Go use `ada` on PATH by default. All three clients inherit the host permission mode unless you pass `mode` (`Mode` in Go). The default `auto` allows ordinary workspace edits. Choose `ask` to review edits or `read-only` to block them.
 
 | Client | Setup | Run a task | Approve a request |
 | --- | --- | --- | --- |

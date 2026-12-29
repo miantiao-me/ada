@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/miantiao-me/ada/src/wire"
 )
 
@@ -36,10 +37,6 @@ type searchFile struct {
 	path  string
 	label string
 	info  os.FileInfo
-}
-
-func matchSearchGlob(pattern, subject string) bool {
-	return (globOptions{braces: true, foldCase: runtime.GOOS == "darwin" || runtime.GOOS == "windows"}).match(pattern, subject)
 }
 
 func searchLabel(cwd, path string) string {
@@ -189,6 +186,9 @@ func globTool(ctx context.Context, s Scope, root string, input wire.Object) Tool
 		return failure(errors.New("pattern is required"))
 	}
 	pattern = strings.TrimPrefix(relativeGlobPattern(root, pattern), "./")
+	if !doublestar.ValidatePattern(pattern) {
+		return failure(doublestar.ErrBadPattern)
+	}
 	start, pattern, blocked, err := globWalkRoot(s, root, pattern)
 	if err != nil {
 		return searchError("glob", input, err)
@@ -205,7 +205,7 @@ func globTool(ctx context.Context, s Scope, root string, input wire.Object) Tool
 	}
 	var files []searchFile
 	skipped, err := walkSearch(ctx, s, start, "glob", func(path string) bool {
-		return matchSearchGlob(pattern, path)
+		return doublestar.MatchUnvalidated(pattern, path)
 	}, func(file searchFile) bool {
 		files = append(files, file)
 		return true
@@ -237,12 +237,9 @@ func relativeGlobPattern(root, pattern string) string {
 	if rest != "" && !os.IsPathSeparator(rest[0]) && !os.IsPathSeparator(root[len(root)-1]) {
 		return pattern
 	}
-	compare := globOptions{foldCase: runtime.GOOS == "windows"}
 	prefix, root = filepath.ToSlash(prefix), filepath.ToSlash(root)
-	for i := range len(root) {
-		if !compare.equal(prefix[i], root[i]) {
-			return pattern
-		}
+	if prefix != root && !(runtime.GOOS == "windows" && strings.EqualFold(prefix, root)) {
+		return pattern
 	}
 	return strings.TrimLeft(rest, "/\\")
 }
@@ -251,10 +248,13 @@ func relativeGlobPattern(root, pattern string) string {
 // resolve to a directory, so check both the requested and resolved paths.
 func globWalkRoot(s Scope, root, pattern string) (searchRoot, string, int, error) {
 	requested, actual := root, root
-	for {
-		part, tail, slash := strings.Cut(pattern, "/")
-		if !slash || part == "" || part == ".." || globHasMeta(part) {
-			break
+	base, rest := doublestar.SplitPattern(pattern)
+	if filepath.IsAbs(base) || hasParentComponent(base) {
+		return searchRoot{path: root}, pattern, 0, nil
+	}
+	for part := range strings.SplitSeq(base, "/") {
+		if part == "." || part == "" {
+			continue
 		}
 		requested = filepath.Join(requested, part)
 		if s.Config.env.protectedWorkspacePath(s.Session.CWD, requested) {
@@ -284,13 +284,13 @@ func globWalkRoot(s Scope, root, pattern string) (searchRoot, string, int, error
 				}
 			}
 		}
-		actual, pattern = resolved, tail
+		actual = resolved
 	}
 	start := searchRoot{path: actual}
 	if requested != actual {
 		start.alias = requested
 	}
-	return start, pattern, 0, nil
+	return start, rest, 0, nil
 }
 
 func searchEmpty(message, note string) ToolResult {
@@ -342,6 +342,9 @@ func grepTool(ctx context.Context, s Scope, root string, input wire.Object) Tool
 		return failure(err)
 	}
 	glob := wire.Str(input["glob"])
+	if !doublestar.ValidatePattern(glob) {
+		return failure(doublestar.ErrBadPattern)
+	}
 	var typeGlob string
 	if kind := wire.Str(input["type"]); kind != "" {
 		typeGlob = searchTypes[ASCIILower(kind)]
@@ -357,8 +360,8 @@ func grepTool(ctx context.Context, s Scope, root string, input wire.Object) Tool
 		if !strings.Contains(glob, "/") {
 			subject = filepath.Base(rel)
 		}
-		return glob != "" && matchSearchGlob(glob, subject) ||
-			typeGlob != "" && matchSearchGlob(typeGlob, filepath.Base(rel))
+		return glob != "" && doublestar.MatchUnvalidated(glob, subject) ||
+			typeGlob != "" && doublestar.MatchUnvalidated(typeGlob, filepath.Base(rel))
 	}
 
 	contextLines := searchInt(input, "context", 0)

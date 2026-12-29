@@ -56,30 +56,26 @@ func TestUnixInstallerChecksums(t *testing.T) {
 	packed := gzipAsset(t, binary)
 	gzSum := fmt.Sprintf("%x  %s.gz\n", sha256.Sum256(packed), asset)
 	for _, tc := range []struct {
-		name, checksums     string
-		install, compressed bool
+		name, checksums string
+		install         bool
 	}{
-		{"legacy", strings.ToUpper(checksum[:64]) + " *" + asset + "\r\n", true, false},
-		{"duplicate checksum", checksum + checksum, false, false},
-		{"conflicting checksums", strings.Repeat("0", 64) + "  " + asset + "\n" + checksum, false, false},
-		{"gzip", checksum + gzSum, true, true},
-		{"duplicate gzip checksum", checksum + gzSum + gzSum, false, true},
-		{"bad gzip checksum", checksum + strings.Repeat("0", 64) + "  " + asset + ".gz\n", false, true},
-		{"bad binary checksum", strings.Repeat("0", 64) + "  " + asset + "\n" + gzSum, false, true},
+		{"missing gzip checksum", checksum, false},
+		{"duplicate checksum", checksum + checksum + gzSum, false},
+		{"conflicting checksums", strings.Repeat("0", 64) + "  " + asset + "\n" + checksum + gzSum, false},
+		{"gzip", strings.ToUpper(checksum[:64]) + " *" + asset + "\r\n" + gzSum, true},
+		{"duplicate gzip checksum", checksum + gzSum + gzSum, false},
+		{"bad gzip checksum", checksum + strings.Repeat("0", 64) + "  " + asset + ".gz\n", false},
+		{"bad binary checksum", strings.Repeat("0", 64) + "  " + asset + "\n" + gzSum, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/latest/download/" + asset:
-					if tc.compressed {
-						t.Error("downloaded the raw binary despite a gzip entry")
-					}
-					_, _ = io.WriteString(w, binary)
 				case "/latest/download/" + asset + ".gz":
 					_, _ = w.Write(packed)
 				case "/latest/download/checksums.txt":
 					_, _ = io.WriteString(w, tc.checksums)
 				default:
+					t.Errorf("unexpected installer request: %s", r.URL.Path)
 					http.NotFound(w, r)
 				}
 			}))
@@ -100,7 +96,7 @@ func TestUnixInstallerChecksums(t *testing.T) {
 				if err != nil {
 					t.Fatalf("install failed: %v\n%s", err, output)
 				}
-			} else if err == nil || !strings.Contains(string(output), "checksum mismatch for "+asset) {
+			} else if err == nil || (!strings.Contains(string(output), "checksum mismatch for "+asset) && !strings.Contains(string(output), "checksums.txt has no entry for "+asset+".gz")) {
 				t.Fatalf("expected checksum failure: %v\n%s", err, output)
 			}
 			if got, err := os.ReadFile(exe); err != nil || string(got) != want {
@@ -121,7 +117,7 @@ func TestDownloadRelease(t *testing.T) {
 		data                 []byte
 		wantError            bool
 	}{
-		{"legacy", rawSum, name, []byte(binary), false},
+		{"missing gzip checksum", rawSum, "", nil, true},
 		{"gzip", gzSum + rawSum, name + ".gz", packed, false},
 		{"duplicate gzip", rawSum + gzSum + gzSum, "", nil, true},
 		{"missing raw checksum", gzSum, "", nil, true},
@@ -569,10 +565,11 @@ func TestUpdateCheckComparesReleaseNumbers(t *testing.T) {
 	for _, tc := range []struct {
 		published, message string
 	}{
+		{"0.1.22+build.3", "ada 0.1.22 is up to date\n"},
 		{"0.1.22-rc.1", "ada 0.1.22 is up to date\n"},
 		{"v0.1.23-rc.1", "ada 0.1.23-rc.1 is available (this is 0.1.22); run: ada update\n"},
-		{"000.01.023", "ada 000.01.023 is available (this is 0.1.22); run: ada update\n"},
-		{"0.1.2__3", "ada 0.1.2__3 is available (this is 0.1.22); run: ada update\n"},
+		{"000.01.023", "ada 0.1.22 is up to date\n"},
+		{"0.1.2__3", "ada 0.1.22 is up to date\n"},
 		{"0.1._23", "ada 0.1.22 is up to date\n"},
 		{"0.1.23_", "ada 0.1.22 is up to date\n"},
 	} {
@@ -592,6 +589,15 @@ func TestUpdateCheckComparesReleaseNumbers(t *testing.T) {
 				t.Fatalf("check returned %q, stderr %q, error %v", out.String(), stderr.String(), err)
 			}
 		})
+	}
+}
+
+func TestReleasePrecedence(t *testing.T) {
+	prior := ada.Version
+	t.Cleanup(func() { ada.Version = prior })
+	ada.Version = "v1.2.3-rc.9"
+	if !newerRelease("1.2.3-rc.10") || !newerRelease("1.2.3") || newerRelease("1.2.3-rc.8") {
+		t.Fatal("unexpected prerelease order")
 	}
 }
 

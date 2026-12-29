@@ -974,7 +974,9 @@ func TestRPCReplaysReplySavedWhileOpeningSession(t *testing.T) {
 			}
 			var output bytes.Buffer
 			r := &rpc{k: k, out: json.NewEncoder(&output), protocol: version.number, sessions: map[string]*rpcSession{}}
-			r.activate(t.Context(), opening, dir, k.Config, true)
+			if err := r.activate(t.Context(), opening, dir, k.Config, true); err != nil {
+				t.Fatal(err)
+			}
 			defer r.sessions[session.ID].cancel()
 
 			// A model can save its reply while the open request is collecting commands.
@@ -1325,7 +1327,9 @@ func TestRPCV1ResumedSessionUpdatesPendingToolCall(t *testing.T) {
 		return message
 	}
 	sid := session.ID
-	r.activate(t.Context(), session, dir, k.Config, false)
+	if err := r.activate(t.Context(), session, dir, k.Config, false); err != nil {
+		t.Fatal(err)
+	}
 	original := r.sessions[sid]
 	turn := &rpcTurn{id: "original", version: 1, phase: rpcTurnRunning}
 	original.turn = turn
@@ -1342,13 +1346,12 @@ func TestRPCV1ResumedSessionUpdatesPendingToolCall(t *testing.T) {
 	if request["method"] != "session/request_permission" {
 		t.Fatalf("permission request = %v", request)
 	}
-	reopened := make(chan struct{})
+	reopened := make(chan error, 1)
 	go func() {
 		r.dispatchMu.Lock()
 		defer r.dispatchMu.Unlock()
 		r.closeSession(t.Context(), sid)
-		r.activate(t.Context(), session, dir, k.Config, true)
-		close(reopened)
+		reopened <- r.activate(t.Context(), session, dir, k.Config, true)
 	}()
 	finished := read()
 	if finished["id"] != "original" || wire.Obj(finished["result"])["stopReason"] != "cancelled" {
@@ -1358,7 +1361,9 @@ func TestRPCV1ResumedSessionUpdatesPendingToolCall(t *testing.T) {
 	if withdrawn["method"] != "$/cancel_request" || wire.Obj(withdrawn["params"])["requestId"] != request["id"] {
 		t.Fatalf("permission withdrawal = %v", withdrawn)
 	}
-	<-reopened
+	if err := <-reopened; err != nil {
+		t.Fatal(err)
+	}
 	if got := <-answer; got != Deny {
 		t.Fatalf("cancelled approval = %v", got)
 	}
@@ -1394,39 +1399,6 @@ func TestRPCApprovalAnswerUsesOptionID(t *testing.T) {
 				t.Fatal("a second response reached the settled request")
 			}
 		})
-	}
-}
-
-func TestRPCReportsRecoveredModel(t *testing.T) {
-	const legacy, current = "grok/grok-build", "grok/grok-4.7"
-	const catalog = `{"grok":{"models":{"grok-4.7":{"name":"Grok 4.7"}}}}`
-	cfg := Config{env: environment{"XDG_CACHE_HOME": t.TempDir(), "ADA_KEYCHAIN_FILE": filepath.Join(t.TempDir(), "keys.json")}}
-	if err := atomicWrite(cfg.env.subscriptionCatalogPath("grok"), []byte(catalog), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, protocol := range []int{1, 2} {
-		for _, selected := range []string{legacy, "deepseek/deepseek-flash"} {
-			var output bytes.Buffer
-			r := rpc{protocol: protocol, out: json.NewEncoder(&output)}
-			session := &rpcSession{ctx: t.Context(), base: cfg, config: Prompt{Model: selected, Fast: new(false)}}
-			turn := &rpcTurn{id: 1, version: protocol, messageID: "m_fixture", phase: rpcTurnRunning}
-			r.promptDone("s_fixture", session, turn, Result{Model: current, Stop: "end_turn"})
-			var model string
-			for _, line := range strings.Split(strings.TrimSpace(output.String()), "\n") {
-				params := wire.Obj(wire.Parse(line)["params"])
-				update := wire.Obj(params["update"])
-				if update["sessionUpdate"] == "config_option_update" {
-					model = wire.Str(wire.Obj(wire.Arr(update["configOptions"])[0])["currentValue"])
-				}
-			}
-			if selected == legacy {
-				if model != current || session.config.Model != current {
-					t.Errorf("ACP v%d model update = %q, session model = %q, want %q", protocol, model, session.config.Model, current)
-				}
-			} else if model != "" || session.config.Model != selected {
-				t.Errorf("ACP v%d changed the model after a different selection: update %q, selected %q", protocol, model, session.config.Model)
-			}
-		}
 	}
 }
 
@@ -1514,7 +1486,9 @@ func TestRPCReadOnlyHostModes(t *testing.T) {
 	for _, protocol := range []int{1, 2} {
 		var out bytes.Buffer
 		r := rpc{k: k, protocol: protocol, out: json.NewEncoder(&out), sessions: map[string]*rpcSession{}}
-		r.activate(t.Context(), s, dir, k.Config, false)
+		if err := r.activate(t.Context(), s, dir, k.Config, false); err != nil {
+			t.Fatal(err)
+		}
 		session := r.sessions[s.ID]
 		opts := session.permissionOptions("value")
 		if len(opts) != 1 || opts[0]["value"] != "read-only" {

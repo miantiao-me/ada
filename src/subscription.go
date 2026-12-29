@@ -39,11 +39,6 @@ func SubscriptionID(name string) string {
 	if _, ok := subscriptions[name]; ok {
 		return name
 	}
-	for id, sub := range subscriptions {
-		if name != "" && sub.Alias == name {
-			return id
-		}
-	}
 	return ""
 }
 
@@ -422,18 +417,6 @@ func (r secretReader) loadLogin(name string) (Login, error) {
 	if err != nil {
 		return Login{}, err
 	}
-	if IsGatewayLogin(name) {
-		if login.BaseURL == "" || login.Access == "" {
-			return Login{}, keyring.ErrNotFound
-		}
-		return login, nil
-	}
-	// Older records can lack the account claim needed for authenticated requests.
-	inferred := login
-	inferred.applyClaims(name, "")
-	login.Account = cmp.Or(login.Account, inferred.Account)
-	login.Plan = cmp.Or(login.Plan, inferred.Plan)
-	login.Expires = cmp.Or(login.Expires, inferred.Expires)
 	return login, nil
 }
 
@@ -445,6 +428,14 @@ func (r secretReader) subscriptionRecord(name string) (login Login, saved bool, 
 		return Login{}, saved, err
 	}
 	login, err = parseStoredLogin(data)
+	if err == nil {
+		switch {
+		case IsGatewayLogin(name) && (login.BaseURL == "" || login.Access == ""):
+			err = keyring.ErrNotFound
+		case subscriptions[name].AccountHeader != "" && login.Account == "":
+			err = errMissingAccount
+		}
+	}
 	// File and enumerable OS keychains can list the item even if it is unusable.
 	return login, saved || err == nil || runtime.GOOS != "darwin", err
 }
@@ -498,9 +489,8 @@ func lockLoginFile(ctx context.Context, path string) (func() error, error) {
 	return lock.Close, nil
 }
 
-func loginValid(name string, login Login, failedToken string) bool {
+func loginValid(login Login, failedToken string) bool {
 	return login.Access != "" && login.Access != failedToken &&
-		(subscriptions[name].AccountHeader == "" || login.Account != "") &&
 		(login.Expires == 0 || time.Now().Unix()+120 < login.Expires)
 }
 
@@ -510,7 +500,7 @@ func (env environment) subscriptionToken(ctx context.Context, name, failedToken 
 		return Login{}, err
 	}
 	login, err := env.loadLogin(name)
-	if err != nil || loginValid(name, login, failedToken) {
+	if err != nil || loginValid(login, failedToken) {
 		return login, err
 	}
 	unlock, err := env.lockLogin(ctx, name)
@@ -519,13 +509,10 @@ func (env environment) subscriptionToken(ctx context.Context, name, failedToken 
 	}
 	defer unlock()
 	login, err = env.loadLogin(name)
-	if err != nil || loginValid(name, login, failedToken) {
+	if err != nil || loginValid(login, failedToken) {
 		return login, err
 	}
 	if login.Refresh == "" {
-		if subscriptions[name].AccountHeader != "" && login.Account == "" {
-			return login, errMissingAccount
-		}
 		return login, errExpiredLogin
 	}
 	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {s.Client}, "refresh_token": {login.Refresh}}
@@ -553,11 +540,11 @@ func SignOut(ctx context.Context, name string) error {
 		return err
 	}
 	defer unlock()
-	login, err := loadLogin(name)
+	login, _, err := env.readSecrets().subscriptionRecord(name)
 	if errors.Is(err, keyring.ErrNotFound) {
 		return SubscriptionSignedOutError(SubscriptionLabel(name))
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errMissingAccount) {
 		return loginError(name, err)
 	}
 	if login.Refresh != "" {
@@ -579,7 +566,7 @@ func SubscriptionStatus(out io.Writer) {
 	now := time.Now().Unix()
 	reader := environment(nil).readSecrets()
 	for _, name := range subscriptionNames {
-		login, _, err := reader.subscriptionRecord(name)
+		login, err := reader.loadLogin(name)
 		switch {
 		case errors.Is(err, keyring.ErrNotFound):
 			fmt.Fprintf(out, "%-5s  not signed in · `ada login %s` (%s)\n", name, name, subscriptions[name].Plans)

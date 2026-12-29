@@ -46,7 +46,7 @@ func TestReviewerUsesDefaultAndPluginUsesSessionFastMode(t *testing.T) {
 	for _, fast := range []bool{true, false} {
 		k.SetReportModel(cfg.Model, cfg.Effort, fast)
 		scope := Scope{Session: session, Config: cfg}
-		scope.Config.Fast = !fast
+		scope.Config.Fast = new(!fast)
 		if result := k.review(t.Context(), scope, call); result.outcome != reviewAllowed {
 			t.Fatalf("unexpected review verdict: %+v", result)
 		}

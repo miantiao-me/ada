@@ -36,6 +36,9 @@ func TestConfigLayerReportsItsOwnErrors(t *testing.T) {
 		{"first invalid hook in source order", `{"hooks":{"stop":null,"before_tool":null}}`, "{}", "", "user", "hooks.stop must be a list"},
 		{"empty saved exclusion", "{}", "{}", `{"skills":{"exclude":[""]}}`, "saved", "skills.exclude must be a list of skill names"},
 		{"invalid permission rule", "{}", `{"permissions":{"deny":["invalid rule"]}}`, "", "project", `invalid permission rule "invalid rule" (use tool or tool(pattern))`},
+		{"invalid deny list", `{"permissions":{"deny":"read(*)"}}`, "{}", "", "user", "permissions.deny must be a list of rules"},
+		{"invalid deny glob", "{}", `{"permissions":{"deny":["read(secret[notes.txt)"]}}`, "", "project", `invalid glob in permission rule "read(secret[notes.txt)"`},
+		{"invalid ask glob", "{}", "{}", `{"permissions":{"ask":["edit({src,lib)"]}}`, "saved", `invalid glob in permission rule "edit({src,lib)"`},
 		{"null budget", `{"budget_usd":null}`, "{}", "", "user", "budget_usd must be a number"},
 		{"null subagents", "{}", `{"subagents":null}`, "", "project", `subagents must be true, false or "explicit"`},
 		{"null permission rule", `{"permissions":{"ask":[null]}}`, "{}", "", "user", `invalid permission rule "permission rules must be strings" (use tool or tool(pattern))`},
@@ -102,7 +105,7 @@ func TestStartupLoadsConfigLayersBelowFourMiB(t *testing.T) {
 }
 
 func TestSavingSettingsPreservesConfigAtSizeLimit(t *testing.T) {
-	configHome, cwd := t.TempDir(), t.TempDir()
+	configHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configHome)
 	path := filepath.Join(configHome, "ada", "config.json")
 	const small = `{"effort":"low"}`
@@ -115,7 +118,7 @@ func TestSavingSettingsPreservesConfigAtSizeLimit(t *testing.T) {
 	} {
 		t.Run(check.name, func(t *testing.T) {
 			writeConfigFixture(t, path, check.document)
-			if _, err := SaveSettingPath(cwd, "effort", check.value); !errors.Is(err, errFileTooBig) {
+			if _, err := SaveSettingPath("", "effort", check.value); !errors.Is(err, errFileTooBig) {
 				t.Fatalf("save error = %v, want FileTooBig", err)
 			}
 			got, err := os.ReadFile(path)
@@ -147,7 +150,7 @@ func TestUserConfigFollowsSymlinkBeforeParentComponent(t *testing.T) {
 	sep := string(filepath.Separator)
 	configHome := alias + sep + ".." + sep + "settings" + sep + "."
 	t.Setenv("XDG_CONFIG_HOME", configHome)
-	if _, err := SaveSettingPath(workspace, "effort", "low"); err != nil {
+	if _, err := SaveSettingPath("", "effort", "low"); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := LoadConfig(workspace)
@@ -208,7 +211,7 @@ func TestConfigFieldTypesAndSearchReplacement(t *testing.T) {
 		"web_search":{"provider":"searxng","url":"https://search.example.test","api_key":{"env":"SEARCH_TEST_KEY"}}
 	}`)
 	writeConfigFixture(t, ProjectConfig(cwd), `{
-		"Model":"unused/model", "effort":42, "fast":[], "network":null, "auto_update":{},
+		"Model":"unused/model", "effort":42,  "network":null, "auto_update":{},
 		"max_tokens":1200.99, "max_steps":2e1, "codemode_timeout_ms":4294967296,
 		"subagent_max_depth":256, "auto_mode":"ignored in a repository",
 		"web_search":{"provider":"duckduckgo"}
@@ -259,7 +262,7 @@ func TestSaveSettingUsesValidConfigAndPreservesNumbers(t *testing.T) {
 	path := filepath.Join(configHome, "ada", "config.json")
 	writeConfigFixture(t, path, `{"plugin_setting":{"z":"<notes> & \b","n":9007199254740993,"f":1.00e2}}`)
 	writeConfigFixture(t, ProjectConfig(cwd), `{"model":"one","model":"two"}`)
-	used, err := SaveSettingPath(cwd, "model", "test/selected")
+	used, err := SaveSettingPath("", "model", "test/selected")
 	if err != nil || used != path {
 		t.Fatalf("saved to %q, error = %v", used, err)
 	}
@@ -273,7 +276,7 @@ func TestSaveSettingUsesValidConfigAndPreservesNumbers(t *testing.T) {
 	}
 	const duplicate = `{"model":"one","model":"two"}`
 	writeConfigFixture(t, path, duplicate)
-	if _, err := SaveSettingPath(cwd, "model", "test/selected"); !errors.Is(err, ErrSettingNotObject) {
+	if _, err := SaveSettingPath("", "model", "test/selected"); !errors.Is(err, ErrSettingNotObject) {
 		t.Fatalf("saving invalid config returned %v", err)
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != duplicate {
@@ -309,7 +312,7 @@ func TestUnchangedSettingsKeepExistingFiles(t *testing.T) {
 		}
 	}
 	unchanged(config, func() error {
-		_, err := SaveSettingPath(cwd, "effort", "low")
+		_, err := SaveSettingPath("", "effort", "low")
 		return err
 	})
 	unchanged(projects, func() error { return addPermissionRules(projects, cwd, rules) })
@@ -326,7 +329,9 @@ func TestSaveSettingRespectsReadOnlyConfig(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", configHome)
 			files := []string{filepath.Join(configHome, "ada", "config.json")}
 			if name == "project" {
-				files = append(files, ProjectConfig(cwd))
+				files = append(files, filepath.Join(configHome, "ada", "projects.json"))
+			} else {
+				cwd = ""
 			}
 			const original = `{"permission_mode":"ask"}`
 			for _, file := range files {
@@ -402,17 +407,17 @@ func TestSettingsUpdateSymbolicLinkTargets(t *testing.T) {
 	link(user, userTarget)
 	link(project, projectTarget)
 	link(saved, savedTarget)
-	if path, err := SaveSettingPath(cwd, "model", "test/selected"); err != nil || path != user {
+	if path, err := SaveSettingPath("", "model", "test/selected"); err != nil || path != user {
 		t.Fatalf("save user model: %q, %v", path, err)
 	}
-	if path, err := SaveSettingPath(cwd, "effort", "high"); err != nil || path != project {
+	if path, err := SaveSettingPath(cwd, "effort", "high"); err != nil || path != saved {
 		t.Fatalf("save project effort: %q, %v", path, err)
 	}
 	if err := addPermissionRules(saved, cwd, []string{"read(example.txt)"}); err != nil {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{
-		userTarget: `"model": "test/selected"`, projectTarget: `"effort": "high"`, savedTarget: `"read(example.txt)"`,
+		userTarget: `"model": "test/selected"`, projectTarget: `"effort":"medium"`, savedTarget: `"read(example.txt)"`,
 	} {
 		if body, err := os.ReadFile(path); err != nil || !strings.Contains(string(body), want) {
 			t.Fatalf("config %s = %q, %v", path, body, err)
@@ -427,8 +432,8 @@ func TestSettingsUpdateSymbolicLinkTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	link(project, userTarget)
-	if _, err := SaveSettingPath(cwd, "model", "test/elsewhere"); err == nil {
-		t.Fatal("project setting wrote through a link outside its workspace")
+	if _, err := SaveSettingPath(cwd, "model", "test/elsewhere"); err != nil {
+		t.Fatal(err)
 	}
 	if body, err := os.ReadFile(userTarget); err != nil || configString(configObject(body)["model"]) != "test/selected" {
 		t.Fatalf("external config = %s, %v", body, err)
@@ -465,70 +470,27 @@ func TestStartupSkipsConfigBelowARegularFile(t *testing.T) {
 	}
 }
 
-func TestLegacyProviderQualifiesOnlyBareModels(t *testing.T) {
-	configHome, cwd := t.TempDir(), t.TempDir()
-	writeConfigFixture(t, filepath.Join(configHome, "ada", "config.json"),
-		`{"provider":"custom","model":"claude-opus-5-5","providers":{"custom":{"api":"anthropic-messages","base_url":"http://127.0.0.1:1/v1"}}}`)
-	cfg, err := LoadConfigWithEnvironment(cwd, []string{"XDG_CONFIG_HOME=" + configHome})
-	if err != nil || cfg.Model != "custom/claude-opus-5-5" {
-		t.Fatalf("model = %q, err = %v", cfg.Model, err)
-	}
-	if err := cfg.ApplyOptions([]byte(`{"provider":"custom","model":"deepseek/deepseek-flash"}`)); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Model != "deepseek/deepseek-flash" {
-		t.Fatalf("legacy provider changed a qualified model to %q", cfg.Model)
+func TestConfigRejectsNoncanonicalSettings(t *testing.T) {
+	for _, input := range []string{`{"provider":"openai","model":"test"}`, `{"fast":"on"}`, `{"subagents":"off"}`, `{"permission_mode":"readonly"}`, `{"sandbox":"auto"}`} {
+		var c Config
+		if err := c.ApplyOptions([]byte(input)); err == nil {
+			t.Errorf("accepted %s", input)
+		}
 	}
 }
 
-func TestMockProviderSelectionAtOpen(t *testing.T) {
-	for _, tc := range []struct {
-		name, config, provider, options string
-		missingScript                   bool
-		want                            string
-	}{
-		{name: "config requests mock", config: `{"provider":"mock"}`, want: "provider=mock needs ADA_MOCK_SCRIPT"},
-		{name: "environment requests mock", provider: "mock", want: "provider=mock needs ADA_MOCK_SCRIPT"},
-		{name: "script selects mock", missingScript: true, want: "cannot read mock script "},
-		{name: "environment opts out of mock", config: `{"provider":"mock"}`, provider: "anthropic", missingScript: true},
-		{name: "embedding options override environment", options: `{"provider":"mock"}`, provider: "anthropic", want: "provider=mock needs ADA_MOCK_SCRIPT"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cwd, configHome := t.TempDir(), t.TempDir()
-			if tc.config != "" {
-				writeConfigFixture(t, ProjectConfig(cwd), tc.config)
-			}
-			env := []string{"HOME=" + cwd, "USERPROFILE=" + cwd, "XDG_CONFIG_HOME=" + configHome,
-				"ADA_KEYCHAIN_FILE=" + filepath.Join(cwd, "keys.json"), "ADA_OFFLINE=1", "ADA_PROVIDER=" + tc.provider}
-			want := tc.want
-			if tc.missingScript {
-				script := filepath.Join(cwd, "absent.jsonl")
-				env = append(env, "ADA_MOCK_SCRIPT="+script)
-				if want != "" {
-					want += script
-				}
-			}
-			cfg, err := LoadConfigWithEnvironment(cwd, env)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.options != "" {
-				if err := cfg.ApplyOptions([]byte(tc.options)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			k, err := Open(cwd, ":memory:", cfg)
-			if k != nil {
-				defer k.Close()
-			}
-			if want == "" {
-				if err != nil {
-					t.Fatal(err)
-				}
-			} else if err == nil || err.Error() != want {
-				t.Fatalf("open: got %v, want %q", err, want)
-			}
-		})
+func TestMissingMockScript(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := LoadConfigWithEnvironment(dir, []string{"HOME=" + dir, "ADA_OFFLINE=1", "ADA_MOCK_SCRIPT=" + filepath.Join(dir, "missing.jsonl")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := Open(dir, ":memory:", cfg)
+	if k != nil {
+		defer k.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "cannot read mock script") {
+		t.Fatalf("open: %v", err)
 	}
 }
 
@@ -571,6 +533,8 @@ func TestLoadConfigRejectsInvalidProvider(t *testing.T) {
 	for _, test := range []struct {
 		name, provider, want string
 	}{
+		{"API shorthand", `{"api":"chat","base_url":"https://example.test"}`, `unknown api "chat"`},
+		{"plugin name", `{"api":"anthropic","base_url":"https://example.test"}`, `unknown api "anthropic"`},
 		{"unknown API", `{"api":"unknown","base_url":"https://example.test"}`, `unknown api "unknown"`},
 		{"missing endpoint", `{"api":"openai-completions"}`, "base_url is required"},
 		{"plaintext key", `{"base_url":"https://example.test","api_key":"fixture-credential"}`, "api_key must be"},
@@ -607,7 +571,7 @@ func TestProviderConfigReplacesNamedDefinitionsAndReadsModelMetadata(t *testing.
 		"providers":{"demo":{
 			"base_url":"https://new.example.test/", "env":["OPTIONAL_KEY",true],
 			"headers":{"X-Team":"infra","Ignored":4},
-			"models":{"routed":{"api":"anthropic","base_url":"https://model.example.test/",
+			"models":{"routed":{"api":"anthropic-messages","base_url":"https://model.example.test/",
 				"context":1e5,"max_output":2200.75,"efforts":["low",null,"high"],"images":true,
 				"cost":{"input":0.5,"output":"ignored"},"fast":{"tier":"standard","factor":-2}}}
 		}}

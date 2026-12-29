@@ -25,7 +25,7 @@ type HTTPPlan struct {
 }
 
 type BadRequest struct {
-	Missing, UnsupportedOutputLimit bool
+	UnsupportedOutputLimit bool
 }
 
 // An unrecognized rejection must keep the original HTTP error and never trigger a retry.
@@ -152,14 +152,11 @@ func (refs *mediaRefs) providerBlock(b Block, same bool) (any, error) {
 		args = EscapedJSON(b.ToolInput())
 	case "tool_result":
 		text, media := b.ToolResultContent()
-		if media == nil {
-			media = []Block{}
-		}
 		for i, part := range media {
 			media[i] = refs.detach(part)
 		}
 		result = &resultPayload{text, media, len(b.Attachments) > 0 || len(Arr(raw["attachments"])) > 0}
-		b.Images, b.Attachments, b.Content = nil, nil, nil
+		b.Images, b.Attachments, b.Content = nil, nil, ""
 	}
 	if raw != nil {
 		// A hook can return provider-specific fields. Never modify its message.

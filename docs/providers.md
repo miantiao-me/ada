@@ -23,7 +23,7 @@ Set the provider's environment variable or pass a key on stdin to `ada secret se
 
 Use `ADA_MODEL` to choose a model independently of the keys you set. For example, with `OPENAI_API_KEY` exported, run `ADA_MODEL=openai/gpt-6.2-sol ada acp`. When an editor launches Ada, make sure it passes the variables to the agent.
 
-- Use `/provider <provider>` to check status. Type `/logout ` to list saved credentials or `/logout <name>` to remove one.
+- Use `/provider <provider>` to check status. Use `ada logout` or `/logout` to list accounts and stored keys. Specify the provider to remove a credential, for example `ada logout grok` or `/logout grok`.
 - Without a keychain, Ada reports the fallback to `~/.local/share/ada/secrets.json`, readable only by your user. Set `ADA_KEYCHAIN_FILE` to choose a file for keys, sign-ins and keychain references.
 - Anthropic also accepts `ANTHROPIC_AUTH_TOKEN` when neither a configured key nor `ANTHROPIC_API_KEY` is available.
 - Local Ollama and LM Studio need no key. OpenCode Zen allows free models without a key.
@@ -35,7 +35,7 @@ Use `ADA_MODEL` to choose a model independently of the keys you set. For example
 | `codex` | `ada login codex` | ChatGPT Plus, Pro, Business, Enterprise or Edu |
 | `grok` | `ada login grok` | SuperGrok or X Premium |
 
-Follow the browser link. Append `--device` over SSH or set `ADA_NO_BROWSER=1` to print the URL. Sign-in keeps your default model. Choose an ID from the output with `-m provider/model` for one run or `/model provider/model` to save it.
+Follow the browser link. Append `--device` over SSH or set `ADA_NO_BROWSER=1` to print the URL. If your default lacks credentials, select a model by number in the terminal or press Enter to skip. A working default stays in place. Choose `-m provider/model` for one run, `/model provider/model` for the session or `/model provider/model --global` to save a default.
 
 | Action | ChatGPT | Grok |
 | --- | --- | --- |

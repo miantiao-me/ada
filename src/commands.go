@@ -11,34 +11,34 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/kballard/go-shellquote"
 	"github.com/miantiao-me/ada/src/plane"
 	"github.com/miantiao-me/ada/src/wire"
 )
 
 type Command struct {
-	Name         string   `json:"name"`
-	Description  string   `json:"description"`
-	ArgumentHint string   `json:"argument_hint"`
-	Source       string   `json:"source"`
-	Prompt       string   `json:"-"`
-	Model        string   `json:"-"`
-	Aliases      []string `json:"-"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	ArgumentHint string `json:"argument_hint"`
+	Source       string `json:"source"`
+	Prompt       string `json:"-"`
+	Model        string `json:"-"`
 	skill        *Skill
 }
 
 var builtInCommands = []Command{
 	{Name: "help", Description: "Show commands and input help", Source: "built-in"},
-	{Name: "new", Aliases: []string{"clear"}, Description: "Start a fresh session", Source: "built-in"},
+	{Name: "new", Description: "Start a fresh session", Source: "built-in"},
 	{Name: "resume", Description: "Resume a saved session", ArgumentHint: "<session>", Source: "built-in"},
 	{Name: "provider", Description: "Check credentials or sign in to a provider", ArgumentHint: "[provider]", Source: "built-in"},
 	{Name: "login", Description: "Sign in to a subscription or gateway", ArgumentHint: "[" + strings.Join(subscriptionNames, "|") + "]", Source: "built-in"},
-	{Name: "logout", Description: "Sign out or remove a provider's stored key", ArgumentHint: "[provider]", Source: "built-in"},
+	{Name: "logout", Description: "List accounts or remove a named sign-in or key", ArgumentHint: "[provider]", Source: "built-in"},
 	{Name: "usage", Description: "Show usage, limits and balances", ArgumentHint: "[" + strings.Join(subscriptionNames, "|") + "]", Source: "built-in"},
-	{Name: "model", Description: "Show or set the session model", ArgumentHint: "[provider/model]", Source: "built-in"},
-	{Name: "effort", Description: "Set the reasoning effort for the current model", ArgumentHint: "[level]", Source: "built-in"},
-	{Name: "fast", Description: "Toggle fast mode: faster output at premium pricing, where the model has it", ArgumentHint: "[on|off]", Source: "built-in"},
-	{Name: "mode", Description: "Set the permission mode", ArgumentHint: "[ask|auto|yolo|read-only]", Source: "built-in"},
-	{Name: "status", Aliases: []string{"session"}, Description: "Show the session, model, permissions and sandbox", Source: "built-in"},
+	{Name: "model", Description: "Show or set the session model", ArgumentHint: "[provider/model] [--project|--global]", Source: "built-in"},
+	{Name: "effort", Description: "Set the reasoning effort for the current model", ArgumentHint: "[level] [--project|--global]", Source: "built-in"},
+	{Name: "fast", Description: "Toggle fast mode: faster output at premium pricing, where the model has it", ArgumentHint: "[on|off] [--project|--global]", Source: "built-in"},
+	{Name: "mode", Description: "Set the permission mode", ArgumentHint: "[ask|auto|yolo|read-only] [--project|--global]", Source: "built-in"},
+	{Name: "status", Description: "Show the session, model, permissions and sandbox", Source: "built-in"},
 	{Name: "fork", Description: "Continue in a new session from a saved event", ArgumentHint: "[event] [--summary]", Source: "built-in"},
 	{Name: "clone", Description: "Copy all conversation branches and switch to the copy", Source: "built-in"},
 	{Name: "tree", Description: "Show this session's event tree", Source: "built-in"},
@@ -49,7 +49,7 @@ var builtInCommands = []Command{
 	{Name: "reload", Description: "Hot-reload plugins, agent profiles, commands and skills", Source: "built-in"},
 	{Name: "shells", Description: "List background shells, or stop one", ArgumentHint: "[kill <id>]", Source: "built-in"},
 	{Name: "skills", Description: "List installed skills (run one with /<name>)", Source: "built-in"},
-	{Name: "exit", Aliases: []string{"quit"}, Description: "Exit ada", Source: "built-in"},
+	{Name: "exit", Description: "Exit ada", Source: "built-in"},
 }
 
 var compactCommand = Command{Name: "compact", Description: "Summarize the conversation now to free context (optional focus instructions)", ArgumentHint: "[instructions]", Source: "builtin"}
@@ -209,6 +209,15 @@ func splitAgentCommand(text string) (name, args string, ok bool) {
 	return text, "", true
 }
 
+func commandWords(args string) []string {
+	words, err := shellquote.Split(args)
+	if err != nil {
+		// An unmatched quote in free-form text should not discard the rest of the prompt.
+		return []string{args}
+	}
+	return words
+}
+
 func renderCommand(template, args string) string {
 	words := commandWords(args)
 	var out strings.Builder
@@ -240,25 +249,6 @@ func renderCommand(template, args string) string {
 		out.WriteString(args)
 	}
 	return out.String()
-}
-
-func commandWords(input string) []string {
-	const space = " \t\r\n\v\f"
-	var words []string
-	for input = strings.TrimLeft(input, space); input != ""; input = strings.TrimLeft(input, space) {
-		if input[0] == '"' || input[0] == '\'' {
-			word, rest, _ := strings.Cut(input[1:], input[:1])
-			words = append(words, word)
-			input = rest
-		} else if end := strings.IndexAny(input, space); end >= 0 {
-			words = append(words, input[:end])
-			input = input[end:]
-		} else {
-			words = append(words, input)
-			break
-		}
-	}
-	return words
 }
 
 type Model struct {

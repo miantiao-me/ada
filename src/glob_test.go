@@ -59,14 +59,14 @@ func TestGlobMatchesPatternsAndLiteralDirectories(t *testing.T) {
 		want    string
 		failed  bool
 	}{
-		{"?.txt", "].txt\na.txt\nx.txt\n", false},
-		{"??.txt", "é.txt\n", false},
+		{"?.txt", "].txt\na.txt\nx.txt\né.txt\n", false},
+		{"??.txt", "No files found", false},
 		{"[]x].txt", "].txt\nx.txt\n", false},
-		{"{a}.txt", "{a}.txt\n", false},
-		{"wrong[.txt", "wrong[.txt\n", false},
-		{"wrong{.txt", "wrong{.txt\n", false},
+		{"{a}.txt", "a.txt\n", false},
+		{"wrong[.txt", "syntax error in pattern", true},
+		{"wrong{.txt", "syntax error in pattern", true},
 		{"{src,{lib,test}}/{sub,other}/*.go", "src/sub/a.go\n", false},
-		{"{src/{sub,other},test}/**/*.go", "cannot search .: FileNotFound", true},
+		{"{src/{sub,other},test}/**/*.go", "src/sub/a.go\n", false},
 		{"./src/sub/*.go", "src/sub/a.go\n", false},
 		{filepath.ToSlash(filepath.Join(dir, "src", "**", "*.go")), "src/sub/a.go\n", false},
 		{"ignored/*.go", "ignored/file.go\n", false},
@@ -74,8 +74,8 @@ func TestGlobMatchesPatternsAndLiteralDirectories(t *testing.T) {
 		{".git/info/*", ".git/info/exclude\n", false},
 		{"**/exclude", "No files found", false},
 		{"excluded.txt", "No files found", false},
-		{"{skip,this}.txt", "skip.txt\nthis.txt\n", false},
-		{"\\{skip,this}.txt", "No files found", false},
+		{"{skip,this}.txt", "No files found", false},
+		{"\\{skip,this}.txt", "{skip,this}.txt\n", false},
 		{"missing/**/*.go", "cannot search .: FileNotFound", true},
 		{"a.txt/*.go", "cannot search .: NotDir", true},
 	} {
@@ -86,8 +86,8 @@ func TestGlobMatchesPatternsAndLiteralDirectories(t *testing.T) {
 			}
 		})
 	}
-	result := grepTool(t.Context(), s, dir, wire.Object{"pattern": "needle", "glob": "??.txt"})
-	if result.IsError || result.Content != "é.txt\n" {
+	result := grepTool(t.Context(), s, dir, wire.Object{"pattern": "needle", "glob": "?.txt"})
+	if result.IsError || result.Content != "a.txt\né.txt\n" {
 		t.Fatalf("grep file filter: %+v", result)
 	}
 }

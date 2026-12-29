@@ -21,7 +21,7 @@ if pid == 0:
     os.close(read)
     with open(replies, "w") as out:
         os.dup2(out.fileno(), 1)
-    os.execv(program, [program, "--no-save"])
+    os.execv(program, [program, "--no-save", "-i"])
 
 os.close(read)
 os.write(write, b"first approval\nsecond approval\nthird approval\ncontinue after cancellation\n/exit\n")

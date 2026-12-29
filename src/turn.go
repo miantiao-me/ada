@@ -64,19 +64,20 @@ type Result struct {
 }
 
 type Prompt struct {
-	Question QuestionHandler `json:"-"`
-	Task     TaskOptions     `json:"task,omitzero"`
-	Recover  bool            `json:"recover,omitempty"`
-	OnTask   func(string)    `json:"-"`
-	host     *hostTools
-	claim    *recoveryClaim
-	run      *taskRun
-	Text     string       `json:"text"`
-	Model    string       `json:"model"`
-	Effort   string       `json:"effort"`
-	Fast     *bool        `json:"fast"`
-	Blocks   []wire.Block `json:"-"`
-	Approve  Approve      `json:"-"`
+	sessionBase *Config
+	Question    QuestionHandler `json:"-"`
+	Task        TaskOptions     `json:"task,omitzero"`
+	Recover     bool            `json:"recover,omitempty"`
+	OnTask      func(string)    `json:"-"`
+	host        *hostTools
+	claim       *recoveryClaim
+	run         *taskRun
+	Text        string       `json:"text"`
+	Model       string       `json:"model"`
+	Effort      string       `json:"effort"`
+	Fast        *bool        `json:"fast"`
+	Blocks      []wire.Block `json:"-"`
+	Approve     Approve      `json:"-"`
 	// Emit may receive title and notification hook updates after the turn result.
 	Emit func(Update) `json:"-"`
 	Done func(Result) `json:"-"`
@@ -247,6 +248,12 @@ func (k *Kernel) start(ctx context.Context, store *Store, id string, p Prompt, r
 		}
 	}
 	session, cfg := k.sessionForTurn(session, hostBase)
+	if base := p.sessionBase; base != nil {
+		cfg.Task, cfg.resumePolicy = base.Task, base.resumePolicy
+		cfg.Permissions = base.Permissions
+		cfg.PermissionMode = base.PermissionMode
+		cfg.Sandbox, cfg.Network = base.Sandbox, base.Network
+	}
 	return k.startConfigured(ctx, session, cfg, p, reportTurn)
 }
 
@@ -265,7 +272,7 @@ func (k *Kernel) sessionForTurn(session Session, hostBase string) (Session, Conf
 
 func (k *Kernel) startConfigured(ctx context.Context, session Session, cfg Config, p Prompt, reportTurn bool) (<-chan Result, error) {
 	id := session.ID
-	if k.Config.PermissionMode == "read-only" {
+	if cfg.PermissionMode == "read-only" {
 		p.Mode = "read-only"
 		p.ActivePermissionMode = nil
 	}

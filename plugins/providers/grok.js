@@ -19,28 +19,14 @@ function model(row, media) {
   } }
 }
 
-// Older plans expose cents. An empty protobuf wrapper represents zero.
-function cents(entry) {
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return
-  const n = entry.val
-  if (n === undefined && !Object.keys(entry).length) return 0n
-  if ((Number.isSafeInteger(n) && n >= 0) || /^[0-9]{1,19}$/.test(text(n))) return BigInt(n)
-}
-
 function usage(data) {
   const cfg = data.config
   if (!cfg) return {}
-  let used = cfg.creditUsagePercent
+  const used = cfg.creditUsagePercent
   const period = cfg.currentPeriod
-  let label = { USAGE_PERIOD_TYPE_WEEKLY: 'weekly', USAGE_PERIOD_TYPE_MONTHLY: 'monthly' }[period?.type]
-  if (used == null) {
-    const limit = cents(cfg.monthlyLimit), spent = cents(cfg.used)
-    if (!limit || spent === undefined) return {}
-    used = Number((spent * 10000n + limit / 2n) / limit) / 100
-    label ||= 'monthly'
-  }
+  const label = { USAGE_PERIOD_TYPE_WEEKLY: 'weekly', USAGE_PERIOD_TYPE_MONTHLY: 'monthly' }[period?.type]
   if (!Number.isFinite(used) || used < 0 || used > 100) return {}
-  const end = text(period?.end) || text(cfg.billingPeriodEnd)
+  const end = text(period?.end)
   return { plan: text(data.subscription_tier) || undefined,
     windows: [{ label: label || 'current', used, end }], reached: used === 100 }
 }

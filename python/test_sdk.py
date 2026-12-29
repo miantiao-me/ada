@@ -18,6 +18,16 @@ def fixture_client(cwd, script, **options):
 
 
 class SDKTest(unittest.IsolatedAsyncioTestCase):
+    async def test_inherit_read_only(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            config = Path(cwd, "ada")
+            config.mkdir()
+            (config / "config.json").write_text('{"permission_mode":"read-only"}')
+            script = Path(cwd, "mock.jsonl")
+            script.write_text('{"text":"ok"}')
+            async with fixture_client(cwd, script) as client:
+                self.assertEqual((await client.run("hello"))["text"], "ok")
+
     async def test_round_trip(self):
         with tempfile.TemporaryDirectory() as cwd:
             script = Path(cwd, "mock.jsonl")
@@ -87,7 +97,7 @@ class SDKTest(unittest.IsolatedAsyncioTestCase):
                 return fail("permission") if not calls else True
 
             tools = {"lookup": {"description": "Read data", "execute": lambda *_: fail("tool")}}
-            async with fixture_client(cwd, script, tools=tools, on_permission=approve,
+            async with fixture_client(cwd, script, tools=tools, mode="ask", on_permission=approve,
                                       on_question=lambda _: fail("question")) as client:
                 events = []
                 client.subscribe(events.append)

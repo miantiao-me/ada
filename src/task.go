@@ -332,7 +332,33 @@ func (k *Kernel) applySteering(ctx context.Context, s Scope, final bool) (bool, 
 	return len(notes) > 0, nil
 }
 
+// EffectiveConfig resolves a profile with the same registry and restrictions used for a turn.
+func (k *Kernel) EffectiveConfig(ctx context.Context, cwd string, cfg Config) (Config, []string, error) {
+	if cfg.Task.Profile == "" && cfg.resumePolicy == nil {
+		return cfg, nil, nil
+	}
+	s := Scope{Session: Session{CWD: cwd}, Config: cfg, state: &scopeState{tools: map[string]wire.Tool{}}}
+	k.loadPlugins(ctx, &s)
+	if err := s.applyProfile(cfg.Task.Profile); err != nil {
+		return cfg, nil, err
+	}
+	tools := slices.Clone(s.AllowedTools)
+	tools = slices.DeleteFunc(tools, func(name string) bool { return !s.toolAllowed(name) })
+	slices.Sort(tools)
+	return s.Config, slices.Compact(tools), nil
+}
+
 func (s *Scope) applyProfile(name string) error {
+	if err := s.configureProfile(name); err != nil {
+		return err
+	}
+	if p := s.Config.resumePolicy; s.Depth == 0 && p != nil {
+		p.limitTools(s)
+	}
+	return nil
+}
+
+func (s *Scope) configureProfile(name string) error {
 	if name == "" {
 		return nil
 	}

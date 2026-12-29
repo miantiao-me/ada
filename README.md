@@ -22,10 +22,13 @@ Use `npx ada` with Node.js 22+ or install via [npm](docs/getting-started.md#npm)
 
 ## Run your first task
 
-Set `DEEPSEEK_API_KEY` for the default model, or sign in with `ada login codex` (ChatGPT), `ada login grok` or [`ada login magpie`](docs/providers.md#magpie). After sign-in, use `-m provider/model` with a full ID from `ada models`. To save that model, start `ada` and enter `/model provider/model`.
+Set `DEEPSEEK_API_KEY` for the default model, or sign in with `ada login codex` (ChatGPT), `ada login grok` or [`ada login magpie`](docs/providers.md#magpie). If the default model has no credentials, choose a model when prompted. You can also run `ada models` and use `-m provider/model` for one task.
 
 ```sh
-ada --profile tiny -p "Explain recursion in one sentence"
+ada "Explain this project"
+ada --read-only "Review the latest changes"
+ada "Fix the failing tests"
+ada -c "Run them again"
 ```
 
 See [Getting started](docs/getting-started.md) for setup or run `ada doctor models` to troubleshoot.
@@ -35,7 +38,6 @@ See [Getting started](docs/getting-started.md) for setup or run `ada doctor mode
 ```sh
 ada --profile research -p "Summarize the setup steps in README.md"
 ada --profile coding -p "Fix the failing test and rerun it"
-ada -c  # continue the latest session in this directory
 ```
 
 [Profiles](docs/tasks.md#profiles-and-workspaces) control tool access. `tiny` starts without tools, `research` is read-only and `coding` can edit files and run commands. Ordinary workspace edits run automatically by default. To review them first, start `ada` and enter `/mode ask`.

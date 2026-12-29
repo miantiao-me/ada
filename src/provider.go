@@ -118,6 +118,44 @@ func keylessModelCredential(p Provider, provider string, model ModelSpec) modelC
 	}
 }
 
+// CheckPromptAccess checks the first route before persisting a session.
+func (c Config) CheckPromptAccess(cwd string, p Prompt) error {
+	if c.Routes.Vision != "" && !strings.HasPrefix(c.Model, "router/") {
+		blocks := p.Blocks
+		if strings.Contains(p.Text, "@") {
+			files, _ := mentions(Scope{Session: Session{CWD: cwd}, Config: c}, p.Text)
+			blocks = append(files, blocks...)
+		}
+		if hasImages([]wire.Message{{Content: blocks}}) {
+			c.Model = c.Routes.Vision
+		}
+	}
+	return c.CheckModelAccess()
+}
+
+// CheckModelAccess checks local credential availability without making a model request.
+func (c Config) CheckModelAccess() error {
+	if c.HasMockScript() {
+		return nil
+	}
+	ref := canonicalModelRef(c, c.Model)
+	id, name := SplitModel(ref)
+	if id == "router" {
+		return nil
+	}
+	if _, ok := subscriptions[id]; ok {
+		if _, err := c.env.loadLogin(id); err != nil {
+			return loginError(id, err)
+		}
+		return nil
+	}
+	p, spec := c.modelEndpoint(id, name, false)
+	if keylessModelCredential(p, id, spec).value != "" || c.env.providerKey(p, id).value != "" {
+		return nil
+	}
+	return c.missingModelCredential(p, id)
+}
+
 func (c Config) missingModelCredential(p Provider, provider string) error {
 	if c.ExternalProvider(provider) {
 		return fmt.Errorf("no credentials for %s: run `ada login %s`", provider, provider)

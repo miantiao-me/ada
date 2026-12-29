@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 
 	ada "github.com/miantiao-me/ada/src"
@@ -43,14 +42,17 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}
 		return 0
 	}
-	if len(args) == 1 && (args[0] == "-v" || args[0] == "--version") {
+	opt, err := parse(args)
+	if err != nil {
+		return usageError(err)
+	}
+	switch opt.command {
+	case "version":
 		return printCommandOutput(out, stderr, "ada "+ada.Version+"\n")
-	}
-	if len(args) == 1 && args[0] == "--licenses" {
+	case "licenses":
 		return printCommandOutput(out, stderr, "MIT\nApache-2.0\nUnicode-3.0\nICU\nBSD-3-Clause\n")
-	}
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		return printCommandOutput(out, stderr, usage)
+	case "help":
+		return printCommandOutput(out, stderr, opt.help)
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -60,42 +62,51 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	if err != nil {
 		return finish(err)
 	}
-	if len(args) > 0 && args[0] == "trust" {
-		return finish(ada.ManageTrust(cwd, args[1:], out))
-	}
 	serveToken := os.Getenv("ADA_SERVE_TOKEN")
 	_ = os.Unsetenv("ADA_SERVE_TOKEN")
-	cfg, err := ada.LoadCLIConfig(cwd)
-	if err != nil {
-		return usageError(err)
+	if opt.command == "trust" {
+		return finish(ada.ManageTrust(cwd, opt.args, out))
 	}
-	opt, err := parse(args, &cfg)
+	// An explicit plugin is chosen at launch, even when /resume changes projects.
+	for i, path := range opt.plugins {
+		opt.plugins[i] = ada.AbsoluteFilePath(cwd, path)
+	}
+	var store *ada.Store
+	if opt.command == "" && (opt.session != "" || opt.continuing) {
+		store, err = ada.OpenStore(opt.db)
+		if err != nil {
+			return finish(err)
+		}
+		defer func() {
+			if store != nil {
+				store.Close()
+			}
+		}()
+		if opt.continuing {
+			recent, err := store.Recent(cwd, 1)
+			if err != nil {
+				return finish(err)
+			}
+			if len(recent) == 0 {
+				return finish(errors.New("no session here to continue (see ada sessions --all)"))
+			}
+			opt.session = recent[0].ID
+		}
+		s, err := savedSession(store, cwd, opt.session)
+		if err != nil {
+			return finish(err)
+		}
+		if s.CWD != cwd && opt.output == "text" && (opt.prompt != "" || opt.promptFile != "" || opt.recover) {
+			fmt.Fprintln(stderr, "ada: resuming in", plain(s.CWD))
+		}
+		opt.session, cwd = s.ID, s.CWD
+	}
+	cfg, err := opt.config(cwd)
 	if err != nil {
 		return usageError(err)
 	}
 	switch opt.command {
-	case "waits", "export", "doctor", "models", "sessions", "log", "mcp":
-		if opt.command == "mcp" && len(opt.args) > 0 && opt.args[0] != "list" && opt.args[0] != "--json" {
-			break
-		}
-		if slices.Contains(opt.args, "--json") {
-			opt.output = "json"
-			opt.args = slices.DeleteFunc(opt.args, func(arg string) bool { return arg == "--json" })
-		}
-		if opt.output == "stream-json" {
-			return usageError(errors.New("use --json for management commands"))
-		}
-	}
-	switch opt.command {
-	case "help":
-		return printCommandOutput(out, stderr, usage)
-	case "version":
-		return printCommandOutput(out, stderr, "ada "+ada.Version+"\n")
 	case "secret":
-		if len(opt.args) != 2 || opt.args[0] != "set" {
-			fmt.Fprintln(stderr, "usage: ada secret set <name>   (value is read from stdin)")
-			return 2
-		}
 		data, err := io.ReadAll(io.LimitReader(in, 1<<20+1))
 		if err != nil || len(data) > 1<<20 {
 			return finish(errors.New("could not read stdin"))
@@ -128,9 +139,8 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			}
 		}()
 	}
-	if opt.source == filePrompt {
-		opt.prompt, err = readPromptFile(in, opt.prompt)
-		if err != nil {
+	if opt.command == "" {
+		if err := opt.readInput(in, cwd); err != nil {
 			return usageError(err)
 		}
 	}
@@ -142,8 +152,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	ctx, stopInterrupt := signal.NotifyContext(parent, os.Interrupt)
 	defer stopInterrupt()
 	if opt.command == "update" {
-		check := len(opt.args) > 0 && opt.args[0] == "--check"
-		if err := Update(ctx, out, stderr, check); err != nil {
+		if err := Update(ctx, out, stderr, opt.check); err != nil {
 			if ctx.Err() == context.Canceled {
 				return 130
 			}
@@ -152,29 +161,19 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}
 		return 0
 	}
-	if (opt.command == "" || opt.command == "acp" || opt.command == "serve" || opt.command == "mcp") && cfg.ProjectExtensionsSkipped(cwd) {
-		fmt.Fprintln(stderr, "Project extensions skipped. Review .ada/ and run ada trust to enable them.")
-	}
-	cfg.SkipProviderScripts = opt.noPlugins
 	kernelOptions := ada.OpenOptions{ValidateProviders: true, SkipMCPConfig: true}
 	switch opt.command {
 	case "":
-		kernelOptions.SkipMCPConfig = false
-		kernelOptions.NotificationSchedule = ada.NotificationsDuringTurns
-		kernelOptions.ReportTerminalStalls = true
-		kernelOptions.OrderedTurnEvents = true
-		kernelOptions.ModelContext = ctx
+		kernelOptions = promptOptions(ctx)
 	case "serve", "acp":
-		kernelOptions.OrderedTurnEvents = true
-		kernelOptions.ModelContext = ctx
-		if opt.command == "acp" && len(opt.args) > 0 && opt.args[0] == "login" {
-			opt.command, opt.args = "login", opt.args[1:]
-		} else {
-			kernelOptions.SkipMCPConfig = false
+		if opt.command == "acp" {
 			kernelOptions.TerminalAuthPath, _ = os.Executable()
 		}
+		kernelOptions.OrderedTurnEvents = true
+		kernelOptions.ModelContext = ctx
+		kernelOptions.SkipMCPConfig = false
 	case "mcp":
-		kernelOptions.SkipMCPConfig = len(opt.args) > 0 && isMCPHelp(opt.args[0])
+		kernelOptions.SkipMCPConfig = false
 	case "models", "replay":
 		kernelOptions.LazyModelCatalog = opt.command == "models"
 		kernelOptions.ModelContext = ctx
@@ -184,7 +183,16 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		// The sessions check opens the configured database and reports any failure in-band.
 		db = ":memory:"
 	}
-	k, err := ada.OpenWithOptions(cwd, db, cfg, kernelOptions)
+	if !kernelOptions.SkipMCPConfig && cfg.ProjectExtensionsSkipped(cwd) {
+		fmt.Fprintln(stderr, "Project extensions skipped. Review .ada/ and run ada trust to enable them.")
+	}
+	var k *ada.Kernel
+	if store != nil {
+		k, err = store.OpenKernel(cwd, cfg, kernelOptions)
+		store = nil
+	} else {
+		k, err = ada.OpenWithOptions(cwd, db, cfg, kernelOptions)
+	}
 	if err != nil {
 		if opt.command == "models" && ctx.Err() == context.Canceled {
 			return 130
@@ -200,25 +208,17 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	defer k.Close()
 	k.PluginPaths = opt.plugins
 	k.DisablePlugins = opt.noPlugins
-	startPlugins := func() func() {
-		emit := func(u ada.Update) { printNotice(stderr, u) }
-		unsubscribe := k.SubscribeNotices(emit)
-		unsubscribeErrors := k.Subscribe(func(u ada.Update) {
-			if u.SessionID == "" && u.Kind == "error" {
-				emit(u)
-			}
-		})
-		defer unsubscribeErrors()
-		k.StartPlugins(ctx)
-		return unsubscribe
+	scope := cwd
+	if opt.all {
+		scope = ""
 	}
 	switch opt.command {
 	case "login", "logout", "usage":
 		dst := out
-		if opt.command == "logout" {
+		if opt.command == "logout" && len(opt.args) != 0 {
 			dst = stderr
 		}
-		if err := subscriptionCommand(ctx, k.Config, opt.command, opt.args, dst, loginInput{file: in}); err != nil {
+		if err := subscriptionCommand(ctx, k.Config, opt, dst, loginInput{file: in}); err != nil {
 			if invalid, ok := errors.AsType[subscriptionArgumentError](err); ok {
 				fmt.Fprintln(stderr, invalid)
 				return 2
@@ -229,23 +229,25 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			}
 			return finish(err)
 		}
+		if opt.command == "login" && len(opt.args) == 1 && opt.args[0] != "help" {
+			return finish(loginInput{file: in}.chooseModel(ctx, k, opt.args[0], dst))
+		}
 		return 0
 	case "doctor":
 		return runDoctor(ctx, k, opt, out, stderr)
 	case "serve":
-		unsubscribe := startPlugins()
+		unsubscribe := startPlugins(ctx, k, stderr)
 		defer unsubscribe()
 		return finish(serveACP(ctx, k, opt.args[0], stderr, serveToken))
 	case "acp":
-		unsubscribe := startPlugins()
+		unsubscribe := startPlugins(ctx, k, stderr)
 		defer unsubscribe()
 		return finish(k.RPC(ctx, in, out))
 	case "export":
-		if len(opt.args) < 1 || len(opt.args) > 2 {
-			return usageError(errors.New("usage: ada export <session> [markdown|json|html]"))
-		}
-		format := opt.output
-		if len(opt.args) == 2 {
+		format := "markdown"
+		if opt.output == "json" {
+			format = "json"
+		} else if len(opt.args) == 2 {
 			format = opt.args[1]
 		}
 		text, err := k.ExportSession(opt.args[0], format)
@@ -255,20 +257,14 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		_, err = fmt.Fprintln(out, text)
 		return finish(err)
 	case "sessions":
-		if len(opt.args) == 1 && opt.args[0] == "--live" {
-			return finish(liveSessions(k, out, opt.output == "json"))
-		}
-		if len(opt.args) > 0 {
-			return usageError(errors.New("usage: ada sessions [--live] [--json]"))
+		if opt.live {
+			return finish(liveSessions(k, scope, out, opt.output == "json"))
 		}
 		if opt.output == "json" {
-			return finish(sessionJSON(k, out))
+			return finish(sessionJSON(k, scope, out))
 		}
-		return finish(listSessions(k.Store, out, stderr))
+		return finish(listSessions(k.Store, scope, out, stderr))
 	case "waits":
-		if len(opt.args) > 0 {
-			return usageError(errors.New("usage: ada waits [--json]"))
-		}
 		waits, err := k.Store.Waiting(ctx)
 		if err != nil {
 			return finish(err)
@@ -281,9 +277,6 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}
 		return 0
 	case "fork", "clone":
-		if len(opt.args) < 1 || len(opt.args) > 2 {
-			return usageError(errors.New("usage: ada fork SESSION [EVENT] or ada clone SESSION"))
-		}
 		target := ""
 		if len(opt.args) == 2 {
 			target = opt.args[1]
@@ -294,11 +287,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}
 		return finish(err)
 	case "rewind":
-		target, files, force := rewindOptions(opt.args)
-		if target == "" {
-			fmt.Fprintln(stderr, "usage: ada rewind <event-id> [-s session] [--no-files] [--force]")
-			return 2
-		}
+		target := opt.args[0]
 		event, err := k.Store.ResolveEvent(target)
 		if errors.Is(err, ada.ErrNotFound) {
 			return finish(fmt.Errorf("no event %s", target))
@@ -312,7 +301,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 				return finish(errors.New("that event belongs to another session"))
 			}
 		}
-		r, err := k.Rewind(event.Session, event.ID, files, force)
+		r, err := k.Rewind(event.Session, event.ID, !opt.noFiles, opt.force)
 		if err != nil {
 			return finish(err)
 		}
@@ -325,59 +314,25 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}
 		return 0
 	case "log":
-		if len(opt.args) > 1 {
-			return usageError(errors.New("usage: ada log [session] [--json]"))
-		}
 		id := opt.session
 		if len(opt.args) > 0 {
 			id = opt.args[0]
 		}
 		if opt.output == "json" {
-			return finish(logJSON(k, id, out))
+			return finish(logJSON(k, scope, id, out))
 		}
-		return finish(printTree(k.Store, id, out))
+		return finish(printTree(k.Store, scope, id, out))
 	case "checkpoint":
-		if len(opt.args) < 2 {
-			fmt.Fprintln(stderr, "usage: ada checkpoint export <session> [file] | ada checkpoint import <file>")
-			return 2
-		}
-		if opt.args[0] != "export" && opt.args[0] != "import" {
-			fmt.Fprintln(stderr, "usage: ada checkpoint export|import ...")
-			return 2
-		}
 		return finish(checkpoint(ctx, k, opt.args, opt.db, out, stderr))
 	case "models":
-		return listModels(ctx, k.Config, opt.args, out, stderr, opt.output == "json")
+		return listModels(ctx, k.Config, opt, out, stderr)
 	case "mcp":
 		if opt.output == "json" {
-			if len(opt.args) > 1 || (len(opt.args) == 1 && opt.args[0] != "list") {
-				return usageError(errors.New("usage: ada mcp list [--json]"))
-			}
 			return finish(json.NewEncoder(out).Encode(k.MCPServers()))
 		}
-		return runMCPCommand(ctx, k, opt.args, out, stderr, finish)
+		return runMCPCommand(ctx, k, opt, out, finish)
 	case "replay":
-		if len(opt.args) == 0 {
-			fmt.Fprintln(stderr, "usage: ada replay <session> [--plugin a.js ...] [--vs b.js ...] [--deep]")
-			return 2
-		}
-		var b []string
-		deep := false
-		for i := 1; i < len(opt.args); i++ {
-			switch opt.args[i] {
-			case "--deep":
-				deep = true
-			case "--vs":
-				if b == nil {
-					b = []string{}
-				}
-				if i+1 < len(opt.args) {
-					i++
-					b = append(b, opt.args[i])
-				}
-			}
-		}
-		if err := k.Replay(ctx, opt.args[0], opt.plugins, b, deep, out); err != nil {
+		if err := k.Replay(ctx, opt.args[0], opt.plugins, opt.vs, opt.deep, out); err != nil {
 			if checkedOutput.err != nil {
 				return 1
 			}
@@ -402,23 +357,14 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		return finish(fmt.Errorf("unknown command %q", opt.command))
 	}
 	// Plugins take their startup configuration before a saved model is restored.
-	unsubscribe := startPlugins()
+	unsubscribe := startPlugins(ctx, k, stderr)
 	unsubscribe()
 	id := opt.session
-	if id == "" && opt.continuing {
-		if sessions, err := k.Store.List(cwd, "", 1); err == nil && len(sessions) > 0 {
-			id = sessions[0].ID
-		}
-	}
+	opt.defaults = new(k.Config)
 	if id != "" {
-		s, err := k.Store.Session(id)
-		if err != nil {
-			if errors.Is(err, ada.ErrNotFound) {
-				return finish(fmt.Errorf("no session %s", id))
-			}
+		if err := opt.restoreSettings(k, id); err != nil {
 			return finish(err)
 		}
-		id = s.ID
 		if !opt.recover && k.Interrupted(id) {
 			fmt.Fprintln(stderr, "ada: the previous turn was interrupted. Check tool effects before continuing. No actions were retried.")
 		}
@@ -430,29 +376,15 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
 		}
 	}
-	if opt.recover && (id == "" || opt.prompt != "" || len(opt.files)+len(opt.images) > 0) {
+	if opt.recover && id == "" {
 		return usageError(errors.New("--recover requires a saved session without new input"))
 	}
 	if opt.prompt != "" || opt.recover {
-		if id == "" {
-			s, err := k.NewSession("")
-			if err != nil {
-				return finish(err)
-			}
-			id = s.ID
-		}
-		p, err := opt.oneShotPrompt(k, id, cwd, in, stderr)
+		p, err := opt.oneShotPrompt(k)
 		if err != nil {
 			return usageError(err)
 		}
-		return oneShot(ctx, k, id, p, opt.output, opt.noSave, in, out, stderr)
-	}
-	if len(opt.files) > 0 || len(opt.images) > 0 {
-		flag := "--image"
-		if len(opt.files) > 0 {
-			flag = "--file"
-		}
-		return usageError(fmt.Errorf("%s needs a prompt (-p or --prompt-file)", flag))
+		return oneShot(ctx, k, id, p, opt, in, out, stderr)
 	}
 	if managedUpdateCommand() == "" {
 		backgroundUpdate(cfg.AutoUpdate)
@@ -460,7 +392,54 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	}
 	stopInterrupt()
 	k.RefreshCatalogInBackground(nil)
-	return lineLoop(parent, k, id, opt.noSave, in, out, stderr)
+	return lineLoop(parent, k, id, opt, in, out, stderr)
+}
+
+func newPromptSession(ctx context.Context, k *ada.Kernel, p ada.Prompt) (string, error) {
+	// Slash commands can select their own model.
+	if !strings.HasPrefix(p.Text, "/") {
+		cfg, _, err := k.EffectiveConfig(ctx, k.CWD, k.Config)
+		if err != nil {
+			return "", err
+		}
+		if err = cfg.CheckPromptAccess(k.CWD, p); err != nil {
+			return "", err
+		}
+	}
+	session, err := k.NewSession("")
+	return session.ID, err
+}
+
+func savedSession(store *ada.Store, cwd, ref string) (ada.Session, error) {
+	s, err := store.Session(ref)
+	if errors.Is(err, ada.ErrNotFound) {
+		return s, fmt.Errorf("no session %s", plain(ref))
+	}
+	if err != nil {
+		return s, err
+	}
+	s.CWD, err = ada.ResolvePath(cwd, s.CWD)
+	return s, err
+}
+
+func promptOptions(ctx context.Context) ada.OpenOptions {
+	return ada.OpenOptions{
+		ValidateProviders: true, NotificationSchedule: ada.NotificationsDuringTurns,
+		ReportTerminalStalls: true, OrderedTurnEvents: true, ModelContext: ctx,
+	}
+}
+
+func startPlugins(ctx context.Context, k *ada.Kernel, stderr io.Writer) func() {
+	emit := func(u ada.Update) { printNotice(stderr, u) }
+	unsubscribe := k.SubscribeNotices(emit)
+	unsubscribeErrors := k.Subscribe(func(u ada.Update) {
+		if u.SessionID == "" && u.Kind == "error" {
+			emit(u)
+		}
+	})
+	defer unsubscribeErrors()
+	k.StartPlugins(ctx)
+	return unsubscribe
 }
 
 // Keep write failures from commands that format output through the kernel.

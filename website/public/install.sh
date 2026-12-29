@@ -81,16 +81,12 @@ verify() {
 want=$(checksum "$asset") || err "checksum mismatch for $asset"
 [ -n "$want" ] || err "checksums.txt has no entry for $asset"
 packed=$(checksum "$asset.gz") || err "checksum mismatch for $asset.gz"
-download=$asset
-if [ -n "$packed" ] && command -v gzip >/dev/null 2>&1; then
-  download=$asset.gz
-fi
-printf 'Downloading %s\n' "$base/$download"
-fetch "$base/$download" "$tmp/$download" || err "download failed: $base/$download"
-if [ "$download" != "$asset" ]; then
-  verify "$download" "$packed"
-  gzip -dc "$tmp/$download" > "$tmp/$asset" || err "cannot decompress $download"
-fi
+[ -n "$packed" ] || err "checksums.txt has no entry for $asset.gz"
+command -v gzip >/dev/null 2>&1 || err "gzip is required"
+printf 'Downloading %s\n' "$base/$asset.gz"
+fetch "$base/$asset.gz" "$tmp/$asset.gz" || err "download failed: $base/$asset.gz"
+verify "$asset.gz" "$packed"
+gzip -dc "$tmp/$asset.gz" > "$tmp/$asset" || err "cannot decompress $asset.gz"
 verify "$asset" "$want"
 
 mkdir -p "$DIR"

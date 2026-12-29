@@ -20,9 +20,6 @@ type retryableStreamError struct{ error }
 
 func (e retryableStreamError) Unwrap() error { return e.error }
 
-// ModelNotFoundError reports an explicit model rejection before any output.
-type ModelNotFoundError struct{ error }
-
 // RetryableStreamError reports whether the stream failed before producing output
 // and the failure can be retried.
 func RetryableStreamError(err error) bool {
@@ -71,8 +68,8 @@ func DecodeContext(ctx context.Context, api string, reader io.Reader, stream boo
 		}
 		Done, Started bool
 		Failure       *struct {
-			Message        string
-			Retry, Missing bool
+			Message string
+			Retry   bool
 		}
 	}
 	raw, finishErr := vm.Call("finish", mode)
@@ -95,9 +92,6 @@ func DecodeContext(ctx context.Context, api string, reader io.Reader, stream boo
 		problem := errors.New(f.Message)
 		if f.Message == errIncompleteResponseStream.Error() {
 			problem = errIncompleteResponseStream
-		}
-		if f.Missing && !state.Started {
-			return r, ModelNotFoundError{problem}
 		}
 		return r, streamError(problem, !state.Started && f.Retry)
 	}

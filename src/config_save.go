@@ -173,25 +173,16 @@ func configChildObject(parent map[string]any, key string) (map[string]any, bool)
 // ErrSettingNotObject reports that the selected settings file cannot be edited as a JSON object.
 var ErrSettingNotObject = errors.New("the config file is not a JSON object")
 
+// SaveSettingPath writes personal defaults. A nonempty cwd scopes them to one project.
 func SaveSettingPath(cwd, key string, value any) (string, error) {
-	path := joinPathSpelling(ConfigDir(), "config.json")
-	projectPath := ProjectConfig(cwd)
-	projectBody, _ := readConfigDocument(projectPath)
-	if configObject(projectBody)[key] != nil {
-		path = projectPath
+	name := "config.json"
+	if cwd != "" {
+		name = "projects.json"
 	}
+	path := joinPathSpelling(ConfigDir(), name)
 	target, err := resolveWriteTarget(path)
 	if err != nil {
 		return "", err
-	}
-	if path == projectPath {
-		root, err := resolveWriteTarget(cwd)
-		if err != nil {
-			return "", err
-		}
-		if !contained(root, target) || environment(nil).protectedWorkspacePath(root, target) {
-			return "", errors.New("project config must resolve to a writable configuration file inside the workspace")
-		}
 	}
 	lock, err := lockConfigFile(target)
 	if err != nil {
@@ -202,9 +193,23 @@ func SaveSettingPath(cwd, key string, value any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if current, exists := data[key]; exists && wire.JSON(current) == wire.JSON(value) {
+	settings := data
+	if cwd != "" {
+		var ok bool
+		settings, ok = configChildObject(data, cwd)
+		if !ok {
+			return "", ErrSettingNotObject
+		}
+		data[cwd] = settings
+	}
+	if key == "model" {
+		if routes, ok := settings["model_routes"].(map[string]any); ok {
+			settings, key = routes, "main"
+		}
+	}
+	if current, exists := settings[key]; exists && wire.JSON(current) == wire.JSON(value) {
 		return path, nil
 	}
-	data[key] = value
+	settings[key] = value
 	return path, writeConfigJSON(target, data)
 }

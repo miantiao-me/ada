@@ -9,6 +9,33 @@ import (
 	"time"
 )
 
+func TestInheritReadOnly(t *testing.T) {
+	binary := os.Getenv("ADA_SDK_TEST_BINARY")
+	if binary == "" {
+		t.Skip("set ADA_SDK_TEST_BINARY to a local build")
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "ada"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ada", "config.json"), []byte(`{"permission_mode":"read-only"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "model.jsonl")
+	if err := os.WriteFile(script, []byte(`{"text":"ok"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client, err := New(t.Context(), Options{Binary: binary, CWD: dir, NoSave: true, Env: map[string]string{"HOME": dir, "USERPROFILE": dir, "XDG_CONFIG_HOME": dir, "XDG_DATA_HOME": dir, "XDG_CACHE_HOME": dir, "ADA_OFFLINE": "1", "ADA_MOCK_SCRIPT": script, "ADA_KEYCHAIN_FILE": filepath.Join(dir, "keys")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	result, err := client.Run(t.Context(), "hello", nil)
+	if err != nil || result.Text != "ok" {
+		t.Fatalf("got %+v, %v", result, err)
+	}
+}
+
 func TestClient(t *testing.T) {
 	binary := os.Getenv("ADA_SDK_TEST_BINARY")
 	if binary == "" {

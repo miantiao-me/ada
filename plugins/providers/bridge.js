@@ -12,8 +12,8 @@ const number = (v) => (Number.isFinite(v) ? Math.trunc(v) : 0)
 const list = (v) => (Array.isArray(v) ? v : [])
 const object = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {})
 const incomplete = 'stream ended before the response completed'
-function fail(message, retry = false, missing = false) {
-  failure = { message, retry, missing }
+function fail(message, retry = false) {
+  failure = { message, retry }
 }
 function emit(kind, value) {
   if (value) deltas.push([kind, value])

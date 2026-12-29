@@ -19,17 +19,17 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
-func (opt options) oneShotPrompt(k *ada.Kernel, id, cwd string, in *os.File, stderr io.Writer) (ada.Prompt, error) {
+func (opt options) oneShotPrompt(k *ada.Kernel) (ada.Prompt, error) {
 	p := ada.Prompt{Text: opt.prompt, Recover: opt.recover}
 	for _, f := range opt.images {
-		block, err := ada.ImageFile(f)
+		block, err := ada.ImageFileAt(k.CWD, f)
 		if err != nil {
 			return p, err
 		}
 		p.Blocks = append(p.Blocks, block)
 	}
 	for _, file := range opt.files {
-		block, err := ada.Attachment(cwd, file)
+		block, err := ada.Attachment(k.CWD, file)
 		if err != nil {
 			// Ada's file lookup on macOS reports a non-directory path component as missing.
 			if runtime.GOOS == "darwin" && errors.Is(err, syscall.ENOTDIR) {
@@ -39,23 +39,54 @@ func (opt options) oneShotPrompt(k *ada.Kernel, id, cwd string, in *os.File, std
 		}
 		p.Blocks = append(p.Blocks, block)
 	}
-	if opt.steerStdin {
-		start := sync.OnceFunc(func() { go readSteering(k, id, in, stderr) })
-		p.OnTask = func(phase string) {
-			if phase == "running" {
-				start()
-			}
-		}
-	}
 	return p, nil
 }
 
-func readPromptFile(in io.Reader, path string) (string, error) {
+func (o *options) readInput(in *os.File, cwd string) error {
+	if o.recover || o.interactive || o.inline {
+		return nil
+	}
+	if o.promptFile != "" {
+		text, err := readPromptFile(in, cwd, o.promptFile)
+		if err != nil {
+			return err
+		}
+		o.prompt = text
+		return nil
+	}
+	if in != nil {
+		info, err := in.Stat()
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() || info.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0 {
+			text, err := readPrompt(in, cwd, "-", o.prompt != "")
+			if err != nil {
+				return err
+			}
+			if o.prompt == "" {
+				o.prompt = text
+			} else if text != "" {
+				o.prompt += "\n\n" + text
+			}
+		}
+	}
+	if o.prompt == "" && (o.output != "text" || len(o.images)+len(o.files) != 0) {
+		return errors.New("provide a prompt as text, with -p, --prompt-file or on stdin")
+	}
+	return nil
+}
+
+func readPromptFile(in io.Reader, cwd, path string) (string, error) {
+	return readPrompt(in, cwd, path, false)
+}
+
+func readPrompt(in io.Reader, cwd, path string, optional bool) (string, error) {
 	const limit = 16 << 20
 	maxBytes := limit
 	source := "prompt from stdin"
 	if path != "-" {
-		f, err := os.Open(path)
+		f, err := os.Open(ada.HostWorkspacePath(cwd, path))
 		if err != nil {
 			return "", ada.FileError("read prompt file", path, err)
 		}
@@ -77,6 +108,9 @@ func readPromptFile(in io.Reader, path string) (string, error) {
 	}
 	text := string(data)
 	if strings.Trim(text, terminalWhitespace) == "" {
+		if optional {
+			return "", nil
+		}
 		return "", fmt.Errorf("%s is empty", source)
 	}
 	return strings.TrimRight(text, "\r\n"), nil
@@ -104,7 +138,20 @@ func readSteering(k *ada.Kernel, id string, in io.Reader, stderr io.Writer) {
 	}
 }
 
-func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, format string, ephemeral bool, in *os.File, out, stderr io.Writer) int {
+func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, opt options, in *os.File, out, stderr io.Writer) int {
+	format, ephemeral := opt.output, opt.noSave
+	var err error
+	if id == "" {
+		id, err = newPromptSession(ctx, k, p)
+	}
+	if opt.steerStdin {
+		start := sync.OnceFunc(func() { go readSteering(k, id, in, stderr) })
+		p.OnTask = func(phase string) {
+			if phase == "running" {
+				start()
+			}
+		}
+	}
 	// The one-shot summary names the session model even when the command pins a model.
 	model := k.Config.Model
 	client := newLineClient(out, stderr)
@@ -134,7 +181,7 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, format
 		if format == "stream-json" {
 			_ = emitJSON(streamEvent(u))
 		}
-		if format == "text" {
+		if format == "text" && (u.Kind != "error" || u.ParentSessionID != "") {
 			client.emit(u)
 		}
 	}
@@ -142,7 +189,10 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, format
 		unsubscribe := k.SubscribeNotices(p.Emit)
 		defer unsubscribe()
 	}
-	r, err := terminalPrompt(ctx, k, id, p)
+	var r ada.Result
+	if err == nil {
+		r, err = terminalPrompt(ctx, k, id, p)
+	}
 	if err != nil && r.Type == "" {
 		message := err.Error()
 		if errors.Is(err, ada.ErrBusy) {

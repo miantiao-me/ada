@@ -10,8 +10,8 @@ func TestModelMediaFilterPreservesHistory(t *testing.T) {
 	image := Block{Type: "image", Source: Object{"media_type": "image/png", "data": "png"}}
 	pdf := Block{Type: "document", Title: "guide.pdf", Source: Object{"media_type": "application/pdf", "data": "pdf"}}
 	audio := Block{Type: "audio", Title: "clip.ogg", Source: Object{"media_type": "audio/ogg", "data": "ogg"}}
-	saved := Parse(JSON(Object{"parts": []Block{{Type: "text", Text: "Tool output."}, image, pdf, audio}}))["parts"]
-	msg := []Message{{Role: "user", Content: []Block{image, pdf, audio, {Type: "tool_result", Content: saved}}}}
+	saved := ToolResultBlock("read", "Tool output.", false, []Block{image, pdf, audio})
+	msg := []Message{{Role: "user", Content: []Block{image, pdf, audio, saved}}}
 
 	filtered := FilterMedia(msg, MediaCaps{Images: true, Audio: AudioWAVMP3})[0].Content
 	if filtered[0].Type != "image" || filtered[1].Text != `[PDF "guide.pdf" omitted: the current model does not accept PDFs]` ||
@@ -23,7 +23,7 @@ func TestModelMediaFilterPreservesHistory(t *testing.T) {
 		text != "Tool output.\n"+filtered[1].Text+"\n"+filtered[2].Text {
 		t.Fatalf("filtered tool output: %s", JSON(filtered[3]))
 	}
-	if msg[0].Content[1].Type != "document" || len(Arr(msg[0].Content[3].Content)) != 4 {
+	if msg[0].Content[1].Type != "document" || len(msg[0].Content[3].Attachments) != 2 || len(msg[0].Content[3].Images) != 1 {
 		t.Fatal("filter changed the saved history")
 	}
 }
@@ -134,7 +134,6 @@ func TestModelSwitchSkipsIncompleteInlineMedia(t *testing.T) {
 	image := Block{Type: "image", Source: Object{"type": "base64", "media_type": "image/png", "data": "cG5n"}}
 	document := Block{Type: "document", Title: "guide.pdf", Source: Object{"media_type": "application/pdf", "data": "cGRm"}}
 	audio := Block{Type: "audio", Title: "clip.wav", Source: Object{"media_type": "audio/wav", "data": "d2F2"}}
-	toolText := Block{Type: "text", Text: "Read the attachment."}
 	incomplete := []Block{
 		{Type: "image", Source: Object{"media_type": "image/png", "data": ""}},
 		{Type: "document", Title: "missing-mime.pdf", Source: Object{"data": "Zml4dHVyZQ=="}},
@@ -144,14 +143,13 @@ func TestModelSwitchSkipsIncompleteInlineMedia(t *testing.T) {
 	withIncomplete := append(append([]Block{}, valid...), incomplete...)
 	conversation := func(media []Block) []Message {
 		user := append([]Block{{Type: "text", Text: "Resume the saved conversation."}}, media...)
-		oldOutput := append([]Block{toolText}, media...)
 		return []Message{
 			{Role: "user", Content: user},
 			{Role: "assistant", Source: "anthropic-messages|fixture/previous", Content: []Block{
 				{Type: "thinking", Thinking: "Native reasoning.", Signature: "previous-model-only"},
 				{Type: "tool_use", ID: "call_fixture", Name: "read", Input: Object{"path": "guide.pdf"}},
 			}},
-			{Role: "user", Content: []Block{{Type: "tool_result", ToolID: "call_fixture", Content: oldOutput}}},
+			{Role: "user", Content: []Block{ToolResultBlock("call_fixture", "Read the attachment.", false, media)}},
 		}
 	}
 	for _, tc := range []struct {
@@ -189,7 +187,7 @@ func TestModelSwitchUsesAttachmentMIME(t *testing.T) {
 		return Request{Messages: FilterMedia([]Message{
 			{Role: "user", Content: attachments},
 			{Role: "assistant", Content: []Block{{Type: "tool_use", ID: "fixture", Name: "read"}}},
-			{Role: "user", Content: []Block{{Type: "tool_result", ToolID: "fixture", Content: attachments}}},
+			{Role: "user", Content: []Block{ToolResultBlock("fixture", "", false, attachments)}},
 		}, caps)}
 	}
 	for _, provider := range []struct {

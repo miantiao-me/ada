@@ -4,7 +4,7 @@ Review `AGENTS.md`, `.ada/`, [hooks](hooks.md#trust) and the selected model befo
 
 ## Trust a project
 
-Trust enables the project's [plugins](plugins.md) in `.ada/plugins/` and [MCP servers](mcp.md) in `.ada/mcp.json`, including future changes. Personal scripts, personal servers, project instructions and other project settings can apply before you grant trust.
+Trust enables the project's [plugins](plugins.md) in `.ada/plugins/`, [MCP servers](mcp.md) in `.ada/mcp.json` and [permission allow rules](permissions.md#permission-rules) in `.ada/config.json`, including future changes. Personal scripts, personal servers, project instructions and other project settings can apply before you grant trust.
 
 ```sh
 ada trust            # trust the current directory
@@ -24,7 +24,7 @@ Restart clients after a change. Trust follows the resolved directory. Review eac
 | Block edits, main-session shell and MCP tool calls | `--read-only`. Trusted hooks may still run. |
 | Skip external scripts | `--no-plugins` keeps built-in tools. |
 | Restrict tool network access | `--no-net`. Models can still receive prompts and file contents. |
-| Keep sessions in memory | `--no-save`. File and settings changes persist. |
+| Keep sessions in memory | `--no-save`. File edits and explicitly saved defaults persist. |
 
 ## Isolate commands
 

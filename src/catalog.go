@@ -504,10 +504,10 @@ func (decoder *registryReader) readModels(provider string, defaults Provider, li
 }
 
 func registryAPI(api string) string {
-	if plugins.Lookup(api) == nil {
+	if p := plugins.Lookup(api); p == nil || p.Name == api {
 		return "unsupported"
 	}
-	return canonicalWireAPI(api)
+	return api
 }
 
 func registryDefaultBaseURL(name string) string {
@@ -539,17 +539,6 @@ func canonicalModelRef(c Config, ref string) string {
 		for _, id := range providerIDs(c) {
 			if _, ok := providerConfig(c, id).Models[ref]; ok {
 				return id + "/" + ref
-			}
-		}
-	}
-	for _, name := range subscriptionNames {
-		id := strings.TrimPrefix(ref, name+"/")
-		if next := subscriptions[name].Replacements[id]; next != "" {
-			p := providerConfig(c, name)
-			_, old := p.Models[id]
-			_, current := p.Models[next]
-			if !old && current && p.BaseURL == providers[name].BaseURL {
-				return name + "/" + next
 			}
 		}
 	}

@@ -16,9 +16,6 @@ import (
 
 func (l *LLM) loadMockScript() error {
 	path := l.env.get("ADA_MOCK_SCRIPT")
-	if path == "" {
-		return errors.New("provider=mock needs ADA_MOCK_SCRIPT")
-	}
 	const mockScriptLimit = (64 << 20) - 1
 	data, err := readFileLimited(path, mockScriptLimit)
 	if err != nil {

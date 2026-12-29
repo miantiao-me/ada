@@ -3,6 +3,8 @@
 import http.client
 import json
 import os
+import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -38,14 +40,14 @@ def exercise(root, binary):
         mock.write_text("".join(json.dumps(s) + "\n" for s in steps))
         record.write_text("")
 
-    def run(*args, data="", ok=True, stderr=False):
+    def run(*args, data="", ok=True, stderr=False, cwd=root):
         p = subprocess.run(
             [binary, *args],
             input=data,
             check=False,
             capture_output=True,
             text=True,
-            cwd=root,
+            cwd=cwd,
             env=env,
             timeout=15,
         )
@@ -59,6 +61,129 @@ def exercise(root, binary):
 
     def turn(*args, ok=True):
         return json.loads(run(*args, "--output-format", "json", ok=ok))
+
+    workspace = root / "workspace"
+    other = root / "other"
+    workspace.mkdir()
+    other.mkdir()
+    env["ADA_DB"] = str(root / "cli.db")
+    del env["ADA_MOCK_SCRIPT"]
+    assert "DEEPSEEK_API_KEY" in run("doctor", "models", ok=False)
+    assert "invalid MCP" not in run("doctor")
+    error = json.loads(run("--json", data="ask\n", ok=False))
+    assert error["is_error"] and error["session_id"] == "" and "DEEPSEEK_API_KEY" in error["error"], error
+    assert run("-p", "ask", stderr=True, ok=False).count("DEEPSEEK_API_KEY") == 1
+    defaults = config / "config.json"
+    defaults.write_text('{"titles":false,"model_routes":{"fallback":["openai/gpt-6.2-sol"],"vision":"openai/gpt-6.2-sol"}}')
+    assert turn("-p", "plain text", ok=False)["session_id"] == ""
+    assert "no session" in run("-c", "-p", "nothing", ok=False, stderr=True)
+    defaults.write_text('{"titles":false}')
+    run("secret", "set", "deepseek", data="fixture-key\n")
+    keys = root / "keys"
+    before = keys.read_bytes()
+    for output in (run("logout"), run("-i", data="/logout \n/exit\n", stderr=True)):
+        assert "deepseek" in output and "fixture-key" not in output, output
+    assert keys.read_bytes() == before
+    run("-i", data="/logout deepseek\n/exit\n")
+    assert "fixture-key" not in keys.read_text()
+    env["ADA_MOCK_SCRIPT"] = str(mock)
+    model({"text": "answer"})
+    run("-p", "missing", "--file", "missing.txt", ok=False, cwd=workspace)
+    assert "no session" in run("-c", "-p", "nothing", ok=False, stderr=True, cwd=workspace)
+    assert not record.read_text()
+    first = json.loads(run("--json", data="line one\nline two\n", cwd=workspace))["session_id"]
+    assert len(record.read_text().splitlines()) == 1 and "line one\\nline two" in record.read_text()
+    model({"text": "reviewed"})
+    second = json.loads(run("--json", "Review", data="a\nb\n", cwd=workspace))["session_id"]
+    assert len(record.read_text().splitlines()) == 1 and "Review\\n\\na\\nb" in record.read_text()
+    if os.name != "nt":
+        # Node's child_process can supply a socket as stdin.
+        for args in ([], ["Review"]):
+            reader, writer = socket.socketpair()
+            with reader, writer:
+                writer.sendall(b"diff A\ndiff B\n")
+                writer.shutdown(socket.SHUT_WR)
+                subprocess.run([binary, "--json", *args], stdin=reader, cwd=other, env=env,
+                               capture_output=True, check=True, timeout=10)
+            assert "diff A\\ndiff B" in record.read_text().splitlines()[-1]
+    run("-s", first, "-p", "resume", cwd=other)
+    foreign = json.loads(run("-p", "other", "--json", cwd=other))["session_id"]
+    assert [s["id"] for s in json.loads(run("sessions", "--json", cwd=workspace))] == [first, second]
+    assert json.loads(run("log", "--json", cwd=workspace))["session_id"] == first
+    assert json.loads(run("log", "--all", "--json", cwd=workspace))["session_id"] == foreign
+    assert json.loads(run("-c", "-p", "repeat", "--json", cwd=workspace))["session_id"] == first
+    run("-i", "--profile", "research", cwd=workspace, data="/effort low\n/fast on\ninspect\n")
+    assert "read-only" in run("-i", "-c", cwd=workspace, data="/mode auto\n", stderr=True, ok=False)
+    status = run("-i", "-c", cwd=workspace, data="/status\n", stderr=True)
+    for value in ("read-only", "profile   research", "mode      read-only", "effort    low", "fast      on", "tools    "):
+        assert value in status, status
+    sid = json.loads(run("log", "--json", cwd=workspace))["session_id"]
+    calls = [
+        ("initialize", {"protocolVersion": 2, "capabilities": {}}),
+        ("session/resume", {"sessionId": sid, "cwd": str(workspace)}),
+        ("session/set_config_option", {"sessionId": sid, "configId": "mode", "value": "auto"}),
+    ]
+    requests = "".join(
+        json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n"
+        for i, (method, params) in enumerate(calls, 1)
+    )
+    frames = map(json.loads, run("acp", cwd=workspace, data=requests).splitlines())
+    replies = {frame["id"]: frame for frame in frames if "id" in frame}
+    options = {o["configId"]: o["currentValue"] for o in replies[2]["result"]["configOptions"]}
+    assert options["mode"] == "read-only" and options["effort"] == "low", options
+    assert replies[3]["error"]["code"] == -32602, replies[3]
+    status = run("-i", "--read-only", data="/status\n/mode auto\n", stderr=True, ok=False)
+    assert "mode      read-only" in status, status
+    model({"tool": "write", "input": {"path": "changed", "content": "bad"}}, {"text": "done"})
+    run("-c", "-p", "continue", cwd=workspace)
+    assert not (workspace / "changed").exists()
+    model({"text": "start"})
+    coding = json.loads(run("--profile", "coding", "--json", "start", cwd=workspace))["session_id"]
+    tiny = json.loads(run("--profile", "tiny", "--json", "start", cwd=workspace))["session_id"]
+    (workspace / ".ada/agents").mkdir(parents=True)
+    (workspace / ".ada/agents/tiny.md").write_text("---\ndescription: changed\n---\nDo work.")
+    model({"tool": "write", "input": {"path": "changed", "content": "bad"}}, {"text": "done"})
+    for _ in range(2):
+        run("-s", tiny, "-p", "continue", cwd=workspace)
+        assert not (workspace / "changed").exists()
+    defaults.write_text('{"titles":false,"task":{"profile":"research"}}')
+    run("-s", coding, "-p", "continue", cwd=workspace)
+    assert not (workspace / "changed").exists()
+
+    (workspace / ".ada/config.json").write_text('{"permission_mode":"auto","permissions":{"allow":["write"]}}')
+    (config / "config.json").write_text('{"titles":false,"permission_mode":"ask"}')
+    run("-p", "write", cwd=workspace)
+    assert not (workspace / "changed").exists()
+    defaults.write_text('{"titles":false,"model_routes":{"main":"deepseek/deepseek-flash"}}')
+    status = run("-i", data="/model openai/gpt-6.2-sol --global\n/effort low\n/new\n/status\n", stderr=True)
+    assert "model     openai/gpt-6.2-sol" in status and "effort    high" in status, status
+    assert json.loads(defaults.read_text())["model_routes"]["main"] == "openai/gpt-6.2-sol"
+    assert "model     openai/gpt-6.2-sol" in run("-i", data="/status\n", stderr=True)
+    projects = config / "projects.json"
+    projects.write_text(json.dumps({str(workspace): {"model_routes": {"fallback": ["openai/gpt-6.2-sol"]}}}))
+    run("-i", cwd=workspace, data="/model deepseek/deepseek-flash --project\n")
+    assert "model     deepseek/deepseek-flash" in run("-i", cwd=workspace, data="/status\n", stderr=True)
+    assert "model     openai/gpt-6.2-sol" in run("-i", cwd=other, data="/status\n", stderr=True)
+    assert json.loads(projects.read_text())[str(workspace)]["model_routes"]["fallback"] == ["openai/gpt-6.2-sol"]
+    status = run("-i", cwd=workspace, data="/mode ask --project\n/mode auto --global\n/new\n/status\n", stderr=True)
+    assert "mode      ask" in status, status
+    assert "mode      ask" in run("-i", cwd=workspace, data="/status\n", stderr=True)
+    defaults.write_text('{"titles":false}')
+    old_path = root / "legacy.db"
+    with sqlite3.connect(old_path) as old:
+        old.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, head TEXT NOT NULL DEFAULT '', parent_session TEXT)")
+    old.close()
+    del env["ADA_DB"]
+    assert "incompatible session database" in run("--db", old_path, "sessions", ok=False, stderr=True)
+    model({"text": "hello"})
+    assert "hello" in run("-i", data="/help\n你好啊\n/exit\n")
+    assert (root / "ada" / "ada.db").is_file()
+    original = turn("-c", "-p", "continue")["session_id"]
+    turn("-p", "another")
+    branch = run("clone", original)
+    assert turn("-c", "-p", "latest")["session_id"] == branch
+    assert "你好啊" in run("export", original)
+    env["ADA_DB"] = str(root / "db")
 
     model(
         {
@@ -368,12 +493,15 @@ ada.registerRouter({id:"smart",select({candidates}){if(candidates[0].quota.credi
             'ada.registerProvider({id:"remote",base_url:"https://example.invalid/v1",models:{echo:{}}})'
         )
         run("secret", "set", "remote", data="unbound-key\n")
-        assert "ada login remote" in run("--no-save", data="/provider remote\n/exit\n", stderr=True)
-        assert "ada login remote" in run("-m", "remote/echo", "doctor", "models")
+        assert "ada login remote" in run("-i", "--no-save", data="/provider remote\n/exit\n", stderr=True)
+        assert "ada login remote" in run("-m", "remote/echo", "doctor", "models", ok=False)
         assert "remote/echo" not in run("models", "--json")
         run("login", "remote", data="bound-key\n")
         assert "remote/echo" in run("models", "--json")
+        accounts = run("logout")
+        assert "remote" in accounts and "bound-key" not in accounts and "provider:remote:" not in accounts
         run("logout", "remote")
+        assert "remote" not in run("logout")
         assert "remote/echo" not in run("models", "--json")
         run("login", "myapi", data="fixture-credential\n")
         assert "router/smart" in run("models", "--json")

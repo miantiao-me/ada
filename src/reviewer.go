@@ -278,7 +278,7 @@ func reviewCallLine(s Scope, call wire.Block, limit int) string {
 }
 
 func reviewToolOutcome(block wire.Block) string {
-	text := StripTaint(wire.Str(block.Content))
+	text := StripTaint(block.Content)
 	reason := strings.TrimPrefix(text, "permission denied: ")
 	switch {
 	case strings.HasPrefix(reason, "blocked by auto-mode review: "):

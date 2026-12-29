@@ -3,6 +3,7 @@ package ada
 import (
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -71,8 +72,8 @@ func (c permissionCall) matchingRule(rules []string, restrictive bool) string {
 		}
 		if c.path != "" {
 			pattern := c.env.absoluteRulePattern(c.cwd, rule.pattern)
-			if pattern != "" && (matchSearchGlob(pattern, filepath.ToSlash(c.path)) ||
-				requested != "" && matchSearchGlob(pattern, filepath.ToSlash(requested))) {
+			if pattern != "" && (matchRulePath(pattern, c.path, restrictive) ||
+				requested != "" && matchRulePath(pattern, requested, restrictive)) {
 				return rule.text
 			}
 			continue
@@ -82,6 +83,15 @@ func (c permissionCall) matchingRule(rules []string, restrictive bool) string {
 		}
 	}
 	return ""
+}
+
+func matchRulePath(pattern, path string, restrictive bool) bool {
+	path = filepath.ToSlash(path)
+	// A different spelling may address the same file on case-insensitive volumes.
+	if restrictive && (runtime.GOOS == "darwin" || runtime.GOOS == "windows") {
+		return matchGlob(pattern, path) || matchGlob(strings.ToLower(pattern), strings.ToLower(path))
+	}
+	return matchGlob(pattern, path)
 }
 
 func (c permissionCall) matchesArgument(pattern string) bool {
@@ -127,7 +137,7 @@ func anchorPermissionRule(cwd, text string) string {
 }
 
 var pathRuleEscapes = strings.NewReplacer(
-	"\\", "\\\\", "*", "[*]", "?", "[?]", "[", "[[]", "]", "[]]", "{", "[{]", "}", "[}]",
+	`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`, `{`, `\{`, `}`, `\}`,
 )
 
 func literalRulePath(path string) string {

@@ -13,8 +13,8 @@ Enter `/mode ask` before your first prompt to review changes, or run `ada --read
 
 A read-only child can use a shell only if its profile allows it and the OS can sandbox it. `--no-net` blocks web tools. Your [hooks](hooks.md#trust) can run in read-only mode.
 
-- Set `permission_mode` in config or use `/mode ask|auto|yolo|read-only`. CLI shortcuts are `-y` (auto), `--yolo` and `--read-only`. A repository's `yolo` setting becomes `auto`.
-- ACP mode changes apply at the next call, per session. Starting Ada read-only locks every session to read-only. Deny rules and the enabled sandbox apply in every mode.
+- Choose one mode with `ada --mode ask`, switch with `/mode ask` or set `permission_mode` in config. CLI shortcuts are `-y` (auto), `--yolo` and `--read-only`. Conflicting modes stop the command before the task starts. Repository modes can only tighten your personal mode. Repository allow rules require [project trust](security.md#trust-a-project).
+- ACP mode changes apply at the next call, per session. Starting Ada read-only locks every session to read-only in the CLI and ACP. Continuing a conversation keeps its profile and restrictive mode. Deny rules and the enabled sandbox apply in every mode.
 - At a prompt, press Enter to deny, `y` to approve once, `s` for this session or `a` to save the displayed rules when offered. Session approvals stay in memory.
 - Outside the workspace and `write_roots`, `auto` reviews writes and `ask` prompts. This includes directories a command requests through `write_paths`.
 
@@ -70,7 +70,7 @@ Use `tool` or `tool(pattern)`. Tool names accept `*`.
 
 - `bash(git status *)` also matches plain `git status`. All parts of a chain must be allowed. One denial blocks the chain. Command substitution, backticks and process substitution prevent automatic approval.
 - Broad rules such as `bash(*)`, `bash(python *)`, `bash(timeout *)` and `bash(npm run *)` still require auto review.
-- File globs use the working directory, absolute paths or `~/`. `read` covers `grep` and `glob`. `edit` covers `write` and matching `bash` write paths, including outside directories.
+- File globs use the working directory, absolute paths or `~/`. Use `*` within a path segment, `**` as a segment to match nested directories, `?` for one character and `{go,js}` for alternatives. Invalid patterns stop startup. On macOS and Windows, `deny` and `ask` also check alternate capitalization. `read` covers `grep` and `glob`. `edit` covers `write` and matching `bash` write paths, including outside directories.
 - `web_fetch(domain:host)` includes subdomains.
 
 **Always allow** saves rules to the project's entry in `projects.json`. If saving fails, approval lasts for the process. Review the proposed scope first. Shell chains can save several program and subcommand rules plus `edit(<dir>/**)` for extra write paths. File tools save a directory rule and web fetches save a host rule. Redirects, `python -c`, `sudo` and `xargs` cannot use this shortcut.

@@ -7,9 +7,9 @@ import (
 )
 
 type Provider struct {
-	Name                      string
-	API                       string
-	Aliases                   []string
+	Name string
+	API  string
+
 	Routes                    map[string][]string
 	End, Audio, Fast          string
 	PDF, InferAudio           bool
@@ -29,7 +29,13 @@ func loadProviders() map[string]*Provider {
 		p.load = sync.OnceValues(func() (program, error) {
 			return p.compile("")
 		})
-		for _, id := range append([]string{name, p.API}, p.Aliases...) {
+		ids := []string{name, p.API}
+		for route := range p.Routes {
+			if route != p.API {
+				ids = append(ids, route)
+			}
+		}
+		for _, id := range ids {
 			if result[id] != nil {
 				panic("duplicate provider: " + id)
 			}

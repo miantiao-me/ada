@@ -39,8 +39,8 @@ Load only trusted scripts. Plugins can register hooks and timers even with a lim
 | Scope | Location |
 | --- | --- |
 | Personal | `~/.config/ada/plugins/` |
-| Project | `.ada/plugins/` in the launch directory after [project trust](security.md#trust-a-project) |
-| One run | `ada --plugin ./notes.js` |
+| Project | `.ada/plugins/` in the active workspace after [project trust](security.md#trust-a-project) |
+| One run | `ada --plugin ./notes.js` loads the script from the launch directory |
 
 To try a command, save this as `notes.js`. Run `ada --plugin ./notes.js` and enter `/brief README.md`.
 

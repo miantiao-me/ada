@@ -173,11 +173,7 @@ func (r secretReader) keychainValue(name string) (string, error) {
 	if r.fileOnly {
 		return "", keyring.ErrNotFound
 	}
-	service, account := nativeSecretKey(name)
-	v, err := systemKeychain.get(service, account)
-	if service == "ada" && errors.Is(err, keyring.ErrNotFound) {
-		v, err = systemKeychain.get("ada:"+name, "ada")
-	}
+	v, err := systemKeychain.get("ada", name)
 	if err == nil {
 		return v, nil
 	}
@@ -248,9 +244,6 @@ func windowsSecretNames() []string {
 		if !ok {
 			continue
 		}
-		if item.UserName == "ada" {
-			name = strings.TrimSuffix(name, ":ada")
-		}
 		names = append(names, name)
 	}
 	return names
@@ -285,7 +278,6 @@ func addDarwinKeychainNames(security string, names []string, saved map[string]bo
 			continue
 		}
 		input.WriteString("find-generic-password -s ada -a " + name + "\n")
-		input.WriteString("find-generic-password -a ada -s ada:" + name + "\n")
 	}
 	if len(expected) == 0 {
 		return
@@ -300,11 +292,8 @@ func addDarwinKeychainNames(security string, names []string, saved map[string]bo
 		_ = cmd.Run()
 		collectKeychainNames(output.String(), expected, saved)
 	}
-	has := func(service, account string) bool {
-		return exec.CommandContext(ctx, security, "find-generic-password", "-s", service, "-a", account).Run() == nil
-	}
 	for _, name := range separate {
-		if has("ada", name) || has("ada:"+name, "ada") {
+		if exec.CommandContext(ctx, security, "find-generic-password", "-s", "ada", "-a", name).Run() == nil {
 			saved[name] = true
 		}
 	}
@@ -319,13 +308,8 @@ func collectKeychainNames(output string, expected, saved map[string]bool) {
 		}
 		if field, ok := strings.CutPrefix(line, `"svce"<blob>="`); ok {
 			service := strings.TrimSuffix(field, `"`)
-			switch {
-			case service == "ada" && expected[account]:
+			if service == "ada" && expected[account] {
 				saved[account] = true
-			case account == "ada" && strings.HasPrefix(service, "ada:"):
-				if name := strings.TrimPrefix(service, "ada:"); expected[name] {
-					saved[name] = true
-				}
 			}
 			account = ""
 		}
@@ -341,30 +325,20 @@ func SaveSecret(name, value string) (string, error) {
 	return environment(nil).saveSecret(name, value)
 }
 
-func nativeSecretKey(name string) (service, account string) {
-	// On Windows go-keyring joins service and account with a colon. Reserve
-	// targets ending in :ada so they cannot overwrite another name's old entry.
-	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" || (runtime.GOOS == "windows" && !strings.HasSuffix(ASCIILower(name), ":ada")) {
-		return "ada", name
-	}
-	return "ada:" + name, "ada"
-}
-
-func deleteKeychainSecret(name string) error {
-	service, account := nativeSecretKey(name)
-	legacyRemoved := false
-	if service == "ada" {
-		err := systemKeychain.delete("ada:"+name, "ada")
-		if err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			return err
+func (c Config) StoredProviderKeys() []string {
+	ids := providerIDs(c.WithModelCatalog())
+	keyName := func(id string) string {
+		if ext := c.extensions[id]; ext != nil && ext.key != "" {
+			return ext.key
 		}
-		legacyRemoved = err == nil
+		return id
 	}
-	err := systemKeychain.delete(service, account)
-	if legacyRemoved && errors.Is(err, keyring.ErrNotFound) {
-		return nil
+	names := make([]string, len(ids))
+	for i, id := range ids {
+		names[i] = keyName(id)
 	}
-	return err
+	keys, _ := c.env.readSecrets().providerCredentials(names, false)
+	return slices.DeleteFunc(ids, func(id string) bool { return !keys[keyName(id)] })
 }
 
 // DeleteStoredProviderKey removes the saved item even when it has no usable value.
@@ -372,7 +346,7 @@ func (c Config) DeleteStoredProviderKey(name string) (path string, removed bool,
 	path = c.env.secretFile()
 	fileOnly := c.env.get("ADA_KEYCHAIN_FILE") != ""
 	previous, err := updateSecretFile(path, name, "")
-	nativeRemoved := !fileOnly && deleteKeychainSecret(name) == nil
+	nativeRemoved := !fileOnly && systemKeychain.delete("ada", name) == nil
 	if err != nil {
 		if nativeRemoved && errors.Is(err, errInvalidSecretFile) {
 			return "", true, nil
@@ -389,18 +363,14 @@ func (env environment) saveSecret(name, value string) (string, error) {
 	path := env.secretFile()
 	storedPath := path
 	if env.get("ADA_KEYCHAIN_FILE") == "" {
-		service, account := nativeSecretKey(name)
 		if value == "" {
-			err := deleteKeychainSecret(name)
+			err := systemKeychain.delete("ada", name)
 			if err != nil && !errors.Is(err, keyring.ErrNotFound) {
 				if _, fileErr := os.Stat(path); fileErr != nil {
 					return "", err
 				}
 			}
-		} else if err := systemKeychain.set(service, account, value); err == nil {
-			if service == "ada" {
-				_ = systemKeychain.delete("ada:"+name, "ada")
-			}
+		} else if err := systemKeychain.set("ada", name, value); err == nil {
 			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 				return "", nil
 			}

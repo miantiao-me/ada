@@ -21,7 +21,7 @@
    "gpt-6.1-terra": {"name":"GPT-6.1 Terra","context":500000,"max_output":128000,"efforts":["low","medium","high","xhigh","max"],"temperature":false,"images":true}}},
  "magpie": {"name":"Magpie","api":"openai-completions","base_url":"http://127.0.0.1:3425/v1","models":{}},
  "grok": {"name":"Grok subscription","api":"openai-responses","base_url":"https://cli-chat-proxy.grok.com/v1","models":{
-   "grok-build": {"name":"Grok Build","context":256000,"max_output":64000,"reasoning":true,"images":true}}},
+   "grok-4.7": {"name":"Grok 4.7","context":256000,"max_output":64000,"reasoning":true,"images":true}}},
  "openrouter": {"name":"OpenRouter","api":"openai-completions","base_url":"https://openrouter.ai/api/v1","env":["OPENROUTER_API_KEY"],"models":{}},
  "ollama": {"name":"Ollama (local)","api":"openai-completions","base_url":"http://127.0.0.1:11434/v1","env":["OLLAMA_API_KEY"],"models":{}},
  "lmstudio": {"name":"LM Studio (local)","api":"openai-completions","base_url":"http://127.0.0.1:1234/v1","env":["LMSTUDIO_API_KEY"],"models":{}}

@@ -159,7 +159,7 @@ type Config struct {
 	Hooks             ShellHooks              `json:"hooks,omitempty"`
 	Model             string                  `json:"model"`
 	Effort            string                  `json:"effort"`
-	Fast              any                     `json:"fast"`
+	Fast              *bool                   `json:"fast,omitempty"`
 	PermissionMode    string                  `json:"permission_mode"`
 	Sandbox           string                  `json:"sandbox"`
 	Network           bool                    `json:"network"`
@@ -187,9 +187,9 @@ type Config struct {
 	liveCatalog       *liveCatalog
 	providerOrder     []string
 	ignoreProviders   bool
-	provider          string
 	mockFallbackModel *string
 
+	resumePolicy       *taskPolicy
 	workspaceWriteRoot string
 	launchWorkspace    *string
 	hostWorkspaceBase  string
@@ -301,14 +301,6 @@ func (c Config) DefaultDB() string {
 }
 
 func (c Config) HasMockScript() bool { return c.env.get("ADA_MOCK_SCRIPT") != "" }
-
-// UsesMockProvider reports whether the config selects scripted model replies.
-func (c Config) UsesMockProvider() bool {
-	if provider := cmp.Or(c.provider, c.env.get("ADA_PROVIDER")); provider != "" {
-		return provider == "mock"
-	}
-	return c.HasMockScript()
-}
 
 func decodeFile(path string, dst any) error {
 	data, err := os.ReadFile(path)
@@ -439,7 +431,10 @@ func (c *Config) decodeDocument(data []byte, trusted bool, ruleBase string) erro
 			return err
 		}
 	}
-	c.Model = cmp.Or(configString(fields["model"]), c.Model)
+	if model := configString(fields["model"]); model != "" {
+		c.Model = model
+		c.Routes.Main = ""
+	}
 	if trusted {
 		if raw := fields["max_retries"]; raw != nil {
 			var n int
@@ -472,11 +467,8 @@ func (c *Config) decodeDocument(data []byte, trusted bool, ruleBase string) erro
 			}
 		}
 	}
-	legacyProvider := configString(fields["provider"])
-	if legacyProvider == "mock" {
-		c.provider = legacyProvider
-	} else if legacyProvider != "" && !strings.Contains(c.Model, "/") {
-		c.Model = legacyProvider + "/" + c.Model
+	if fields["provider"] != nil {
+		return errors.New("use model with a provider/model ID instead of provider")
 	}
 	if raw := fields["providers"]; raw != nil {
 		if err := c.decodeProviders(raw, trusted); err != nil {
@@ -484,12 +476,11 @@ func (c *Config) decodeDocument(data []byte, trusted bool, ruleBase string) erro
 		}
 	}
 	c.Effort = cmp.Or(configString(fields["effort"]), c.Effort)
-	switch raw := fields["fast"]; configKind(raw) {
-	case 't', 'f':
-		c.Fast = string(raw) == "true"
-	case '"':
-		value := configString(raw)
-		c.Fast = value == "on" || value == "true"
+	if raw := fields["fast"]; raw != nil {
+		if string(raw) != "true" && string(raw) != "false" {
+			return errors.New("fast must be true or false")
+		}
+		c.Fast = new(string(raw) == "true")
 	}
 	switch value := configString(fields["prompt_cache"]); value {
 	case "":
@@ -528,14 +519,10 @@ func (c *Config) decodeDocument(data []byte, trusted bool, ruleBase string) erro
 	case 't', 'f':
 		c.Subagents = string(raw) == "true"
 	case '"':
-		switch value := configString(raw); value {
-		case "on", "off":
-			c.Subagents = value == "on"
-		case "explicit":
-			c.Subagents = value
-		default:
-			return fmt.Errorf("subagents must be true, false or \"explicit\" (got %q)", value)
+		if configString(raw) != "explicit" {
+			return errors.New("subagents must be true, false or \"explicit\"")
 		}
+		c.Subagents = "explicit"
 	default:
 		return errors.New("subagents must be true, false or \"explicit\"")
 	}
@@ -688,7 +675,6 @@ func readConfig(cwd string, env environment) (Config, error) {
 	roots, rules := c.WriteRoots, c.Permissions
 	network, sandbox, mode := c.Network, c.Sandbox, c.PermissionMode
 	c.WriteRoots, c.Permissions = nil, Rules{}
-	c.PermissionMode = ""
 	projectPath := ProjectConfig(cwd)
 	projectData, err := readStartupConfig(projectPath)
 	if err != nil {
@@ -699,7 +685,6 @@ func readConfig(cwd string, env environment) (Config, error) {
 			return c, fmt.Errorf("%s: %w", projectPath, err)
 		}
 	}
-	projectMode := c.PermissionMode
 
 	c.Plugins = mergePluginConfigs(trustedPlugins, c.Plugins)
 	if c.Skills.Shared == nil || trustedSkills.Shared != nil && !*trustedSkills.Shared {
@@ -746,23 +731,16 @@ func readConfig(cwd string, env environment) (Config, error) {
 	}
 	c.Hooks = trustedHooks
 	c.WriteRoots = roots
-	for _, text := range c.Permissions.Allow {
-		rule, _ := parsePermissionRule(text)
-		if rule.tool != "hook" && (rule.pattern != "" || !rule.matchesTool("hook")) {
-			rules.Allow = append(rules.Allow, text)
+	if len(c.Permissions.Allow) != 0 && c.trustedProject(cwd) {
+		for _, text := range c.Permissions.Allow {
+			rule, _ := parsePermissionRule(text)
+			if rule.tool != "hook" && (rule.pattern != "" || !rule.matchesTool("hook")) {
+				rules.Allow = append(rules.Allow, text)
+			}
 		}
 	}
 	c.Permissions = Rules{Allow: rules.Allow, Deny: append(rules.Deny, c.Permissions.Deny...), Ask: append(rules.Ask, c.Permissions.Ask...)}
-	c.Network = c.Network && network
-	if sandbox == "require" || (sandbox == "on" && c.Sandbox == "off") {
-		c.Sandbox = sandbox
-	}
-	switch {
-	case mode == "read-only" || projectMode == "":
-		c.PermissionMode = mode
-	case c.PermissionMode == "yolo":
-		c.PermissionMode = "auto"
-	}
+	c.restrictAccess(mode, sandbox, network)
 
 	c.setWorkspaceWriteRoot(cwd)
 	var projects map[string]json.RawMessage
@@ -784,8 +762,15 @@ func readConfig(cwd string, env environment) (Config, error) {
 	if m := env.get("ADA_MODEL"); m != "" {
 		c.Model = m
 	}
-	c.provider = cmp.Or(env.get("ADA_PROVIDER"), c.provider)
 	return c, nil
+}
+
+func (c *Config) restrictAccess(mode, sandbox string, network bool) {
+	c.PermissionMode = stricterPermissionMode(c.PermissionMode, mode)
+	c.Network = c.Network && network
+	if sandbox == "require" || sandbox == "on" && c.Sandbox == "off" {
+		c.Sandbox = sandbox
+	}
 }
 
 // ApplyOptions applies the embedding application's trusted config on top of the loaded files.
@@ -889,7 +874,7 @@ func (c *Config) finalize() error {
 	return nil
 }
 
-func (c Config) FastMode() bool { return c.Fast == true || c.Fast == "on" || c.Fast == "true" }
+func (c Config) FastMode() bool { return c.Fast != nil && *c.Fast }
 
 func SplitModel(ref string) (string, string) {
 	p, m, ok := strings.Cut(ref, "/")

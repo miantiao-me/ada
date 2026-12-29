@@ -366,9 +366,6 @@ func TestCheckpointContinuesWithNativeModelHistory(t *testing.T) {
 		{"Gemini", "gemini-fixture", "google-generative-ai|google/gemini-fixture",
 			`{"type":"thinking","thinking":"Plan","_gemini_sig":"signed-fixture"}`,
 			`"thoughtSignature":"signed-fixture"`, "gemini"},
-		{"Messages before provenance", "claude-fixture", "",
-			`{"type":"thinking","thinking":"Plan","signature":"signed-fixture"}`,
-			`"signature":"signed-fixture"`, "anthropic"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := tc.portable

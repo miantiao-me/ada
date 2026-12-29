@@ -20,7 +20,7 @@ def fixture_env(root, mock):
 
 class Client:
     def __init__(self, binary, cwd, env, version, capabilities=None, resume=None):
-        self.proc = subprocess.Popen([binary, "rpc"], cwd=cwd, env=env,
+        self.proc = subprocess.Popen([binary, "acp"], cwd=cwd, env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.messages = []
         self.send("initialize", {"protocolVersion": version, "clientCapabilities": capabilities or {}}, "initialize")

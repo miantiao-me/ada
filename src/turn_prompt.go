@@ -44,6 +44,8 @@ func (k *Kernel) appendPrompt(ctx context.Context, s Scope, p Prompt, typed stri
 			payload["task_options"] = p.Task
 		}
 		payload["task_policy"] = s.taskPolicy()
+		payload["session_effort"] = s.Config.Effort
+		payload["session_fast"] = s.Config.FastMode()
 		if s.task != nil {
 			payload["budget"] = s.task.snapshot()
 		}

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,7 +26,7 @@ func TestSubscriptionRequestsUseConfiguredEndpointAndLogin(t *testing.T) {
 	t.Cleanup(func() { systemKeychain = previous })
 	for _, provider := range []string{"codex", "grok"} {
 		t.Run(provider, func(t *testing.T) {
-			service, account := nativeSecretKey("login:" + provider)
+			service, account := "ada", "login:"+provider
 			systemKeychain.get = func(s, a string) (string, error) {
 				if s == service && a == account {
 					return `{"access_token":"fixture-login","account_id":"fixture-account"}`, nil
@@ -426,12 +424,12 @@ func TestSubscriptionCatalogRefreshKeepsTheLastValidAccountList(t *testing.T) {
 	}
 }
 
-func TestModelChoicesReadBothSubscriptionCacheFormats(t *testing.T) {
+func TestModelChoicesReadSubscriptionCatalogs(t *testing.T) {
 	t.Setenv("ADA_KEYCHAIN_FILE", filepath.Join(t.TempDir(), "keys.json"))
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	for name, data := range map[string]string{
 		"codex": `{"codex":{"models":{"plan-only":{"name":"Codex Plan","context":312000,"efforts":["low","high"]}}}}`,
-		"grok":  `{"plan-only":{"name":"Grok Plan","context":321000,"reasoning":true}}`,
+		"grok":  `{"grok":{"models":{"plan-only":{"name":"Grok Plan","context":321000,"reasoning":true}}}}`,
 	} {
 		if err := atomicWrite(subscriptionCatalogPath(name), []byte(data), 0600); err != nil {
 			t.Fatal(err)
@@ -460,253 +458,25 @@ func TestModelChoicesReadBothSubscriptionCacheFormats(t *testing.T) {
 	}
 }
 
-func TestGrokBuildResolutionUsesTheDiscoveredAccountModel(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("GROK_BASE_URL", "")
-	const legacy = "grok/grok-build"
-	const current = "grok/grok-4.7"
-	var cfg Config
-	for _, ref := range []string{legacy, "grok-build"} {
-		if got, ok := ResolveModel(cfg, ref); !ok || got != legacy {
-			t.Fatalf("%s with the bundled catalog = %q, %t", ref, got, ok)
-		}
-	}
-	if model := ModelDetails(cfg, legacy); model.Name != "Grok Build" || model.Context != 256000 {
-		t.Fatalf("bundled Grok Build metadata = %+v", model)
-	}
-	const discovered = `{"grok":{"models":{"grok-4.7":{"name":"Grok 4.7"}}}}`
-	if err := atomicWrite(subscriptionCatalogPath("grok"), []byte(discovered), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, ref := range []string{legacy, "grok-build"} {
-		if got, ok := ResolveModel(cfg, ref); !ok || got != current {
-			t.Fatalf("%s with the discovered account catalog = %q, %t", ref, got, ok)
-		}
-	}
-	cfg.Providers = map[string]Provider{"fixture": {Models: map[string]ModelSpec{"grok-build": {}}}}
-	if got, ok := ResolveModel(cfg, "grok-build"); !ok || got != "fixture/grok-build" {
-		t.Fatalf("exact model on another provider = %q, %t", got, ok)
-	}
-	cfg.Providers = map[string]Provider{"grok": {BaseURL: "http://localhost:8080"}}
-	if got, ok := ResolveModel(cfg, legacy); !ok || got != legacy {
-		t.Fatalf("legacy model on a custom endpoint = %q, %t", got, ok)
-	}
-	cfg.Providers = nil
-	const catalog = `{"grok-build":{"name":"Grok Build"},"grok-4.7":{"name":"Grok 4.7"}}`
-	if err := atomicWrite(subscriptionCatalogPath("grok"), []byte(catalog), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := ResolveModel(cfg, legacy); !ok || got != legacy {
-		t.Fatalf("legacy model listed for the account = %q, %t", got, ok)
-	}
-}
-
-func TestGrokBuildDiscoversAndRefreshesAccountModels(t *testing.T) {
-	const modelError = `{"code":"model_not_found","message":"The account no longer has this model."}`
-	const failedResponse = `{"object":"response","status":"failed","error":` + modelError + `}`
-	for _, tc := range []struct {
-		name, contentType, body string
-		status                  int
-	}{
-		{"HTTP model error", "", "", http.StatusNotFound},
-		{"HTTP model code", "application/json", `{"error":` + modelError + `}`, http.StatusBadRequest},
-		{"streamed model error", "text/event-stream", "event: response.failed\ndata: " + `{"response":{"error":` + modelError + `}}` + "\n\n", http.StatusOK},
-		{"JSON model error", "application/json", failedResponse, http.StatusOK},
-		{"JSON gateway model error", "application/json", `{"error":` + modelError + `}`, http.StatusOK},
-		{"failed terminal event", "text/event-stream", "event: response.done\ndata: " + `{"response":` + failedResponse + `}` + "\n\n", http.StatusOK},
+func TestSubscriptionCatalogRequiresNamedProvider(t *testing.T) {
+	env := environment{"XDG_CACHE_HOME": t.TempDir(), "ADA_OFFLINE": "1"}
+	path := env.subscriptionCatalogPath("grok")
+	for _, data := range []string{
+		`{"unexpected":{"name":"Unscoped model"}}`,
+		`{"codex":{"models":{"unexpected":{}}}}`,
 	} {
-		t.Run(tc.name, func(t *testing.T) { testGrokBuildRecovery(t, tc.contentType, tc.body, tc.status) })
-	}
-}
-
-func testGrokBuildRecovery(t *testing.T, rejectionType, rejectionBody string, rejectionStatus int) {
-	t.Helper()
-	var modelLists, prompts, otherPrompts, retiredPrompts atomic.Int32
-	catalogRequested, catalogReady := make(chan struct{}), make(chan struct{})
-	releaseCatalog := sync.OnceFunc(func() { close(catalogReady) })
-	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer grok-fixture" {
-			t.Error("the request did not use the saved Grok sign-in")
+		writeConfigFixture(t, path, data)
+		if models := env.subscriptionModels("grok"); len(models.values) != 0 {
+			t.Fatalf("loaded unrelated models: %v", models.order)
 		}
-		switch r.URL.Path {
-		case "/v1/models":
-			first := modelLists.Add(1) == 1
-			if first {
-				close(catalogRequested)
-			}
-			select {
-			case <-catalogReady:
-			case <-r.Context().Done():
-				return
-			}
-			catalog := `{"data":[{"id":"grok-4.7","name":"Grok 4.7"}]}`
-			if !first {
-				catalog = `{"data":[{"id":"grok-build","name":"Grok Build"},{"id":"grok-4.7","name":"Grok 4.7"},{"id":"fixture-other"}]}`
-			}
-			_, _ = io.WriteString(w, catalog)
-		case "/v1/responses":
-			var body struct{ Model string }
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Errorf("invalid model request: %v", err)
-				return
-			}
-			if body.Model == "grok-build" || body.Model == "fixture-missing" {
-				retiredPrompts.Add(1)
-				if rejectionBody != "" && body.Model == "grok-build" {
-					w.Header().Set("Content-Type", rejectionType)
-					w.WriteHeader(rejectionStatus)
-					_, _ = io.WriteString(w, rejectionBody)
-					return
-				}
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = io.WriteString(w, `{"error":{"message":"The model does not exist or your team does not have access to it."}}`)
-				return
-			}
-			switch body.Model {
-			case "fixture-other":
-				otherPrompts.Add(1)
-			case "grok-4.7":
-				prompts.Add(1)
-			default:
-				t.Errorf("unexpected model %q", body.Model)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, "data: "+`{"type":"response.output_item.done","item":{"type":"message","content":[{"text":"Ready."}]}}`+"\n\n"+
-				"data: "+`{"type":"response.completed","response":{"status":"completed"}}`+"\n\n")
-		default:
-			t.Errorf("unexpected Grok route %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
+		if got, err := os.ReadFile(path); err != nil || string(got) != data {
+			t.Fatalf("reading an unrelated catalog changed it: %v", err)
 		}
-	}))
-	defer provider.Close()
-	// Route the bundled endpoint to the fixture without changing model resolution.
-	dialer := net.Dialer{}
-	transport := provider.Client().Transport.(*http.Transport).Clone()
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if address != "cli-chat-proxy.grok.com:443" {
-			t.Errorf("unexpected model destination %s", address)
-			return nil, errors.New("unexpected model destination")
-		}
-		return dialer.DialContext(ctx, network, provider.Listener.Addr().String())
 	}
-	transport.TLSClientConfig.ServerName = "127.0.0.1"
-	savedTransport := http.DefaultTransport
-	http.DefaultTransport = transport
-	t.Cleanup(func() { http.DefaultTransport = savedTransport })
-
-	dir := t.TempDir()
-	env := environment{
-		"ADA_KEYCHAIN_FILE": filepath.Join(dir, "keys.json"),
-		"XDG_CACHE_HOME":    filepath.Join(dir, "cache"),
-		"XDG_CONFIG_HOME":   filepath.Join(dir, "config"),
-		"XDG_DATA_HOME":     filepath.Join(dir, "data"),
-	}
-	if _, err := env.saveSecret("login:grok", `{"access_token":"grok-fixture"}`); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := loadConfig(dir, env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Model, cfg.Titles = "grok/grok-build", false
-	k, err := Open(dir, ":memory:", cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer k.Close()
-	defer releaseCatalog()
-	session, err := k.NewSession("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, err := k.NewSession("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	prompt := func(id, text, model string) <-chan Result {
-		results := make(chan Result, 1)
-		go func() {
-			result, _ := k.Prompt(ctx, id, Prompt{Text: text, Model: model})
-			results <- result
-		}()
-		return results
-	}
-	first := prompt(session.ID, "Start the conversation.", "")
-	select {
-	case <-catalogRequested:
-	case <-ctx.Done():
-		t.Fatal("the first prompt never reached model discovery")
-	}
-	select {
-	case out := <-prompt(other.ID, "Continue the other conversation.", "grok/fixture-other"):
-		if out.IsError || otherPrompts.Load() != 1 {
-			t.Fatalf("prompt in the other session: %s %s, provider calls: %d", out.Stop, out.Error, otherPrompts.Load())
-		}
-	case <-ctx.Done():
-		t.Fatal("model discovery delayed the prompt in a different session")
-	}
-	releaseCatalog()
-	select {
-	case out := <-first:
-		if out.IsError || k.LastReport(session.ID) != "Ready." || out.Model != "grok/grok-4.7" {
-			t.Fatalf("first prompt: %s %s", out.Stop, out.Error)
-		}
-	case <-ctx.Done():
-		t.Fatal("the first prompt did not finish after model discovery")
-	}
-	result, err := k.Prompt(t.Context(), session.ID, Prompt{Text: "Continue the conversation."})
-	if err != nil || result.Model != "grok/grok-4.7" || result.Text != "Ready." {
-		t.Fatalf("follow-up result = %+v, %v", result, err)
-	}
-	if modelLists.Load() != 1 || prompts.Load() != 2 || k.LastModel(session.ID) != "grok/grok-4.7" {
-		t.Fatalf("catalog requests = %d, prompts = %d, saved model = %q", modelLists.Load(), prompts.Load(), k.LastModel(session.ID))
-	}
-	const staleCatalog = `{"grok":{"models":{"grok-build":{"name":"Grok Build"}}}}`
-	if err := atomicWrite(env.subscriptionCatalogPath("grok"), []byte(staleCatalog), 0600); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case out := <-prompt(other.ID, "Use the saved legacy model.", "grok/grok-build"):
-		if out.IsError || k.LastReport(other.ID) != "Ready." || out.Model != "grok/grok-4.7" ||
-			k.LastModel(other.ID) != "grok/grok-4.7" {
-			t.Fatalf("prompt with the stale account catalog: %s %s", out.Stop, out.Error)
-		}
-	case <-ctx.Done():
-		t.Fatal("the prompt with the stale account catalog did not finish")
-	}
-	if modelLists.Load() != 2 || retiredPrompts.Load() != 1 || prompts.Load() != 3 {
-		t.Fatalf("catalog requests = %d, retired requests = %d, successful requests = %d", modelLists.Load(), retiredPrompts.Load(), prompts.Load())
-	}
-	if id, ok := ResolveModel(k.Config, "grok/grok-build"); !ok || id != "grok/grok-4.7" {
-		t.Fatalf("resolved model = %q, found = %t", id, ok)
-	}
-	models := env.subscriptionModels("grok").values
-	if _, ok := models["fixture-other"]; !ok || len(models) != 2 {
-		t.Fatalf("account catalog after recovery = %v", slices.Sorted(maps.Keys(models)))
-	}
-	if err := RefreshSubscriptionModels(ctx, k.Config); err != nil {
-		t.Fatal(err)
-	}
-	if ids := providerConfig(Config{env: env}, "grok").orderedModelIDs(); !slices.Equal(ids, []string{"fixture-other", "grok-4.7"}) {
-		t.Fatalf("refresh reintroduced a model rejected by the account: %v", ids)
-	}
-	select {
-	case out := <-prompt(other.ID, "Continue with the previously selected model.", "grok/grok-build"):
-		if out.IsError || out.Model != "grok/grok-4.7" ||
-			modelLists.Load() != 3 || retiredPrompts.Load() != 1 || prompts.Load() != 4 {
-			t.Fatalf("follow-up with the previous model: %s %s, catalog requests = %d, retired requests = %d, successful requests = %d",
-				out.Stop, out.Error, modelLists.Load(), retiredPrompts.Load(), prompts.Load())
-		}
-	case <-ctx.Done():
-		t.Fatal("the follow-up with the previously selected model did not finish")
-	}
-	result, err = k.Prompt(t.Context(), other.ID, Prompt{Text: "Use a different model.", Model: "grok/fixture-missing"})
-	if err == nil || !strings.Contains(err.Error(), "HTTP 404") || result.Model != "grok/fixture-missing" || modelLists.Load() != 3 {
-		t.Fatalf("request for a different unavailable model = %+v, %v, catalog requests = %d", result, err, modelLists.Load())
+	writeConfigFixture(t, path, `{"grok":{"models":{"grok-4.7":{}}}}`)
+	const requested = "grok/grok-build"
+	if got := canonicalModelRef(Config{env: env}, requested); got != requested {
+		t.Fatalf("changed requested model to %s", got)
 	}
 }
 
@@ -935,8 +705,8 @@ func TestGrokUsage(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
 		{`{"config":{"creditUsagePercent":0,"used":{"val":9},"monthlyLimit":{"val":10}}}`, "  0% used"},
 		{`{"config":{"creditUsagePercent":100,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY"}}}`, "the limit is reached"},
-		{`{"config":{"used":{"val":"1234"},"monthlyLimit":{"val":2000},"billingPeriodEnd":"2030-05-01T00:00:00Z"}}`, "61.7% used · resets at 2030-05-01T00:00:00Z"},
-		{`{"config":{"used":{},"monthlyLimit":{"val":100}}}`, "  0% used"},
+		{`{"config":{"used":{"val":"1234"},"monthlyLimit":{"val":2000},"billingPeriodEnd":"2030-05-01T00:00:00Z"}}`, ""},
+		{`{"config":{"used":{},"monthlyLimit":{"val":100}}}`, ""},
 		{`{"config":{"creditUsagePercent":101}}`, ""},
 		{`{"config":{"creditUsagePercent":false}}`, ""},
 		{`{"config":{"monthlyLimit":{"val":0},"used":{"val":99}}}`, ""},

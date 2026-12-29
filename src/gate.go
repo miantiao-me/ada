@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/miantiao-me/ada/src/wire"
 )
 
@@ -132,29 +133,6 @@ func escapeStoredTaint(text string) string {
 		}
 	}
 	return text
-}
-
-func matchGlob(pattern, s string) bool {
-	var out strings.Builder
-	out.WriteString("^")
-	for i := 0; i < len(pattern); i++ {
-		switch pattern[i] {
-		case '*':
-			if i+1 < len(pattern) && pattern[i+1] == '*' {
-				out.WriteString(".*")
-				i++
-			} else {
-				out.WriteString("[^/]*")
-			}
-		case '?':
-			out.WriteString("[^/]")
-		default:
-			out.WriteString(regexp.QuoteMeta(string(pattern[i])))
-		}
-	}
-	out.WriteString("$")
-	matched, _ := regexp.MatchString(out.String(), s)
-	return matched
 }
 
 var shellChain = regexp.MustCompile(`&&|\|\||[;|&\n]`)
@@ -281,9 +259,6 @@ func (env environment) privatePath(cwd, path string) bool {
 var permissionRanks = map[string]int{"yolo": 0, "auto": 1, "ask": 2, "read-only": 3}
 
 func ParsePermissionMode(value string) string {
-	if value == "readonly" || value == "read_only" {
-		return "read-only"
-	}
 	if _, ok := permissionRanks[value]; ok {
 		return value
 	}
@@ -653,13 +628,21 @@ func (r *Rules) decodeConfig(data json.RawMessage, base string) error {
 		name string
 		list *[]string
 	}{{"allow", &r.Allow}, {"ask", &r.Ask}, {"deny", &r.Deny}} {
+		if raw := fields[field.name]; raw != nil && string(raw) != "null" && configKind(raw) != '[' {
+			return fmt.Errorf("permissions.%s must be a list of rules", field.name)
+		}
 		for _, raw := range configArray(fields[field.name]) {
 			if configKind(raw) != '"' {
 				return invalid("permission rules must be strings")
 			}
 			rule := configString(raw)
-			if _, ok := parsePermissionRule(rule); !ok {
+			parsed, ok := parsePermissionRule(rule)
+			if !ok {
 				return invalid(rule)
+			}
+			domainRule := parsed.tool == "web_fetch" && strings.HasPrefix(parsed.pattern, "domain:")
+			if parsed.tool != "bash" && !domainRule && !doublestar.ValidatePattern(filepath.ToSlash(parsed.pattern)) {
+				return fmt.Errorf("invalid glob in permission rule %q", rule)
 			}
 			if base != "" {
 				rule = anchorPermissionRule(base, rule)

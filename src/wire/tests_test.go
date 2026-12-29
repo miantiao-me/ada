@@ -966,27 +966,27 @@ func TestGeminiCopiesAndCleansToolSchema(t *testing.T) {
 	}
 }
 
-func TestResponsesModelNotFoundRequiresNoOutput(t *testing.T) {
+func TestResponsesRejectsUnavailableModels(t *testing.T) {
 	const failed = "event: response.failed\ndata: {\"response\":{\"error\":{\"code\":\"model_not_found\",\"message\":\"Model unavailable.\"}}}\n\n"
 	const failedBody = `{"status":"failed","error":{"code":"model_not_found","message":"Model unavailable."}}`
 	const done = "event: response.done\ndata: " + `{"response":` + failedBody + `}` + "\n\n"
 	const diagnostic = "data: {\"type\":\"error\",\"code\":\"model_not_found\",\"message\":\"Model unavailable.\"}\n\n"
 	const partial = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial reply.\"}\n\n"
 	for _, tc := range []struct {
-		name, body   string
-		stream, want bool
+		name, body string
+		stream     bool
 	}{
-		{"response failed", failed, true, true},
-		{"gateway diagnostic", diagnostic, true, true},
-		{"failed JSON response", failedBody, false, true},
-		{"failed terminal event", done, true, true},
-		{"after a text delta", partial + failed, true, false},
-		{"terminal event after a text delta", partial + done, true, false},
+		{"response failed", failed, true},
+		{"gateway diagnostic", diagnostic, true},
+		{"failed JSON response", failedBody, false},
+		{"failed terminal event", done, true},
+		{"after a text delta", partial + failed, true},
+		{"terminal event after a text delta", partial + done, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Decode("responses", strings.NewReader(tc.body), tc.stream, nil)
-			if _, unavailable := errors.AsType[ModelNotFoundError](err); err == nil || unavailable != tc.want {
-				t.Fatalf("error = %T %v, want a model rejection: %t", err, err, tc.want)
+			if err == nil || RetryableStreamError(err) {
+				t.Fatalf("expected a non-retryable model rejection, got %v", err)
 			}
 		})
 	}

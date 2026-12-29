@@ -43,7 +43,7 @@ func newLLM(cfg Config) (*LLM, error) {
 	if cfg.MaxRetries != nil {
 		l.maxAttempts = max(1, min(*cfg.MaxRetries+1, maxModelAttempts))
 	}
-	if cfg.UsesMockProvider() {
+	if cfg.HasMockScript() {
 		if err := l.loadMockScript(); err != nil {
 			return nil, err
 		}

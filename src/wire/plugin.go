@@ -3,6 +3,7 @@ package wire
 import (
 	"encoding/json"
 	"maps"
+	"strings"
 )
 
 func DecodePluginMessages(values []any) ([]Message, error) {
@@ -42,6 +43,25 @@ func DecodePluginContent(values []any) ([]Block, error) {
 			fields := maps.Clone(raw)
 			delete(fields, "citations")
 			canonical = fields
+		}
+		// Native Anthropic blocks preserve ordering and metadata in pluginInput.
+		// Other providers consume the normalized tool result.
+		if parts, ok := raw["content"].([]any); ok && raw["type"] == "tool_result" {
+			var text strings.Builder
+			var media []Block
+			for _, item := range parts {
+				part := Obj(item)
+				switch kind := Str(part["type"]); kind {
+				case "text":
+					text.WriteString(Str(part["text"]))
+				case "image", "document", "audio":
+					media = append(media, Block{Type: kind, Title: Str(part["title"]), Name: Str(part["name"]), Source: Obj(part["source"])})
+				}
+			}
+			result := ToolResultBlock(Str(raw["tool_use_id"]), text.String(), raw["is_error"] == true, media)
+			result.pluginInput = raw
+			blocks[i] = result
+			continue
 		}
 		data, err := EncodeJSON(canonical)
 		if err != nil {

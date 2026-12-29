@@ -1,6 +1,6 @@
 {
   "codex":{
-    "protocol":"responses","label":"ChatGPT","plans":"ChatGPT Plus, Pro, Business, Enterprise or Edu","alias":"chatgpt",
+    "protocol":"responses","label":"ChatGPT","plans":"ChatGPT Plus, Pro, Business, Enterprise or Edu",
     "issuer":"https://auth.openai.com","auth":"/oauth/authorize","token":"/oauth/token",
     "client":"app_EMoamEEZ73f0CkXaXp7hrann","scope":"openid profile email offline_access","refreshScope":"openid profile email",
     "host":"localhost","listen":"127.0.0.1:1455","callback":"/auth/callback",
@@ -12,15 +12,14 @@
     "usage":"/wham/usage","trimBase":"/codex","quota":"usage_limit_reached"
   },
   "grok":{
-    "protocol":"responses","label":"Grok","plans":"SuperGrok or X Premium","alias":"supergrok",
+    "protocol":"responses","label":"Grok","plans":"SuperGrok or X Premium",
     "issuer":"https://auth.x.ai","auth":"/oauth2/authorize","token":"/oauth2/token",
     "client":"b1a00492-073a-47ea-816f-4c329264a828","scope":"openid profile email offline_access grok-cli:access api:access",
     "host":"127.0.0.1","listen":"127.0.0.1:0","callback":"/callback","nonce":true,
     "device":{"id":"device_code","start":"/oauth2/device/code"},"account":"sub",
     "headers":{"X-XAI-Token-Auth":"xai-grok-cli","x-grok-client-version":"1.0.106"},
     "models":"/models","usage":"/billing?format=credits","usageAccountHeader":"x-userid",
-    "usageHeaders":{"x-grok-client-mode":"headless"},"quota":"usage_not_included",
-    "replacements":{"grok-build":"grok-4.7"}
+    "usageHeaders":{"x-grok-client-mode":"headless"},"quota":"usage_not_included"
   },
   "magpie":{
     "protocol":"completions","label":"Magpie","plans":"gateway","models":"/models",

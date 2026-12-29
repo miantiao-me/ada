@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	ada "github.com/miantiao-me/ada/src"
@@ -27,12 +28,13 @@ var subscriptionUsageText = func() string {
 		fmt.Fprintf(&b, "  ada login %s [--device]   sign in with a %s plan\n", id, ada.SubscriptionPlans(id))
 	}
 	fmt.Fprintf(&b, `  ada login                     show saved sign-ins
-  ada logout <%s>       remove a saved sign-in
+  ada logout                    list saved sign-ins and keys
+  ada logout <provider>         remove a named sign-in or key
   ada usage [%s] [--json] show usage and available balances
 
 Subscription sign-in opens a browser. ADA_NO_BROWSER=1 only prints the URL.
 Use --device for subscriptions on a remote machine to enter a code on another device.
-`, subscriptionOptions, subscriptionOptions)
+`, subscriptionOptions)
 	return b.String()
 }()
 
@@ -105,7 +107,47 @@ func (in loginInput) gateway(ctx context.Context, cfg ada.Config, provider strin
 	return ada.SignInGateway(ctx, cfg, provider, base, token, out)
 }
 
+func (in loginInput) chooseModel(ctx context.Context, k *ada.Kernel, name string, out io.Writer) error {
+	if in.file == nil || !term.IsTerminal(int(in.file.Fd())) || k.Config.CheckModelAccess() == nil {
+		return nil
+	}
+	provider := cmp.Or(ada.SubscriptionID(name), name)
+	var choices []string
+	for _, m := range ada.ModelChoices(k.Config, provider+"/", true) {
+		if m.Provider == provider && m.Connected {
+			choices = append(choices, m.ID)
+		}
+	}
+	if len(choices) == 0 {
+		return nil
+	}
+	if in.scan == nil {
+		in.scan = bufio.NewScanner(in.file)
+	}
+	fmt.Fprintf(out, "Choose a default model (%s is unavailable)\n", plain(k.Config.Model))
+	for i, id := range choices {
+		fmt.Fprintf(out, "  %d. %s\n", i+1, plain(id))
+	}
+	for {
+		fmt.Fprint(out, "Save globally [number or Enter to skip]: ")
+		if !in.scan.Scan() {
+			return nil
+		}
+		value := strings.TrimSpace(in.scan.Text())
+		if value == "" {
+			return nil
+		}
+		n, err := strconv.Atoi(value)
+		if err == nil && n >= 1 && n <= len(choices) {
+			return in.lineSetting(ctx, k, "model", choices[n-1], "--global", out)
+		}
+	}
+}
+
 func replSubscription(ctx context.Context, cfg ada.Config, cmd, arg string, out io.Writer) error {
+	if cmd == "logout" {
+		return subscriptionCommand(ctx, cfg, options{command: cmd, args: strings.Fields(arg)}, out, loginInput{})
+	}
 	current, _ := ada.SplitModel(cfg.Model)
 	if cfg.ExternalProvider(cmp.Or(arg, current)) {
 		return cfg.ProviderAccount(ctx, cmp.Or(arg, current), cmd, "", out)
@@ -118,58 +160,48 @@ func replSubscription(ctx context.Context, cfg ada.Config, cmd, arg string, out 
 		if ada.SubscriptionID(arg) == "" {
 			return subscriptionArgumentError("usage: /usage [" + subscriptionOptions + "]")
 		}
-		return subscriptionCommand(ctx, cfg, cmd, []string{arg}, out, loginInput{})
-	case "logout":
-		id := current
-		if arg != "" {
-			id = arg
-		}
-		if provider := ada.SubscriptionID(id); provider != "" {
-			return subscriptionCommand(ctx, cfg, cmd, []string{provider}, out, loginInput{})
-		}
-		path, removed, err := cfg.DeleteStoredProviderKey(id)
-		if err != nil {
-			return err
-		}
-		if !removed {
-			fmt.Fprintf(out, "no stored %s key (keys from environment variables or config stay)\n", plain(id))
-			return nil
-		}
-		store := path
-		if store == "" {
-			store = "the OS keychain"
-		}
-		fmt.Fprintf(out, "removed the %s key from %s\n", plain(id), store)
+		return subscriptionCommand(ctx, cfg, options{command: cmd, args: []string{arg}}, out, loginInput{})
 	}
 	return nil
 }
 
-func subscriptionCommand(ctx context.Context, cfg ada.Config, cmd string, args []string, out io.Writer, in loginInput) error {
+func subscriptionCommand(ctx context.Context, cfg ada.Config, opt options, out io.Writer, in loginInput) error {
+	cmd, device, raw := opt.command, opt.device, opt.output == "json"
 	var provider string
-	var device, raw bool
-	if cmd == "logout" && len(args) != 1 {
-		return subscriptionArgumentError(strings.TrimRight(subscriptionUsageText, "\n"))
+	if cmd == "logout" && len(opt.args) == 0 {
+		ada.SubscriptionStatus(out)
+		for _, name := range cfg.StoredProviderKeys() {
+			fmt.Fprintf(out, "%s  stored API key\n", plain(name))
+		}
+		return nil
 	}
-	for _, arg := range args {
+	if len(opt.args) > 0 {
+		arg := opt.args[0]
 		switch {
-		case arg == "help" || arg == "--help" || arg == "-h":
-			if cmd == "login" {
-				io.WriteString(out, subscriptionUsageText)
-				return nil
-			}
-			return subscriptionArgumentError(strings.TrimRight(subscriptionUsageText, "\n"))
-		case cmd == "login" && arg == "--device":
-			device = true
-		case cmd == "usage" && arg == "--json":
-			raw = true
+		case arg == "help" && cmd == "login":
+			io.WriteString(out, subscriptionUsageText)
+			return nil
 		case cfg.ExternalProvider(arg):
 			provider = arg
 		case ada.SubscriptionID(arg) != "":
 			provider = ada.SubscriptionID(arg)
-		default:
-			if cmd == "usage" {
-				return subscriptionArgumentError(strings.TrimRight(subscriptionUsageText, "\n"))
+		case cmd == "logout":
+			if _, known := ada.ProviderStatus(cfg, arg); !known {
+				return subscriptionArgumentError(fmt.Sprintf("unknown provider %q", arg))
 			}
+			path, removed, err := cfg.DeleteStoredProviderKey(arg)
+			if err != nil {
+				return err
+			}
+			if !removed {
+				fmt.Fprintf(out, "no stored %s key (keys from environment variables or config stay)\n", plain(arg))
+				return nil
+			}
+			fmt.Fprintf(out, "removed the %s key from %s\n", plain(arg), cmp.Or(path, "the OS keychain"))
+			return nil
+		case cmd == "usage":
+			return subscriptionArgumentError(strings.TrimRight(subscriptionUsageText, "\n"))
+		default:
 			return subscriptionArgumentError(fmt.Sprintf("ada %s: unknown subscription %q (%s)", cmd, arg, subscriptionChoices))
 		}
 	}

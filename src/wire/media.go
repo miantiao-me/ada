@@ -70,7 +70,7 @@ func ToolResultBlock(id, text string, isError bool, media []Block) Block {
 		if item.MediaType == "" || item.Data == "" {
 			continue
 		}
-		switch b.Type {
+		switch mediaKind(item.MediaType) {
 		case "image":
 			result.Images = append(result.Images, item)
 		case "document", "audio":
@@ -81,11 +81,7 @@ func ToolResultBlock(id, text string, isError bool, media []Block) Block {
 }
 
 func (b Block) ToolResultContent() (string, []Block) {
-	text, media := toolResultContent(b.Content)
-	if len(b.Images) == 0 && len(b.Attachments) == 0 {
-		return text, media
-	}
-	media = make([]Block, 0, len(b.Images)+len(b.Attachments))
+	media := make([]Block, 0, len(b.Images)+len(b.Attachments))
 	for _, group := range [][]Attachment{b.Images, b.Attachments} {
 		for _, attachment := range group {
 			if part, ok := attachment.block(); ok {
@@ -93,7 +89,7 @@ func (b Block) ToolResultContent() (string, []Block) {
 			}
 		}
 	}
-	return text, media
+	return b.Content, media
 }
 
 func (c MediaCaps) omitted(b Block) string {
@@ -137,60 +133,12 @@ func audioFormat(b Block) string {
 	}
 }
 
-// Plugins can carry attachments inside content.
-func toolResultContent(content any) (string, []Block) {
-	if text, ok := content.(string); ok {
-		return text, nil
-	}
-	var parts []Block
-	switch v := content.(type) {
-	case []Block:
-		parts = v
-	case []any:
-		for _, item := range v {
-			p := Obj(item)
-			if b, ok := item.(Block); ok {
-				parts = append(parts, b)
-			} else if t := Str(p["type"]); t != "" {
-				parts = append(parts, Block{Type: t, Text: Str(p["text"]), Title: Str(p["title"]), Name: Str(p["name"]), Source: Obj(p["source"])})
-			}
-		}
-	default:
-		if v == nil {
-			return "", nil
-		}
-		return JSON(v), nil
-	}
-	var text strings.Builder
-	var media []Block
-	for _, part := range parts {
-		switch part.Type {
-		case "text":
-			text.WriteString(part.Text)
-		case "image", "document", "audio":
-			if kind := part.inlineMediaKind(); kind != "" {
-				part.Type = kind
-				media = append(media, part)
-			}
-		}
-	}
-	return text.String(), media
-}
-
 func (c MediaCaps) filterToolResult(b Block) (Block, bool) {
-	text, nested := toolResultContent(b.Content)
-	images, attachments := b.Images, b.Attachments
-	if len(images) == 0 && len(attachments) == 0 {
-		if len(nested) == 0 {
-			return b, false
-		}
-		legacy := ToolResultBlock(b.ToolID, text, b.IsError, nested)
-		images, attachments = legacy.Images, legacy.Attachments
-	}
+	text := b.Content
 	var keptImages, keptAttachments []Attachment
 	var notes []string
 	droppedImages := 0
-	for _, image := range images {
+	for _, image := range b.Images {
 		if item, ok := image.block(); ok {
 			if c.omitted(item) == "" {
 				keptImages = append(keptImages, image)
@@ -199,7 +147,7 @@ func (c MediaCaps) filterToolResult(b Block) (Block, bool) {
 			}
 		}
 	}
-	for _, attachment := range attachments {
+	for _, attachment := range b.Attachments {
 		if item, ok := attachment.block(); ok {
 			if note := c.omitted(item); note == "" {
 				keptAttachments = append(keptAttachments, attachment)

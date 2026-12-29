@@ -36,7 +36,7 @@ model: openai/gpt-6.2-sol
 Review the changes in $1 for correctness bugs. Context: $ARGUMENTS
 ```
 
-`$ARGUMENTS` includes all arguments. `$1` through `$9` select words, respecting quotes. Missing words expand to empty strings. Without placeholders, Ada appends arguments. Plugin commands override project commands, which override personal commands.
+`$ARGUMENTS` keeps the original text. `$1` through `$9` select words, respecting quotes and backslash escapes. For example, `/review "my file.go" #42` sets `$1` to `my file.go` and `$2` to `#42`. Use single quotes around paths containing backslashes. Variables and shell commands stay literal. Missing words expand to empty strings. Without placeholders, Ada appends arguments. Plugin commands override project commands, which override personal commands.
 
 A command's `model` applies to one turn. History records that model. CLI summaries report the session selection.
 

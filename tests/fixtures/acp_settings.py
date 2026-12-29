@@ -154,7 +154,7 @@ def run(binary, version, root, server):
             assert review["result"]["messageId"], review
             client.until(lambda message: message.get("params", {}).get("update", {}).get("state") == "idle", start)
         assert reported_context(start) == 1048576
-        assert options(setting("mode", "read_only", second))["mode"]["currentValue"] == "read-only"
+        assert options(setting("mode", "read-only", second))["mode"]["currentValue"] == "read-only"
         print(f"ACP v{version} settings passed")
     finally:
         server.release.set()

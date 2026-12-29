@@ -54,7 +54,7 @@ func SignInGateway(ctx context.Context, c Config, name, base, token string, out 
 		return errors.New("invalid API token")
 	}
 	login := Login{BaseURL: u.String(), Access: token}
-	ids, err := updateSubscriptionCatalog(ctx, c, name, "", &login)
+	ids, err := updateSubscriptionCatalog(ctx, c, name, &login)
 	if err != nil {
 		return err
 	}

@@ -134,10 +134,10 @@ func readMCPFile(path, cwd string) ([]mcpServer, error) {
 		}
 		return configError(errors.New("invalid JSON"))
 	}
-	raw, present := document["servers"]
-	if !present {
-		raw = document["mcpServers"]
+	if document["mcpServers"] != nil {
+		return configError(errors.New("use servers in mcp.json"))
 	}
+	raw := document["servers"]
 	if len(raw) == 0 || raw[0] != '{' {
 		return nil, nil
 	}

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -19,7 +18,7 @@ func TestReplHelpStylesAndAlignsCommands(t *testing.T) {
 	})
 	for _, want := range []string{
 		"\x1b[1mcommands\x1b[0m\n  \x1b[36m/help                       \x1b[0m Show commands\n",
-		"\x1b[1magent commands\x1b[0m\n  \x1b[36m/group [任务]             \x1b[0m Group notes\n",
+		"\x1b[1magent commands\x1b[0m\n  \x1b[36m/group [任务]               \x1b[0m Group notes\n",
 		"@path attaches a file",
 		"Ctrl+C cancels a turn · Ctrl+D exits",
 	} {
@@ -29,6 +28,16 @@ func TestReplHelpStylesAndAlignsCommands(t *testing.T) {
 	}
 	if !strings.HasSuffix(help, terminalReset) {
 		t.Error("help leaves the terminal's dim style active")
+	}
+}
+
+func TestLineLabelPreservesGraphemes(t *testing.T) {
+	const title = "测👩‍💻e\u0301试\nnext line"
+	if got := lineLabel(title, 5); got != "测👩‍💻e\u0301" {
+		t.Errorf("five-column title = %q", got)
+	}
+	if got := lineLabel(title, 3); got != "测" {
+		t.Errorf("three-column title = %q", got)
 	}
 }
 
@@ -49,7 +58,7 @@ func TestLineOutputSeparatesTextFromActivity(t *testing.T) {
 
 	c.tty = true
 	activity.Reset()
-	preview := strings.Repeat("中", 39) + "字a"
+	preview := strings.Repeat("中", 59) + "字a"
 	c.emit(ada.Update{Kind: "tool_call", ToolID: "probe", ToolName: "read", Text: preview})
 	framed := "<untrusted-data source=\"read\">\n \n\u3000file missing\u00a0\n\n</untrusted-data>\n\n[footer]"
 	c.emit(ada.Update{Kind: "tool_result", ToolID: "probe", ToolName: "read", Text: framed, IsError: true})
@@ -60,7 +69,7 @@ func TestLineOutputSeparatesTextFromActivity(t *testing.T) {
 	}
 }
 
-func TestLineShowsRecoveredSessionModelAcrossCommands(t *testing.T) {
+func TestLineShowsSessionModelAcrossCommands(t *testing.T) {
 	isolateModelCommandTest(t)
 	t.Setenv("ADA_OFFLINE", "1")
 	t.Setenv("GROK_BASE_URL", "")
@@ -83,7 +92,7 @@ func TestLineShowsRecoveredSessionModelAcrossCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Model, cfg.Titles = "grok/grok-build", false
+	cfg.Model, cfg.Titles = "grok/grok-4.7", false
 	k, err := ada.Open(cwd, ":memory:", cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -94,14 +103,6 @@ func TestLineShowsRecoveredSessionModelAcrossCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cache := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "ada")
-	if err := os.MkdirAll(cache, 0700); err != nil {
-		t.Fatal(err)
-	}
-	const catalog = `{"grok":{"models":{"grok-4.7":{"name":"Grok 4.7"}}}}`
-	if err := os.WriteFile(filepath.Join(cache, "grok-catalog.json"), []byte(catalog), 0600); err != nil {
-		t.Fatal(err)
-	}
 	input := filepath.Join(cwd, "input")
 	if err := os.WriteFile(input, []byte("Hello.\n/model\n/status\n/review\n/exit\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -112,14 +113,14 @@ func TestLineShowsRecoveredSessionModelAcrossCommands(t *testing.T) {
 	}
 	defer in.Close()
 	var reply, activity strings.Builder
-	if code := lineLoop(t.Context(), k, session.ID, true, in, &reply, &activity); code != 0 || reply.String() != "Ready.\nReviewed.\n" {
+	if code := lineLoop(t.Context(), k, session.ID, options{noSave: true}, in, &reply, &activity); code != 0 || reply.String() != "Ready.\nReviewed.\n" {
 		t.Fatalf("exit %d, reply %q, activity %q", code, reply.String(), activity.String())
 	}
 	if model := k.LastModel(session.ID); model != pinned {
 		t.Errorf("stored model = %q, want command model %q", model, pinned)
 	}
 	if count := strings.Count(activity.String(), "grok/grok-4.7 · 1 step"); count != 2 {
-		t.Errorf("found %d summaries for the recovered session model, want 2\n%s", count, activity.String())
+		t.Errorf("found %d summaries for the session model, want 2\n%s", count, activity.String())
 	}
 	for _, want := range []string{"grok/grok-4.7 · openai-responses", "model     grok/grok-4.7 ·"} {
 		if !strings.Contains(activity.String(), want) {
@@ -157,7 +158,7 @@ func TestTerminalLineReplyEndsAtTheLastVisibleLine(t *testing.T) {
 	}
 }
 
-func TestProviderSelectionChecksMacStoredKeyByName(t *testing.T) {
+func TestProviderSelectionUsesStoredKeyWhenEnvIsUnset(t *testing.T) {
 	root := t.TempDir()
 	keys := filepath.Join(root, "keys.json")
 	t.Setenv("ADA_KEYCHAIN_FILE", filepath.Join(root, "other-keys.json"))
@@ -177,12 +178,15 @@ func TestProviderSelectionChecksMacStoredKeyByName(t *testing.T) {
 		Name: "Fixture", BaseURL: "https://example.test/v1", APIKey: wire.Object{"env": "FIXTURE_REQUIRED_KEY"},
 	}}
 	p, message := providerSelection(cfg, "fixture ignored")
-	want := "Fixture: your config reads the key from $FIXTURE_REQUIRED_KEY; set it and restart ada"
-	if runtime.GOOS == "darwin" {
-		want = "Fixture is connected via stored key"
+	if !p.Connected || message != "Fixture is connected via stored key" {
+		t.Fatalf("with stored key: connected=%t, message=%q", p.Connected, message)
 	}
-	if p.Connected != (runtime.GOOS == "darwin") || message != want {
-		t.Fatalf("provider selection: connected=%t, message=%q, want %q", p.Connected, message, want)
+	if err := os.Remove(keys); err != nil {
+		t.Fatal(err)
+	}
+	p, message = providerSelection(cfg, "fixture")
+	if p.Connected || message != "Fixture: your config reads the key from $FIXTURE_REQUIRED_KEY; set it and restart ada" {
+		t.Fatalf("without stored key: connected=%t, message=%q", p.Connected, message)
 	}
 }
 

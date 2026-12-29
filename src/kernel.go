@@ -126,7 +126,7 @@ func OpenWithOptions(cwd, db string, cfg Config, opts OpenOptions) (*Kernel, err
 	return openKernel(cwd, db, cfg, nil, opts)
 }
 
-func openKernel(cwd, db string, cfg Config, l *LLM, opts OpenOptions) (_ *Kernel, err error) {
+func openKernel(cwd, db string, cfg Config, l *LLM, opts OpenOptions) (*Kernel, error) {
 	// An embedder can open a workspace before it becomes accessible.
 	resolved, pathErr := ResolvePath(cwd, cwd)
 	if pathErr == nil {
@@ -138,6 +138,15 @@ func openKernel(cwd, db string, cfg Config, l *LLM, opts OpenOptions) (_ *Kernel
 	if err != nil {
 		return nil, err
 	}
+	return store.openKernel(cwd, cfg, l, opts)
+}
+
+// OpenKernel takes ownership of the store after the CLI resolves the saved workspace.
+func (store *Store) OpenKernel(cwd string, cfg Config, opts OpenOptions) (*Kernel, error) {
+	return store.openKernel(cwd, cfg, nil, opts)
+}
+
+func (store *Store) openKernel(cwd string, cfg Config, l *LLM, opts OpenOptions) (_ *Kernel, err error) {
 	defer func() {
 		if err != nil {
 			store.Close()

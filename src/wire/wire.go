@@ -28,7 +28,7 @@ type Block struct {
 	Title          string       `json:"title,omitempty"`
 	Input          Object       `json:"input,omitempty"`
 	ToolID         string       `json:"tool_use_id,omitempty"`
-	Content        any          `json:"content,omitempty"`
+	Content        string       `json:"content,omitempty"`
 	Images         []Attachment `json:"images,omitempty"`
 	Attachments    []Attachment `json:"attachments,omitempty"`
 	IsError        bool         `json:"is_error,omitempty"`
@@ -100,7 +100,8 @@ func (b Block) nativeContent() Object {
 func (b *Block) UnmarshalJSON(data []byte) error {
 	var decoded struct {
 		blockJSON
-		Input json.RawMessage `json:"input"`
+		Input   json.RawMessage `json:"input"`
+		Content json.RawMessage `json:"content"`
 	}
 	if err := UnmarshalExact(data, &decoded); err != nil {
 		return err
@@ -124,7 +125,13 @@ func (b *Block) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		block.retainProviderFields(fields)
-	case "", "tool_result", "image", "document", "audio":
+	case "tool_result":
+		if decoded.Content != nil {
+			if err := json.Unmarshal(decoded.Content, &block.Content); err != nil {
+				return err
+			}
+		}
+	case "", "image", "document", "audio":
 	default:
 		if err := UnmarshalExact(data, &block.Opaque); err != nil {
 			return err

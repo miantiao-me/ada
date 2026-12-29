@@ -103,20 +103,18 @@ function commit(i, item, stream) {
   p.value = p.args = ''
   if (b) blocks.set(i, b)
 }
-const missingModel = (e) => e?.code === 'model_not_found'
 function badRequest(e) {
   return {
-    missing: missingModel(e),
     unsupportedOutputLimit:
       (e.code === 'unsupported_parameter' && e.param === 'max_output_tokens') ||
       /^unsupported parameter:[ \t"'.]*max_output_tokens[ \t"'.]*$/i.test(e.message.trim())
   }
 }
 function rejected(e) {
-  fail('response failed: ' + (e?.message ?? (text(e) || 'unknown error')), e?.code === 'server_error', missingModel(e))
+  fail('response failed: ' + (e?.message ?? (text(e) || 'unknown error')), e?.code === 'server_error')
 }
 function complete(o, stream) {
-  if (o.status === 'failed' && (!stream || (!blocks.size && missingModel(o.error))))
+  if (o.status === 'failed' && (!stream || (!blocks.size && o.error?.code === 'model_not_found')))
     return rejected(o.error)
   if (!stream) {
     if (!['completed', 'incomplete'].includes(o.status) && (o.status || !list(o.output).length))
@@ -149,18 +147,10 @@ function receive(o, stream, label) {
   }
   if (type === 'response.failed') return rejected(object(o.response?.error))
   if (type === 'error')
-    return fail(
-      (o.code ?? 'error') + ': ' + text(o.message),
-      failure?.retry,
-      failure?.missing || missingModel(o)
-    )
+    return fail((o.code ?? 'error') + ': ' + text(o.message), failure?.retry)
   if (!stream) {
     if (o.status !== 'failed' && o.error)
-      return fail(
-        o.error.message || 'provider error: ' + JSON.stringify(o.error),
-        false,
-        missingModel(o.error)
-      )
+      return fail(o.error.message || 'provider error: ' + JSON.stringify(o.error))
     return complete(o, false)
   }
   const i = Math.max(0, Math.min(1048576, number(o.output_index)))

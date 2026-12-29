@@ -198,7 +198,7 @@ func TestStoredSubscriptionLoginUsesUsableFields(t *testing.T) {
 		account    string
 		err        error
 	}{
-		{"optional fields", `{"access_token":"` + access + `","refresh_token":[],"email":false,"expires_at":1.9}`, "from-claim", nil},
+		{"missing account", `{"access_token":"` + access + `","refresh_token":[],"email":false,"expires_at":1.9}`, "", errMissingAccount},
 		{"stored account", `{"access_token":"` + access + `","account_id":"stored","expires_at":1.9}`, "stored", nil},
 		{"wrong key case", `{"ACCESS_TOKEN":"` + access + `"}`, "", keyring.ErrNotFound},
 		{"malformed JSON", `{broken`, "", keyring.ErrNotFound},
@@ -212,7 +212,7 @@ func TestStoredSubscriptionLoginUsesUsableFields(t *testing.T) {
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("load login: %v, want %v", err, tc.err)
 			}
-			if tc.err == nil && (login.Access != access || login.Refresh != "" || login.Email != "" || login.Account != tc.account || login.Plan != "pro" || login.Expires != 1) {
+			if tc.err == nil && (login.Access != access || login.Refresh != "" || login.Email != "" || login.Account != tc.account || login.Plan != "" || login.Expires != 1) {
 				t.Fatalf("unexpected login fields: %+v", login)
 			}
 		})

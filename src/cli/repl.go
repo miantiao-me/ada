@@ -9,41 +9,62 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
+	"github.com/charmbracelet/x/ansi"
 	ada "github.com/miantiao-me/ada/src"
 	"golang.org/x/term"
 )
 
-func lineLoop(ctx context.Context, k *ada.Kernel, id string, ephemeral bool, in *os.File, out, stderr io.Writer) int {
+func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os.File, out, stderr io.Writer) int {
 	client := newLineClient(out, stderr)
 	client.question = cliQuestion(in, stderr)
-	unsubscribe := k.SubscribeNotices(func(u ada.Update) {
+	notice := func(u ada.Update) {
 		client.mu.Lock()
 		defer client.mu.Unlock()
 		printNotice(stderr, u)
-	})
-	defer unsubscribe()
+	}
+	unsubscribe := k.SubscribeNotices(notice)
+	defer func() { unsubscribe() }()
+	// Keep background jobs alive while another project's configuration is active.
+	workspaces := map[string]*ada.Kernel{k.CWD: k}
+	if opt.defaults == nil {
+		opt.defaults = new(k.Config)
+	}
+	defaults := map[string]*ada.Config{k.CWD: opt.defaults}
 	k.AttachSession(id)
-	printBanner(k, id, ephemeral, stderr)
+	printBanner(ctx, k, id, opt.noSave, stderr)
+	status := 0
+	interactive := term.IsTerminal(int(in.Fd()))
 	approve := cliApproval(in, stderr)
 	scan := bufio.NewScanner(in)
-	input := loginInput{in, scan}
+	input := loginInput{file: in, scan: scan}
+	// A global save can affect several open workspaces. Resolve each project's
+	// overrides again when switching sessions, keeping the live provider state.
+	refreshDefaults := func(cwd string) error {
+		current, err := opt.config(cwd)
+		if err != nil {
+			return err
+		}
+		base := defaults[cwd]
+		base.Model, base.Effort, base.Fast = current.Model, current.Effort, current.Fast
+		base.PermissionMode = current.PermissionMode
+		return nil
+	}
 	for ctx.Err() == nil {
 		fmt.Fprint(stderr, "\x1b[1;32m› \x1b[0m")
 		if !scan.Scan() {
 			fmt.Fprintln(stderr)
 			if err := scan.Err(); errors.Is(err, bufio.ErrTooLong) {
 				fmt.Fprintln(stderr, "ada: line too long, use --prompt-file - for a longer prompt")
+				return 1
 			} else if err != nil {
 				fmt.Fprintln(stderr, "ada: cannot read prompt from stdin")
 				return 1
 			}
-			return 0
+			return status
 		}
 		prompt := strings.Trim(scan.Text(), terminalWhitespace)
 		if prompt == "" {
@@ -51,44 +72,133 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, ephemeral bool, in 
 		}
 		if strings.HasPrefix(prompt, "/") {
 			command, arg := splitCommand(prompt)
+			handled := true
+			var err error
 			switch command {
-			case "/exit", "/quit":
-				return 0
-			case "/new", "/clear":
+			case "/exit":
+				return status
+			case "/resume":
+				ref, _ := splitCommand(arg)
+				if ref == "" {
+					err = errors.New("usage: /resume <session>  (run ada sessions to list IDs)")
+					break
+				}
+				var session ada.Session
+				session, err = savedSession(k.Store, k.CWD, ref)
+				if err != nil {
+					break
+				}
+				next := workspaces[session.CWD]
+				if next == nil {
+					next, err = opt.openWorkspace(ctx, session.CWD, stderr)
+					if err != nil {
+						break
+					}
+					workspaces[session.CWD] = next
+					defaults[session.CWD] = new(next.Config)
+					defer next.Close()
+				} else if id != session.ID {
+					if err = refreshDefaults(session.CWD); err != nil {
+						break
+					}
+				}
+				if id != session.ID {
+					nextOpt := opt
+					nextOpt.defaults = defaults[session.CWD]
+					if err = nextOpt.restoreSettings(next, session.ID); err != nil {
+						break
+					}
+					opt = nextOpt
+					k.DetachSession(id)
+					unsubscribe()
+					k, id = next, session.ID
+					unsubscribe = k.SubscribeNotices(notice)
+					k.AttachSession(id)
+				}
+				k.ResumeModel(ctx, id, &k.Config)
+				k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
+				printResumed(stderr, session, k)
+			case "/new":
+				if err = refreshDefaults(k.CWD); err != nil {
+					break
+				}
 				k.DetachSession(id)
 				id = ""
+				k.Config = *opt.defaults
+				k.SetLivePermissionMode(k.Config.PermissionMode)
+				k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
 				fmt.Fprintln(stderr, "new session")
-				continue
-			}
-			previous := id
-			if input.lineCommand(ctx, k, &id, command, arg, ephemeral, stderr) {
+			default:
+				previous := id
+				handled, err = input.lineCommand(ctx, k, &id, command, arg, opt.noSave, stderr)
 				if previous != id {
 					k.DetachSession(previous)
 					k.AttachSession(id)
 				}
+				if !handled && !kernelCommand(command, k.AvailableCommands(ctx)) {
+					err = fmt.Errorf("unknown command %s (/help lists them)", plain(command))
+				}
+			}
+			if err != nil {
+				fmt.Fprintln(stderr, ada.Redact(err.Error()))
+				if !interactive {
+					return 1
+				}
 				continue
 			}
-			if !kernelCommand(command, k.AvailableCommands(ctx)) {
-				fmt.Fprintf(stderr, "unknown command %s (/help lists them)\n", plain(command))
+			if handled {
 				continue
 			}
 		}
 		if id == "" {
-			session, err := k.NewSession("")
+			var err error
+			id, err = newPromptSession(ctx, k, ada.Prompt{Text: prompt})
 			if err != nil {
+				if !interactive {
+					status = 1
+				}
 				fmt.Fprintln(stderr, "ada:", ada.Redact(err.Error()))
 				continue
 			}
-			id = session.ID
 		}
-		client.turn(ctx, k, id, prompt, approve)
+		if err := client.turn(ctx, k, id, prompt, approve); err != nil && !interactive {
+			status = 1
+		}
 	}
 	return 130
 }
 
-func printBanner(k *ada.Kernel, id string, ephemeral bool, stderr io.Writer) {
+func (opt options) openWorkspace(ctx context.Context, cwd string, stderr io.Writer) (*ada.Kernel, error) {
+	cfg, err := opt.config(cwd)
+	if err != nil {
+		return nil, err
+	}
+	k, err := ada.OpenWithOptions(cwd, opt.db, cfg, promptOptions(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.ProjectExtensionsSkipped(cwd) {
+		fmt.Fprintln(stderr, "Project extensions skipped. Review .ada/ and run ada trust to enable them.")
+	}
+	k.PluginPaths, k.DisablePlugins = opt.plugins, opt.noPlugins
+	unsubscribe := startPlugins(ctx, k, stderr)
+	unsubscribe()
+	k.RefreshCatalogInBackground(nil)
+	return k, nil
+}
+
+func printResumed(out io.Writer, session ada.Session, k *ada.Kernel) {
+	fmt.Fprintf(out, "resumed %s · %d events · %s · %s · %s\n",
+		session.ID, session.Events, lineLabel(session.Title, 60), k.Config.Model, plain(k.CWD))
+}
+
+func printBanner(ctx context.Context, k *ada.Kernel, id string, ephemeral bool, stderr io.Writer) {
+	cfg, _, err := k.EffectiveConfig(ctx, k.CWD, k.Config)
+	if err == nil {
+		err = cfg.CheckModelAccess()
+	}
 	sandbox := "off"
-	if k.Config.Sandbox != "off" {
+	if cfg.Sandbox != "off" {
 		sandbox = ada.SandboxDescription()
 	}
 	badge := ""
@@ -96,10 +206,15 @@ func printBanner(k *ada.Kernel, id string, ephemeral bool, stderr io.Writer) {
 		badge = " · ephemeral"
 	}
 	fmt.Fprintf(stderr, "\x1b[1;36m●\x1b[0m \x1b[1mada\x1b[0m %s  \x1b[2m%s · %s · sandbox: %s%s\x1b[0m\n",
-		ada.Version, k.Config.Model, k.Config.PermissionMode, sandbox, badge)
+		ada.Version, cfg.Model, cfg.PermissionMode, sandbox, badge)
+	if err != nil {
+		fmt.Fprintln(stderr, "Not ready:", plain(ada.Redact(err.Error())))
+	} else {
+		fmt.Fprintln(stderr, "Model configured")
+	}
 	if id != "" {
 		if session, err := k.Store.Session(id); err == nil {
-			fmt.Fprintf(stderr, "  \x1b[2mresumed %s · %d events · %s\x1b[0m\n", session.ID, session.Events, lineLabel(session.Title, 60))
+			printResumed(stderr, session, k)
 		}
 	}
 	fmt.Fprint(stderr, "\x1b[2m/help for commands · Ctrl-C cancels a turn · Ctrl-D exits\x1b[0m\n\n")
@@ -111,70 +226,94 @@ func kernelCommand(command string, commands []ada.Command) bool {
 		return true
 	}
 	for _, available := range commands {
-		if available.Name == name || slices.Contains(available.Aliases, name) {
+		if available.Name == name {
 			return available.Source != "built-in"
 		}
 	}
 	return false
 }
 
-func (in loginInput) lineCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg string, ephemeral bool, out io.Writer) bool {
-	first, _ := splitCommand(arg)
+func (in loginInput) lineCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg string, ephemeral bool, out io.Writer) (bool, error) {
+	first, scope := splitCommand(arg)
 	switch command {
 	case "/help":
 		fmt.Fprintln(out, replHelp(k.AvailableCommands(ctx)))
-	case "/status", "/session":
-		cfg := lineModelConfig(k.Config)
+	case "/status":
+		cfg, tools, err := k.EffectiveConfig(ctx, k.CWD, k.Config)
+		if err != nil {
+			return true, err
+		}
+		cfg = lineModelConfig(cfg)
 		meta := ada.ModelDetails(cfg, cfg.Model)
 		fmt.Fprintln(out, settingsStatus(cfg, meta, k.CWD, *id, ephemeral))
-	case "/mode":
-		if first == "" {
-			fmt.Fprintln(out, "permission mode: "+k.Config.PermissionMode)
-		} else if mode := ada.ParsePermissionMode(first); mode != "" {
-			k.Config.PermissionMode = mode
-			k.SetLivePermissionMode(mode)
-			fmt.Fprintln(out, "permission mode → "+mode)
-		} else {
-			fmt.Fprintln(out, modeUsage)
+		if cfg.Task.Profile != "" {
+			fmt.Fprintln(out, "profile  ", plain(cfg.Task.Profile))
+			if tools != nil {
+				available := strings.Join(tools, ", ")
+				if available == "" {
+					available = "none"
+				}
+				fmt.Fprintln(out, "tools    ", plain(available))
+			}
 		}
-	case "/model", "/effort", "/fast":
-		lineSetting(ctx, k, strings.TrimPrefix(command, "/"), first, out)
+	case "/mode", "/model", "/effort", "/fast":
+		if scope != "" && scope != "--global" && scope != "--project" {
+			return true, errors.New("usage: " + command + " <value> [--project|--global]")
+		}
+		return true, in.lineSetting(ctx, k, strings.TrimPrefix(command, "/"), first, scope, out)
 	case "/provider":
-		in.lineProvider(ctx, k, k.Config, arg, out)
+		return true, in.lineProvider(ctx, k, k.Config, arg, out)
 	case "/login":
-		in.lineSignIn(ctx, k, k.Config, first, out)
+		return true, in.lineSignIn(ctx, k, k.Config, first, out)
 	case "/logout", "/usage":
-		if err := replSubscription(ctx, k.Config, strings.TrimPrefix(command, "/"), first, out); err != nil {
-			fmt.Fprintln(out, ada.Redact(err.Error()))
+		if scope != "" {
+			return true, errors.New("usage: " + command + " [provider]")
 		}
+		return true, replSubscription(ctx, k.Config, strings.TrimPrefix(command, "/"), first, out)
 	default:
 		handled, err := sessionCommand(ctx, k, id, command, arg, out)
-		if err != nil {
-			fmt.Fprintln(out, ada.Redact(err.Error()))
-		}
-		if (command == "/resume" || command == "/fork" || command == "/clone") && err == nil {
+		if (command == "/fork" || command == "/clone") && err == nil {
 			k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
 		}
-		return handled
+		return handled, err
 	}
-	return true
+	return true, nil
 }
 
-func lineSetting(ctx context.Context, k *ada.Kernel, key, value string, out io.Writer) {
+func (in loginInput) lineSetting(ctx context.Context, k *ada.Kernel, key, value, scope string, out io.Writer) error {
 	var confirmation string
 	switch key {
+	case "mode":
+		cfg, _, err := k.EffectiveConfig(ctx, k.CWD, k.Config)
+		if err != nil {
+			return err
+		}
+		if value == "" {
+			fmt.Fprintln(out, "permission mode: "+cfg.PermissionMode)
+			return nil
+		}
+		mode := ada.ParsePermissionMode(value)
+		if mode == "" {
+			return errors.New(modeUsage)
+		}
+		if cfg.PermissionMode == "read-only" && mode != "read-only" {
+			return errors.New("this session is read-only")
+		}
+		k.Config.PermissionMode = mode
+		k.SetLivePermissionMode(mode)
+		key, value = "permission_mode", mode
+		confirmation = "permission mode → " + mode
 	case "model":
 		if value == "" {
 			cfg := lineModelConfig(k.Config)
 			meta := ada.ModelDetails(cfg, cfg.Model)
 			fmt.Fprintf(out, "%s · %s · %s · context %d · max out %d%s\n",
 				cfg.Model, meta.API, meta.BaseURL, meta.Context, meta.MaxOutput, reasoningLabel(meta))
-			return
+			return nil
 		}
 		meta, err := k.Config.SetModel(ctx, value)
 		if err != nil {
-			fmt.Fprintln(out, plain(ada.Redact(err.Error())))
-			return
+			return err
 		}
 		value = k.Config.Model
 		confirmation = modelConfirmation(value, meta)
@@ -186,21 +325,19 @@ func lineSetting(ctx context.Context, k *ada.Kernel, key, value string, out io.W
 				effort = "(this model does not reason)"
 			}
 			fmt.Fprintln(out, "effort: "+effort)
-			return
+			return nil
 		}
 		if !ada.ValidEffort(value) {
-			fmt.Fprintln(out, effortUsage)
-			return
+			return errors.New(effortUsage)
 		}
 		k.Config.Effort = value
 		confirmation = effortConfirmation(k.Config.Model, meta, value)
 	case "fast":
 		if value != "" && value != "on" && value != "off" {
-			fmt.Fprintln(out, fastUsage)
-			return
+			return errors.New(fastUsage)
 		}
 		on := value == "on" || value == "" && !k.Config.FastMode()
-		k.Config.Fast = on
+		k.Config.Fast = new(on)
 		value = "off"
 		if on {
 			value = "on"
@@ -208,7 +345,24 @@ func lineSetting(ctx context.Context, k *ada.Kernel, key, value string, out io.W
 		confirmation = fastConfirmation(k.Config.Model, ada.ModelDetails(k.Config.WithModelCatalog(), k.Config.Model), on)
 	}
 	k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
-	fmt.Fprintln(out, confirmation+saveSetting(k.CWD, key, value))
+	if scope == "" {
+		fmt.Fprintln(out, confirmation+" · this session")
+		return nil
+	}
+	cwd := ""
+	if scope == "--project" {
+		cwd = k.CWD
+	}
+	path, err := ada.SaveSettingPath(cwd, key, value)
+	if err != nil {
+		message := "cannot write the config file"
+		if errors.Is(err, ada.ErrSettingNotObject) {
+			message = "the config file is not a JSON object"
+		}
+		return errors.New(confirmation + " · this session only · " + message)
+	}
+	fmt.Fprintln(out, confirmation+" · saved to "+homePath(path))
+	return nil
 }
 
 func lineModelConfig(cfg ada.Config) ada.Config {
@@ -219,7 +373,7 @@ func lineModelConfig(cfg ada.Config) ada.Config {
 	return cfg
 }
 
-func (in loginInput) lineSignIn(ctx context.Context, k *ada.Kernel, cfg ada.Config, arg string, out io.Writer) {
+func (in loginInput) lineSignIn(ctx context.Context, k *ada.Kernel, cfg ada.Config, arg string, out io.Writer) error {
 	provider := replLoginProvider(cfg.Model, arg)
 	if arg == "" {
 		arg, _ = ada.SplitModel(cfg.Model)
@@ -228,24 +382,24 @@ func (in loginInput) lineSignIn(ctx context.Context, k *ada.Kernel, cfg ada.Conf
 		provider = arg
 	}
 	if provider == "" {
-		fmt.Fprintln(out, replLoginUsage)
-		return
+		return errors.New(replLoginUsage)
 	}
 	if cfg.ExternalProvider(provider) || ada.IsGatewayLogin(provider) {
 		if err := signInError(provider, in.gateway(ctx, cfg, provider, out)); err != nil {
-			fmt.Fprintln(out, err)
+			return err
 		}
-		return
+		return in.chooseModel(ctx, k, provider, out)
 	}
 	finish := k.BeginNotificationWork()
 	defer finish()
 	notice := func(message string) { printNotice(out, ada.Update{Text: message}) }
 	if err := signInError(provider, ada.SignInInteractive(ctx, cfg, provider, out, notice)); err != nil {
-		notice(err.Error())
+		return err
 	}
+	return in.chooseModel(ctx, k, provider, out)
 }
 
-func (in loginInput) lineProvider(ctx context.Context, k *ada.Kernel, cfg ada.Config, id string, out io.Writer) {
+func (in loginInput) lineProvider(ctx context.Context, k *ada.Kernel, cfg ada.Config, id string, out io.Writer) error {
 	if id == "" {
 		current, _ := ada.SplitModel(cfg.Model)
 		p, _ := ada.ProviderStatus(cfg, current)
@@ -257,16 +411,20 @@ func (in loginInput) lineProvider(ctx context.Context, k *ada.Kernel, cfg ada.Co
 			fmt.Fprintf(out, "provider: %s · not connected\n", current)
 		}
 		fmt.Fprintln(out, "use /provider <name> to check another provider")
-		return
+		return nil
 	}
 	p, message := providerSelection(cfg, id)
 	if message != "" {
+		if p.ID == "" || p.CredentialError != nil {
+			return errors.New(message)
+		}
 		fmt.Fprintln(out, message)
 	} else if ada.SubscriptionID(p.ID) != "" {
-		in.lineSignIn(ctx, k, cfg, p.ID, out)
+		return in.lineSignIn(ctx, k, cfg, p.ID, out)
 	} else {
 		fmt.Fprintf(out, "run `ada secret set %s` to store its API key (reads stdin)\n", p.ID)
 	}
+	return nil
 }
 
 func providerSelection(cfg ada.Config, arg string) (ada.ProviderInfo, string) {
@@ -322,7 +480,7 @@ func terminalPrompt(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt)
 	return k.Prompt(ctx, id, p)
 }
 
-func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string, approve ada.Approve) {
+func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string, approve ada.Approve) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	finished := false
@@ -333,7 +491,7 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string,
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if !finished && !update.BeforeTurnStart {
+		if !finished && !update.BeforeTurnStart && (update.Kind != "error" || update.ParentSessionID != "") {
 			c.emit(update)
 		} else if update.Kind == "notice" {
 			printNotice(c.activity, update)
@@ -353,6 +511,7 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string,
 	}
 	model := lineModelConfig(k.Config).Model
 	fmt.Fprintf(c.activity, "\x1b[2m%s\x1b[0m\n\n", turnSummary(model, result, time.Since(started)))
+	return err
 }
 
 func turnSummary(model string, r ada.Result, elapsed time.Duration) string {
@@ -496,18 +655,8 @@ func (c *lineClient) agentActivity(u ada.Update) {
 }
 
 func lineLabel(text string, limit int) string {
-	return clipLine(plain(text), limit)
-}
-
-func clipLine(text string, limit int) string {
-	text, _, _ = strings.Cut(text, "\n")
-	if len(text) <= limit {
-		return text
-	}
-	for limit > 0 && !utf8.RuneStart(text[limit]) {
-		limit--
-	}
-	return text[:limit]
+	text, _, _ = strings.Cut(plain(text), "\n")
+	return ansi.Truncate(text, limit, "")
 }
 
 func sessionCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg string, out io.Writer) (bool, error) {
@@ -531,22 +680,6 @@ func sessionCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg
 		return true, k.ShellStatus("", arg, out)
 	case "/reload":
 		return true, k.ReloadPlugins(ctx, *id, out)
-	case "/resume":
-		ref, _ := splitCommand(arg)
-		if ref == "" {
-			fmt.Fprintln(out, "usage: /resume <session>  (run ada sessions to list IDs)")
-			return true, nil
-		}
-		session, err := k.Store.Session(ref)
-		if errors.Is(err, ada.ErrNotFound) {
-			return true, fmt.Errorf("no session %s", plain(ref))
-		}
-		if err != nil {
-			return true, err
-		}
-		*id = session.ID
-		k.ResumeModel(ctx, session.ID, &k.Config)
-		fmt.Fprintf(out, "resumed %s · %d events · %s · %s\n", session.ID, session.Events, lineLabel(session.Title, 60), k.Config.Model)
 	case "/fork", "/clone":
 		if *id == "" {
 			return true, errors.New("no session yet")
@@ -570,17 +703,21 @@ func sessionCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg
 		if *id == "" {
 			return true, errors.New("no session yet")
 		}
-		return true, printTree(k.Store, *id, out)
+		return true, printTree(k.Store, k.CWD, *id, out)
 	case "/rewind":
 		if *id == "" {
 			return true, errors.New("usage: /rewind <event-id> [--no-files] [--force]")
 		}
 		args := strings.FieldsFunc(arg, func(r rune) bool { return strings.ContainsRune(terminalWhitespace, r) })
-		target, files, force := rewindOptions(args)
-		if target == "" {
-			fmt.Fprintln(out, "usage: /rewind <event-id> [--no-files] [--force]")
-			return true, nil
+		var opt options
+		cmd := opt.rewindCommand()
+		if err := cmd.ParseFlags(args); err != nil {
+			return true, err
 		}
+		if cmd.ValidateArgs(cmd.Flags().Args()) != nil {
+			return true, errors.New("usage: /rewind <event-id> [--no-files] [--force]")
+		}
+		target := cmd.Flags().Arg(0)
 		event, err := k.Store.ResolveEvent(target)
 		if errors.Is(err, ada.ErrNotFound) || err == nil && event.Session != *id {
 			return true, fmt.Errorf("no event %s in this session", target)
@@ -588,7 +725,7 @@ func sessionCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg
 		if err != nil {
 			return true, err
 		}
-		result, err := k.Rewind(*id, event.ID, files, force)
+		result, err := k.Rewind(*id, event.ID, !opt.noFiles, opt.force)
 		if err != nil {
 			return true, err
 		}
@@ -618,17 +755,6 @@ func homePath(path string) string {
 		}
 	}
 	return path
-}
-
-func saveSetting(cwd, key string, value any) string {
-	path, err := ada.SaveSettingPath(cwd, key, value)
-	if err != nil {
-		if errors.Is(err, ada.ErrSettingNotObject) {
-			return " · not saved: the config file is not a JSON object"
-		}
-		return " · not saved: cannot write the config file"
-	}
-	return " · saved to " + homePath(path)
 }
 
 func splitCommand(line string) (string, string) {
@@ -720,7 +846,7 @@ func replHelp(commands []ada.Command) string {
 			case cmd.Source != "built-in" && cmd.Source != "builtin":
 				description = lineLabel(description, 100)
 			}
-			padding := strings.Repeat(" ", max(0, 28-len(label)))
+			padding := strings.Repeat(" ", max(0, 28-ansi.StringWidth(label)))
 			fmt.Fprintf(&b, "  %s%s%s%s %s\n", terminalAccent, label, padding, terminalReset, description)
 		}
 	}

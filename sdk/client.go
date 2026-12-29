@@ -88,9 +88,6 @@ func New(ctx context.Context, o Options) (*Client, error) {
 	if o.Binary == "" {
 		o.Binary = "ada"
 	}
-	if o.Mode == "" {
-		o.Mode = "ask"
-	}
 	cwd, err := filepath.Abs(o.CWD)
 	if err != nil {
 		return nil, err

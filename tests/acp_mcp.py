@@ -1,4 +1,4 @@
-"""Drives `ada rpc` with MCP servers from the client (ACP mcpServers): the
+"""Drives `ada acp` with MCP servers from the client (ACP mcpServers): the
 capability, a stdio and an HTTP server whose credentials stay out of the
 updates and the model context, a stdio server running in the session's
 cwd, servers kept to the session that was given them, a second session and
@@ -24,7 +24,7 @@ for _ in range(50):
     except OSError:
         time.sleep(0.1)
 
-p = subprocess.Popen([ada, "rpc"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+p = subprocess.Popen([ada, "acp"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
 nid = 0
 raw = []      # every line ada wrote
 updates = []  # (sessionId, update)
@@ -155,7 +155,7 @@ print("rejected:", [call("session/new", {"cwd": cwd, "mcpServers": b}).get("erro
 p.stdin.close(); p.wait(timeout=10)
 
 # ACP v1: stdio servers have no type; the prompt answers when the turn ends
-p = subprocess.Popen([ada, "rpc"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+p = subprocess.Popen([ada, "acp"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
 raw, updates = [], []
 r = call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
 print("v1 mcp capability:", r["result"]["agentCapabilities"]["mcpCapabilities"])
@@ -195,7 +195,7 @@ def verify_http_reuse(version):
         for text in ("first", "second", "remaining", "reopened", "different")
     ))
     env = dict(os.environ, ADA_DB=str(mock.with_suffix(".db")), ADA_MOCK_SCRIPT=str(mock), ADA_MOCK_RECORD="")
-    p = subprocess.Popen([ada, "rpc"], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+    p = subprocess.Popen([ada, "acp"], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
     raw, updates = [], []
     definition = {"type": "http", "name": "shared", "url": f"http://127.0.0.1:{port}/sse"}
     tags = ["fixture-first-tag", "fixture-second-tag", "fixture-third-tag"]
@@ -262,7 +262,7 @@ def verify_stdio_env_reuse(version):
     mock = workspace / "mock.jsonl"
     mock.write_text('{"tool":"mcp__ordered__whoami","input":{}}\n{"text":"Finished."}\n')
     env = dict(os.environ, ADA_DB=str(workspace / "sessions.db"), ADA_MOCK_SCRIPT=str(mock), ADA_MOCK_RECORD="")
-    p = subprocess.Popen([ada, "rpc"], cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+    p = subprocess.Popen([ada, "acp"], cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
     raw, updates = [], []
     definition = {"name": "ordered", "command": sys.executable,
                   "args": ["-I", os.path.join(root, "tests/fixtures/mcp_echo.py"), f"--start-log={starts}"]}
@@ -355,7 +355,7 @@ def verify_mcp_workspaces(version):
     with open(mock, "w") as f:
         f.write((json.dumps(tool_calls) + '\n{"text":"Workspace checked."}\n') * 11)
     env = dict(os.environ, ADA_DB=os.path.join(cwd, f"workspace-{version}.db"), ADA_MOCK_SCRIPT=mock, ADA_MOCK_RECORD="")
-    p = subprocess.Popen([ada, "rpc"], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+    p = subprocess.Popen([ada, "acp"], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
     raw, updates = [], []
     definition = echo if version == 2 else v1echo
     method = "session/resume" if version == 2 else "session/load"
@@ -442,7 +442,7 @@ def verify_live_replacement(version):
     (config / "config.json").write_text('{"titles":false,"permission_mode":"yolo"}')
     env = dict(os.environ, XDG_CONFIG_HOME=str(config.parent), ADA_DB=str(workspace / "sessions.db"),
                ADA_MOCK_SCRIPT=str(mock), ADA_MOCK_RECORD=str(recording))
-    p = subprocess.Popen([ada, "rpc"], cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    p = subprocess.Popen([ada, "acp"], cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     raw, updates = [], []
     definition = echo if version == 2 else v1echo
     tokens = ["previous-live-fixture-secret", "replacement-live-fixture-secret"]
@@ -516,7 +516,7 @@ config.mkdir(parents=True)
 (broken / ".ada").mkdir(parents=True)
 (broken / ".ada" / "mcp.json").write_text("{ malformed")
 (config / "config.json").write_text('{"titles":false,"permission_mode":"yolo"}')
-(config / "mcp.json").write_text(json.dumps({"mcpServers": {"shared": {
+(config / "mcp.json").write_text(json.dumps({"servers": {"shared": {
     "command": sys.executable, "args": ["-I", os.path.join(root, "tests/fixtures/mcp_echo.py")],
 }}}))
 mock = workspace / "mock.jsonl"
@@ -527,7 +527,7 @@ mock.write_text(
 )
 env = dict(os.environ, XDG_CONFIG_HOME=str(config.parent), ADA_DB=str(workspace / "sessions.db"),
            ADA_MOCK_SCRIPT=str(mock), ADA_MOCK_RECORD="")
-p = subprocess.Popen([ada, "rpc"], cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+p = subprocess.Popen([ada, "acp"], cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 raw, updates = [], []
 try:
     assert "result" in call("initialize", {"protocolVersion": 1, "clientCapabilities": {"session": {"notices": {}}}})

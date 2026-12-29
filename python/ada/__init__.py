@@ -18,7 +18,7 @@ async def _invoke(callback, *args):
 
 
 class Ada:
-    def __init__(self, *, binary="ada", cwd=".", env=None, mode="ask", model=None,
+    def __init__(self, *, binary="ada", cwd=".", env=None, mode=None, model=None,
                  save=True, on_permission=None, on_question=None, tools=None, workspaces=()):
         self.cwd = Path(cwd).resolve()
         self.model, self.mode = model, mode

@@ -1,277 +1,446 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
 	ada "github.com/miantiao-me/ada/src"
-)
-
-var usage = `ada — a headless agent for the CLI and ACP
-
-usage:
-  ada [flags]                      read prompts one line at a time
-  ada [flags] -p "prompt"          one-shot: run a turn, print the answer, exit
-  ada [flags] --prompt-file <path> one-shot: read the prompt from a file (or - for stdin)
-        [--output-format text|json|stream-json] [--file file ...] [--image file ...]
-  ada export <session> [markdown|json|html]
-  ada --recover -s <session>       continue an interrupted task at a safe boundary
-  ada sessions [--live]            list recent or live sessions
-  ada waits [--json]               show saved tasks waiting for time or input
-  ada fork <session> [event]       copy a conversation up to an event
-  ada clone <session>              copy all conversation branches
-  ada log [session]                show a session's event tree (● on head path, ◉ head)
-  ada rewind <event> [-s session] [--no-files] [--force]
-                                  move the head to an earlier event and restore the files
-                                  ada wrote since (next turn branches)
-  ada checkpoint export <session> [file]
-  ada checkpoint import <file>     restore a session exported elsewhere
-  ada replay <session> [--plugin a.js ...] [--vs b.js ...] [--deep]
-                                  re-run a recorded session against other plugins
-  ada serve [port|loopback:port]   authenticated ACP over HTTP and SSE (default ` + defaultServeAddress + `)
-  ada trust [list|revoke]          manage project plugin and MCP trust
-  ada acp                          ACP v1/v2 over stdio for editors and automation
-  ada secret set <name>            store a secret in the OS keychain (reads stdin)
-  ada mcp list|login|logout [server]
-                                  MCP servers and their status; OAuth login for HTTP servers
-  ada login [` + subscriptionOptions + `]    sign in to a subscription or gateway
-  ada logout <` + subscriptionOptions + `>   remove a saved sign-in
-  ada usage [` + subscriptionOptions + `] [--json]  usage, limits and balances
-  ada models [query] [--refresh]   list models (built-in + ada's catalog); --refresh re-downloads
-  ada doctor [area ...] [--deep]   check models, mcp, plugins, skills, sandbox, sessions, runtime
-                                  --deep also connects to servers and runs plugins
-  add --json to doctor, sessions, log, models or mcp list for structured output
-  ada update [--check]             update Ada or show the package manager command
-
-flags:
-      --licenses       list bundled license names
-  -s, --session <id>   resume a session          -c, --continue   resume the latest session
-      --no-save        ephemeral session: in-memory store, nothing saved to disk
-      --prompt-file <p> read one-shot prompt from a file (or - for stdin)
-  -y, --yes            auto mode: a reviewer model approves or blocks risky calls
-      --yolo           approve every call, unreviewed
-      --read-only      deny writes, shell and MCP
-  -m, --model <ref>    provider/model (default ` + ada.DefaultModel + `), e.g.
-                       openai/gpt-6.2-sol, google/gemini-pro-latest, opencode/claude-opus-5-5
-      --effort <lvl>   low|medium|high|xhigh|max (default high)
-      --fast           faster output at premium pricing on supported models
-      --no-net         deny outbound network to shell / MCP children
-      --sandbox <m>    on|require|off (default off)
-      --write-root <d> extra writable root (repeatable)
-      --plugin <file>  load a plugin (repeatable); --no-plugins skips external scripts
-      --profile <name> use an agent profile for the task
-      --steer-stdin    read guidance from stdin, one line at a time during -p
-      --schema <json>  require a JSON answer matching this schema
-      --workspace <dir> add another writable workspace (repeatable)
-      --max-tools N    limit tool calls per task
-      --max-steps N    limit model steps per task
-      --token-budget N limit total tokens per task
-      --timeout-ms N   set a task deadline
-      --budget-usd N   limit task cost in USD
-      --db <path>      event store (default ~/.local/share/ada/ada.db)
-`
-
-type promptSource uint8
-
-const (
-	inlinePrompt promptSource = 1 << iota
-	filePrompt
+	"github.com/spf13/cobra"
 )
 
 type options struct {
+	defaults                                *ada.Config
+	interactive, inline                     bool
 	steerStdin                              bool
 	recover                                 bool
 	command                                 string
 	args                                    []string
 	session                                 string
 	prompt                                  string
-	source                                  promptSource
+	promptFile, help                        string
+	all, refresh, live, deep, check         bool
+	device, noFiles, force                  bool
+	vs                                      []string
+	scopes                                  string
 	output                                  string
 	db                                      string
 	noSave, continuing, noPlugins, modelSet bool
 	plugins, files, images                  []string
+	model, effort, mode, sandbox            string
+	fast, noNet                             bool
+	workspaces, writeRoots                  []string
+	task                                    ada.TaskOptions
 }
 
-func parse(args []string, c *ada.Config) (options, error) {
-	var task ada.TaskOptions
-	var sessionSet, dbSet bool
-	o := options{output: "text", db: ada.DefaultDB(), modelSet: os.Getenv("ADA_MODEL") != ""}
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		var err error
-		value := func() string {
-			i++
-			if i == len(args) {
-				err = fmt.Errorf("%s needs a value", arg)
-				return ""
-			}
-			return args[i]
+func (o options) config(cwd string) (ada.Config, error) {
+	c, err := ada.LoadCLIConfig(cwd)
+	if err != nil {
+		return c, err
+	}
+	c.Model = cmp.Or(o.model, c.Model)
+	c.Effort = cmp.Or(o.effort, c.Effort)
+	c.Sandbox = cmp.Or(o.sandbox, c.Sandbox)
+	c.PermissionMode = cmp.Or(o.mode, c.PermissionMode)
+	if o.fast {
+		c.Fast = new(true)
+	}
+	c.Network = c.Network && !o.noNet
+	c.Task = o.task.WithDefaults(c.Task)
+	c.SkipProviderScripts = o.noPlugins
+	for _, path := range o.workspaces {
+		if path == "" {
+			return c, errors.New("--workspace requires a directory")
 		}
-		switch arg {
-		case "--web":
-			return o, errors.New("unknown option --web")
-		case "-h", "--help":
-			o.command = "help"
-			return o, nil
-		case "-v", "--version":
-			o.command = "version"
-			return o, nil
-		case "-p", "--print":
-			o.source |= inlinePrompt
-			o.prompt = value()
-		case "--prompt-file":
-			o.source |= filePrompt
-			o.prompt = value()
-		case "--output-format":
-			o.output = value()
-			if err == nil && o.output != "text" && o.output != "json" && o.output != "stream-json" {
-				return o, errors.New("--output-format must be text, json or stream-json")
-			}
-		case "-s", "--session":
-			o.session, sessionSet = value(), true
-		case "-m", "--model":
-			c.Model, o.modelSet = value(), true
-		case "--effort":
-			c.Effort = value()
-		case "--sandbox":
-			c.Sandbox = ada.ParseSandboxMode(value())
-			if err == nil && c.Sandbox == "" {
-				return o, errors.New("--sandbox must be on|require|off")
-			}
-		case "--db":
-			o.db, dbSet = value(), true
-		case "--steer-stdin":
-			o.steerStdin = true
-		case "--recover":
-			o.recover = true
-		case "--profile":
-			task.Profile = value()
-		case "--schema":
-			task.Schema = json.RawMessage(value())
-		case "--max-tools", "--max-steps", "--token-budget", "--timeout-ms":
-			v, e := strconv.Atoi(value())
-			if e != nil || v <= 0 {
-				return o, fmt.Errorf("%s requires a positive integer", arg)
-			}
-			switch arg {
-			case "--max-tools":
-				task.MaxTools = v
-			case "--max-steps":
-				task.MaxSteps = v
-			case "--token-budget":
-				task.MaxTokens = v
-			case "--timeout-ms":
-				task.TimeoutMS = v
-			}
-		case "--budget-usd":
-			v, e := strconv.ParseFloat(value(), 64)
-			if e != nil || !(v > 0 && v < 1e15) {
-				return o, errors.New("invalid cost budget")
-			}
-			task.BudgetUSD = v
-		case "--workspace":
-			path := value()
-			if path == "" {
-				return o, errors.New("--workspace requires a directory")
-			}
-			absolute, e := filepath.Abs(path)
-			if e != nil {
-				return o, e
-			}
-			info, e := os.Stat(absolute)
-			if e != nil || !info.IsDir() {
-				return o, fmt.Errorf("invalid workspace %q", path)
-			}
-			c.WriteRoots = append(c.WriteRoots, absolute)
-		case "--write-root":
-			c.WriteRoots = append(c.WriteRoots, value())
-		case "--plugin":
-			o.plugins = append(o.plugins, value())
-		case "--file":
-			o.files = append(o.files, value())
-		case "--image":
-			o.images = append(o.images, value())
-		case "-c", "--continue":
-			o.continuing = true
-		case "--no-save":
-			o.noSave = true
-		case "--no-plugins":
-			o.noPlugins = true
-		case "-y", "--yes":
-			c.PermissionMode = "auto"
-		case "--yolo":
-			c.PermissionMode = "yolo"
-		case "--read-only":
-			c.PermissionMode = "read-only"
-		case "--fast":
-			c.Fast = true
-		case "--no-net":
-			c.Network = false
-		default:
-			if o.command == "" && o.source == 0 && !strings.HasPrefix(arg, "-") {
-				o.command = arg
-			} else {
-				o.args = append(o.args, arg)
-			}
-		}
+		absolute, err := ada.ResolvePath(cwd, path)
 		if err != nil {
-			return o, err
+			return c, err
+		}
+		if info, err := os.Stat(absolute); err != nil || !info.IsDir() {
+			return c, fmt.Errorf("invalid workspace %q", path)
+		}
+		c.WriteRoots = append(c.WriteRoots, absolute)
+	}
+	c.WriteRoots = append(c.WriteRoots, o.writeRoots...)
+	return c, nil
+}
+
+func (o options) restoreSettings(k *ada.Kernel, id string) error {
+	cfg := *o.defaults
+	if err := k.Store.ResumeSettings(id, &cfg); err != nil {
+		return err
+	}
+	cfg.PermissionMode = cmp.Or(o.mode, cfg.PermissionMode)
+	cfg.Effort = cmp.Or(o.effort, cfg.Effort)
+	if o.fast {
+		cfg.Fast = new(true)
+	}
+	k.Config = cfg
+	k.SetLivePermissionMode(cfg.PermissionMode)
+	return nil
+}
+
+func parse(args []string) (options, error) {
+	var o options
+	var help strings.Builder
+	var inline, files, modes, formats []string
+	var version, licenses, auto, yolo, readOnly, structured bool
+	run := func(cmd *cobra.Command, args []string) {
+		o.args = args
+		if cmd.HasParent() {
+			o.command = cmd.Name()
+			if cmd.Parent() != cmd.Root() {
+				o.command, o.args = cmd.Parent().Name(), append([]string{cmd.Name()}, args...)
+			}
 		}
 	}
-	c.Task = task.WithDefaults(c.Task)
-	if o.steerStdin && o.source&inlinePrompt == 0 {
-		return o, errors.New("--steer-stdin requires -p")
+	root := &cobra.Command{
+		Use: "ada [flags] [--] [prompt]", Short: "Run a task or read a complete prompt from stdin",
+		Example: "  ada \"Explain this project\"\n  git diff | ada --read-only --json \"Review this diff\"\n  ada -c \"Run the tests\"\n  ada -- help",
+		Args:    cobra.ArbitraryArgs, Run: run, SilenceErrors: true, SilenceUsage: true,
 	}
-	if o.noSave {
-		if o.continuing {
-			return o, errors.New("--no-save cannot be used with --continue (-c)")
+	root.CompletionOptions.DisableDefaultCmd = true
+	root.SetOut(&help)
+	root.SetErr(&help)
+	root.SetArgs(append([]string{}, args...))
+	f := root.PersistentFlags()
+	f.StringVarP(&o.session, "session", "s", "", "Resume a saved session in its workspace")
+	f.BoolVarP(&o.continuing, "continue", "c", false, "Resume the latest session here")
+	f.BoolVar(&o.noSave, "no-save", false, "Use an in-memory session store")
+	f.StringVar(&o.db, "db", "", "Path to the session database")
+	f.StringVarP(&o.model, "model", "m", "", "Use a provider/model (default "+ada.DefaultModel+")")
+	f.StringVar(&o.effort, "effort", "", "Set reasoning effort (none|minimal|low|medium|high|xhigh|max)")
+	f.BoolVar(&o.fast, "fast", false, "Use premium fast output on supported models")
+	f.StringArrayVar(&modes, "mode", nil, "Set permission `mode` (ask|auto|yolo|read-only)")
+	f.BoolVarP(&auto, "yes", "y", false, "Let a reviewer model approve or block risky calls")
+	f.BoolVar(&yolo, "yolo", false, "Approve every call without review")
+	f.BoolVar(&readOnly, "read-only", false, "Deny writes, shell and MCP")
+	f.BoolVar(&o.noNet, "no-net", false, "Deny outbound network for shell and MCP children")
+	f.StringVar(&o.sandbox, "sandbox", "", "Set sandbox mode (on|require|off)")
+	f.StringArrayVar(&o.writeRoots, "write-root", nil, "Allow writes in an extra `directory` (repeatable)")
+	f.StringArrayVar(&o.workspaces, "workspace", nil, "Add a writable workspace `directory` (repeatable)")
+	f.StringArrayVar(&o.plugins, "plugin", nil, "Load a plugin `file` (repeatable)")
+	f.BoolVar(&o.noPlugins, "no-plugins", false, "Skip external plugins")
+	f.BoolVar(&structured, "json", false, "Print JSON for tasks and supported commands")
+	f.StringArrayVar(&formats, "output-format", nil, "Output `format` (text|json|stream-json)")
+
+	task := root.Flags()
+	task.BoolVarP(&o.interactive, "interactive", "i", false, "Read prompts and slash commands one line at a time")
+	task.BoolVarP(&version, "version", "v", false, "Show the Ada version")
+	task.BoolVar(&licenses, "licenses", false, "List bundled licenses")
+	task.StringArrayVarP(&inline, "print", "p", nil, "Run one `prompt` and print the answer")
+	task.StringArrayVar(&files, "prompt-file", nil, "Read a prompt from a `file` or - for stdin")
+	task.StringArrayVar(&o.files, "file", nil, "Attach a `file` (repeatable)")
+	task.StringArrayVar(&o.images, "image", nil, "Attach an image `file` (repeatable)")
+	task.BoolVar(&o.steerStdin, "steer-stdin", false, "Read guidance from stdin during -p")
+	task.BoolVar(&o.recover, "recover", false, "Continue an interrupted session at a safe boundary")
+
+	o.addCommands(root)
+	cmd, err := root.ExecuteC()
+	if err != nil {
+		if cmd.HasParent() {
+			return o, fmt.Errorf("%w\nusage: %s", err, cmd.UseLine())
 		}
-		if sessionSet {
-			return o, errors.New("--no-save cannot be used with --session (-s)")
-		}
-		if dbSet {
-			return o, errors.New("--no-save cannot be used with --db")
-		}
-		o.db = ":memory:"
+		return o, err
 	}
-	switch o.source {
-	case inlinePrompt | filePrompt:
-		return o, errors.New("cannot use both -p and --prompt-file")
-	case inlinePrompt:
-		if strings.Trim(o.prompt, terminalWhitespace) == "" {
-			return o, errors.New("prompt is empty")
-		}
-	case filePrompt:
-		if o.command != "" || len(o.args) > 0 {
-			return o, errors.New("cannot combine --prompt-file with positional arguments")
-		}
-		if o.prompt == "" {
-			return o, errors.New("--prompt-file needs a path")
-		}
-	}
-	if c.Sandbox != "on" && c.Sandbox != "off" && c.Sandbox != "require" {
-		return o, fmt.Errorf("invalid sandbox mode %s", c.Sandbox)
-	}
-	switch o.command {
-	case "rpc":
-		o.command = "acp"
-	case "serve":
+	switch {
+	case help.Len() > 0:
+		o.command, o.help = "help", help.String()
+		return o, nil
+	case version:
+		o.command = "version"
+		return o, nil
+	case licenses:
+		o.command = "licenses"
+		return o, nil
+	case o.command == "secret" && len(o.args) == 0:
+		return o, errors.New("usage: ada secret set <name> (value is read from stdin)")
+	case o.command == "checkpoint" && len(o.args) == 0:
+		return o, errors.New("usage: ada checkpoint export <session> [file] | ada checkpoint import <file>")
+	case o.command == "serve":
 		addr, err := serveAddress(o.args)
 		if err != nil {
 			return o, err
 		}
 		o.args = []string{addr}
-	case "", "waits", "fork", "clone", "export", "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "acp", "replay", "models", "update", "mcp", "login", "logout", "usage":
-	default:
-		o.source = inlinePrompt
-		o.prompt = strings.Join(append([]string{o.command}, o.args...), " ")
-		o.command = ""
-		o.args = nil
+	}
+	if f.Changed("session") && o.session == "" {
+		return o, errors.New("--session needs an ID")
+	}
+	if f.Changed("model") && o.model == "" {
+		return o, errors.New("--model needs a model ID")
+	}
+	o.modelSet = f.Changed("model") || os.Getenv("ADA_MODEL") != ""
+	if f.Changed("effort") && !ada.ValidEffort(o.effort) {
+		return o, errors.New("--effort must be none|minimal|low|medium|high|xhigh|max")
+	}
+	if f.Changed("sandbox") {
+		o.sandbox = ada.ParseSandboxMode(o.sandbox)
+		if o.sandbox == "" {
+			return o, errors.New("--sandbox must be on|require|off")
+		}
+	}
+	if cmd.Flags().Changed("budget-usd") && !(o.task.BudgetUSD > 0 && o.task.BudgetUSD < 1e15) {
+		return o, errors.New("invalid cost budget")
+	}
+	if auto {
+		modes = append(modes, "auto")
+	}
+	if yolo {
+		modes = append(modes, "yolo")
+	}
+	if readOnly {
+		modes = append(modes, "read-only")
+	}
+	for _, value := range modes {
+		mode := ada.ParsePermissionMode(value)
+		if mode == "" {
+			return o, errors.New("--mode must be ask|auto|yolo|read-only")
+		}
+		if o.mode != "" && o.mode != mode {
+			return o, fmt.Errorf("conflicting permission modes %q and %q", o.mode, mode)
+		}
+		o.mode = mode
+	}
+	if structured {
+		formats = append(formats, "json")
+	}
+	for _, format := range formats {
+		if format != "text" && format != "json" && format != "stream-json" {
+			return o, errors.New("--output-format must be text, json or stream-json")
+		}
+		if o.output != "" && o.output != format {
+			return o, errors.New("conflicting output formats")
+		}
+		o.output = format
+	}
+	o.output = cmp.Or(o.output, "text")
+	if o.continuing && o.session != "" {
+		return o, errors.New("cannot use both --session and --continue")
+	}
+	if o.steerStdin && len(inline) == 0 {
+		return o, errors.New("--steer-stdin requires -p")
+	}
+	if !f.Changed("db") {
+		o.db = ada.DefaultDB()
+	}
+	if o.noSave {
+		switch {
+		case o.continuing:
+			return o, errors.New("--no-save cannot be used with --continue (-c)")
+		case o.session != "":
+			return o, errors.New("--no-save cannot be used with --session (-s)")
+		case f.Changed("db"):
+			return o, errors.New("--no-save cannot be used with --db")
+		}
+		o.db = ":memory:"
+	}
+	if cmd == root {
+		err := o.setPrompt(root, inline, files)
+		return o, err
+	}
+	if o.output != "text" {
+		if o.output == "stream-json" {
+			return o, errors.New("use --json for management commands")
+		}
+		switch o.command {
+		case "waits", "doctor", "models", "sessions", "log", "usage":
+		case "export":
+			if len(o.args) > 1 && o.args[1] != "json" {
+				return o, errors.New("conflicting output formats")
+			}
+		case "mcp":
+			if len(o.args) != 0 && o.args[0] != "list" {
+				return o, errors.New("usage: ada mcp list [--json]")
+			}
+		default:
+			return o, fmt.Errorf("%s does not support JSON output", o.command)
+		}
 	}
 	return o, nil
+}
+
+func (o *options) taskFlags(cmd *cobra.Command) {
+	task := cmd.Flags()
+	task.StringVar(&o.task.Profile, "profile", "", "Use an agent profile")
+	task.Func("schema", "Require an answer matching this JSON `schema`", func(s string) error {
+		o.task.Schema = json.RawMessage(s)
+		return nil
+	})
+	limit := func(dst *int) func(string) error {
+		return func(value string) error {
+			n, err := strconv.Atoi(value)
+			if err != nil || n <= 0 {
+				return errors.New("expected a positive integer")
+			}
+			*dst = n
+			return nil
+		}
+	}
+	task.Func("max-tools", "Limit tool calls per task to `N`", limit(&o.task.MaxTools))
+	task.Func("max-steps", "Limit model steps per task to `N`", limit(&o.task.MaxSteps))
+	task.Func("token-budget", "Limit total tokens per task to `N`", limit(&o.task.MaxTokens))
+	task.Func("timeout-ms", "Set a deadline of `N` milliseconds", limit(&o.task.TimeoutMS))
+	task.Float64Var(&o.task.BudgetUSD, "budget-usd", 0, "Limit task cost in USD")
+}
+
+func (o *options) addCommands(root *cobra.Command) {
+	root.AddGroup(
+		&cobra.Group{ID: "tasks", Title: "Tasks"},
+		&cobra.Group{ID: "sessions", Title: "Sessions"},
+		&cobra.Group{ID: "providers", Title: "Models and accounts"},
+		&cobra.Group{ID: "integrations", Title: "Extensions and integrations"},
+		&cobra.Group{ID: "system", Title: "Diagnostics and updates"},
+	)
+	root.SetHelpCommandGroupID("system")
+	group := "system"
+	add := func(parent *cobra.Command, use, desc string, args cobra.PositionalArgs) *cobra.Command {
+		cmd := &cobra.Command{Use: use, Short: desc, Args: args, Run: root.Run}
+		if parent == root {
+			cmd.GroupID = group
+		}
+		parent.AddCommand(cmd)
+		return cmd
+	}
+	add(root, "version", "Show the Ada version", cobra.NoArgs)
+	group = "integrations"
+	add(root, "trust [list|revoke]", "Manage trust for project plugins, MCP servers and allow rules", cobra.MaximumNArgs(1))
+	serve := add(root, "serve [port|loopback:port]", "Serve ACP over HTTP and SSE (default "+defaultServeAddress+")", cobra.MaximumNArgs(1))
+	acp := add(root, "acp", "Serve ACP over stdio", cobra.NoArgs)
+	for _, cmd := range []*cobra.Command{root, acp, serve} {
+		o.taskFlags(cmd)
+	}
+	group = "system"
+	add(root, "update", "Update Ada or show the package manager command", cobra.NoArgs).Flags().BoolVar(&o.check, "check", false, "Only check for updates")
+	group = "providers"
+	secret := add(root, "secret", "Manage secrets", cobra.NoArgs)
+	add(secret, "set <name>", "Store a secret from stdin", cobra.ExactArgs(1))
+	login := add(root, "login [provider]", "Show saved sign-ins or sign in to a provider", cobra.MaximumNArgs(1))
+	login.Flags().BoolVar(&o.device, "device", false, "Sign in from another device")
+	login.SetHelpFunc(func(cmd *cobra.Command, _ []string) { cmd.Print(subscriptionUsageText) })
+	// ACP v1 clients append terminal auth arguments to the agent command.
+	add(acp, login.Use, login.Short, login.Args).Run = func(_ *cobra.Command, args []string) { root.Run(login, args) }
+	add(root, "logout [provider]", "List accounts or remove a named sign-in", cobra.MaximumNArgs(1))
+	add(root, "usage [provider]", "Show usage, limits and balances", cobra.MaximumNArgs(1))
+	models := add(root, "models [query]", "List available models", cobra.MaximumNArgs(1))
+	models.Flags().BoolVar(&o.all, "all", false, "Include disconnected providers")
+	models.Flags().BoolVar(&o.refresh, "refresh", false, "Refresh the model catalog")
+	group = "system"
+	add(root, "doctor [area ...]", "Check models, MCP, plugins, skills, sandbox, sessions and runtime", cobra.ArbitraryArgs).Flags().BoolVar(&o.deep, "deep", false, "Connect to servers and run plugins")
+
+	group = "sessions"
+	sessions := add(root, "sessions", "List recent conversations in this workspace", cobra.NoArgs)
+	sessions.Flags().BoolVar(&o.live, "live", false, "Only show live sessions")
+	sessions.Flags().BoolVar(&o.all, "all", false, "Include every workspace")
+	add(root, "waits", "Show tasks waiting for time or input", cobra.NoArgs).GroupID = "tasks"
+	add(root, "log [session]", "Show a session's event tree", cobra.MaximumNArgs(1)).Flags().BoolVar(&o.all, "all", false, "Use the latest session across workspaces")
+	add(root, "fork <session> [event]", "Copy a conversation up to an event", cobra.RangeArgs(1, 2))
+	add(root, "clone <session>", "Copy all conversation branches", cobra.ExactArgs(1))
+	add(root, "export <session> [markdown|json|html]", "Export a conversation", cobra.RangeArgs(1, 2))
+	rewind := o.rewindCommand()
+	rewind.GroupID = group
+	rewind.Run = root.Run
+	root.AddCommand(rewind)
+	checkpoint := add(root, "checkpoint", "Save or restore a complete session", cobra.NoArgs)
+	add(checkpoint, "export <session> [file]", "Save a session", cobra.RangeArgs(1, 2))
+	add(checkpoint, "import <file>", "Restore a saved session", cobra.ExactArgs(1))
+	replay := add(root, "replay <session>", "Replay a recorded session against other plugins", cobra.ExactArgs(1))
+	replay.GroupID = "tasks"
+	replay.Flags().StringArrayVar(&o.vs, "vs", nil, "Compare with a plugin `file` (repeatable)")
+	replay.Flags().BoolVar(&o.deep, "deep", false, "Replay sub-agents too")
+
+	group = "integrations"
+	mcp := add(root, "mcp", "Manage MCP servers and resources", cobra.NoArgs)
+	add(mcp, "list", "List servers", cobra.NoArgs)
+	add(mcp, "logout <server>", "Forget OAuth tokens", cobra.ExactArgs(1))
+	add(mcp, "resources [server]", "List resources", cobra.MaximumNArgs(1))
+	add(mcp, "read <server> <uri>", "Read a resource", cobra.ExactArgs(2))
+	add(mcp, "prompts", "List prompts", cobra.NoArgs)
+	add(mcp, "prompt <server> <name> [arg=value ...]", "Expand a prompt", cobra.MatchAll(cobra.MinimumNArgs(2), func(_ *cobra.Command, args []string) error {
+		for _, arg := range args[2:] {
+			if name, _, ok := strings.Cut(arg, "="); !ok || name == "" {
+				return errors.New("expected a named argument (arg=value)")
+			}
+		}
+		return nil
+	}))
+	mcpLogin := add(mcp, "login <server>", "Authorize an HTTP server", cobra.ExactArgs(1))
+	mcpLogin.Long = "Authorize an HTTP server in a browser. Set ADA_NO_BROWSER=1 to print the URL instead."
+	mcpLogin.Flags().StringVar(&o.scopes, "scope", "", "Space-separated OAuth scopes")
+	add(mcp, "help", "Show MCP commands", cobra.NoArgs).Run = func(*cobra.Command, []string) { _ = mcp.Help() }
+}
+
+func (o *options) rewindCommand() *cobra.Command {
+	cmd := &cobra.Command{Use: "rewind <event>", Short: "Return to an earlier event and restore files", Args: cobra.ExactArgs(1)}
+	cmd.Flags().BoolVar(&o.noFiles, "no-files", false, "Leave files unchanged")
+	cmd.Flags().BoolVar(&o.force, "force", false, "Overwrite conflicting changes")
+	return cmd
+}
+
+func (o *options) setPrompt(cmd *cobra.Command, inline, files []string) error {
+	switch {
+	case o.interactive && (o.recover || o.output != "text" || len(o.args)+len(inline)+len(files)+len(o.files)+len(o.images) != 0):
+		return errors.New("--interactive cannot be combined with one-shot input or structured output")
+	case o.recover && o.session == "" && !o.continuing,
+		o.recover && (len(o.args)+len(inline)+len(files)+len(o.files)+len(o.images) != 0):
+		return errors.New("--recover requires a saved session without new input")
+	case len(inline) > 0 && len(files) > 0:
+		return errors.New("cannot use both -p and --prompt-file")
+	case len(inline) > 1 || len(files) > 1:
+		return errors.New("provide only one prompt")
+	case len(inline) > 0:
+		if len(o.args) != 0 {
+			return errors.New("cannot combine -p with positional arguments")
+		}
+		o.prompt, o.inline = inline[0], true
+	case len(files) > 0:
+		if len(o.args) != 0 {
+			return errors.New("cannot combine --prompt-file with positional arguments")
+		}
+		if files[0] == "" {
+			return errors.New("--prompt-file needs a path")
+		}
+		o.promptFile = files[0]
+	case len(o.args) > 0:
+		if len(o.args) == 1 && cmd.ArgsLenAtDash() != 0 {
+			if name := suggestedCommand(cmd, o.args[0]); name != "" {
+				return fmt.Errorf("unknown command %q, did you mean %q? Use -p for a literal prompt", o.args[0], name)
+			}
+		}
+		o.prompt = strings.Join(o.args, " ")
+	case cmd.ArgsLenAtDash() == 0:
+		return errors.New("use ada -- <prompt> for a literal prompt")
+	default:
+		return nil
+	}
+	if o.promptFile == "" && strings.Trim(o.prompt, terminalWhitespace) == "" {
+		return errors.New("prompt is empty")
+	}
+	return nil
+}
+
+// A positional argument can be prose. Keep Cobra's suggestions to close matches.
+func suggestedCommand(root *cobra.Command, word string) string {
+	if len(word) < 4 || len(word) > len("checkpoint")+1 || strings.ContainsAny(word, " \t\n") {
+		return ""
+	}
+	root.SuggestionsMinimumDistance = 1
+	for _, name := range root.SuggestionsFor(word) {
+		if len(name) >= 3 && len(name) <= len(word)+1 {
+			return name
+		}
+	}
+	if len(word) >= 5 {
+		root.SuggestionsMinimumDistance = 2
+		for _, name := range root.SuggestionsFor(word) {
+			if len(name) == len(word) && (word[:2] == name[:2] || word[len(word)-2:] == name[len(name)-2:]) {
+				return name
+			}
+		}
+	}
+	return ""
 }

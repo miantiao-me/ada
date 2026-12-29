@@ -128,7 +128,13 @@ func TestDeleteStoredProviderKeyAcrossBothStores(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			keyring.MockInit()
-			if err := keyring.Set("ada:openai", "ada", "fixture-native"); err != nil {
+			if err := keyring.Set("ada:openai", "ada", "unrelated"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := (secretReader{}).get("openai"); !errors.Is(err, keyring.ErrNotFound) {
+				t.Fatal("read a credential outside the ada service")
+			}
+			if err := keyring.Set("ada", "openai", "fixture-native"); err != nil {
 				t.Fatal(err)
 			}
 			env := environment{"XDG_DATA_HOME": t.TempDir()}
@@ -146,7 +152,10 @@ func TestDeleteStoredProviderKeyAcrossBothStores(t *testing.T) {
 			if data, err := os.ReadFile(path); err != nil || string(data) != tc.remaining {
 				t.Fatalf("unexpected fallback after deletion, read error: %v", err)
 			}
-			v, err := keyring.Get("ada:openai", "ada")
+			if v, err := keyring.Get("ada:openai", "ada"); err != nil || v != "unrelated" {
+				t.Fatal("deletion changed another keychain service")
+			}
+			v, err := keyring.Get("ada", "openai")
 			if tc.nativeKept {
 				if err != nil || v != "fixture-native" {
 					t.Fatalf("file override changed the native credential: %v", err)
@@ -194,8 +203,8 @@ if [ "$1" = "-qi" ]; then
     done
     echo '    "acct"<blob>="fixture/alias"
     "svce"<blob>="ada"
-    "acct"<blob>="ada"
-    "svce"<blob>="ada:login:grok"
+    "acct"<blob>="login:grok"
+    "svce"<blob>="ada"
     "acct"<blob>="other"
     "svce"<blob>="ada"
     "acct"<blob>="missing"
@@ -231,16 +240,16 @@ func TestSubscriptionCredentialFallback(t *testing.T) {
 	for _, provider := range []string{"grok", "codex"} {
 		t.Run(provider, func(t *testing.T) {
 			name := "login:" + provider
-			const older = `{"access_token":"keychain-token"}`
-			const newer = `{"access_token":"fallback-token"}`
-			const refreshed = `{"access_token":"refreshed-token"}`
+			const older = `{"access_token":"keychain-token","account_id":"fixture-account"}`
+			const newer = `{"access_token":"fallback-token","account_id":"fixture-account"}`
+			const refreshed = `{"access_token":"refreshed-token","account_id":"fixture-account"}`
 
 			keyring.MockInitWithError(keyring.ErrSetDataTooBig)
 			if path, err := SaveSecret(name, newer); err != nil || path != environment(nil).secretFile() {
 				t.Fatalf("save fallback: path %q, error %v", path, err)
 			}
 			keyring.MockInit()
-			if err := keyring.Set("ada:"+name, "ada", older); err != nil {
+			if err := keyring.Set("ada", name, older); err != nil {
 				t.Fatal(err)
 			}
 			if login, err := loadLogin(provider); err != nil || login.Access != "fallback-token" {
@@ -252,14 +261,7 @@ func TestSubscriptionCredentialFallback(t *testing.T) {
 			if login, err := loadLogin(provider); err != nil || login.Access != "refreshed-token" {
 				t.Fatalf("should load the new keychain login: access %q, error %v", login.Access, err)
 			}
-			service, account := "ada:"+name, "ada"
-			if runtime.GOOS == "darwin" || runtime.GOOS == "linux" || runtime.GOOS == "windows" {
-				service, account = "ada", name
-				if _, err := keyring.Get("ada:"+name, "ada"); !errors.Is(err, keyring.ErrNotFound) {
-					t.Fatalf("old login survived rotation: %v", err)
-				}
-			}
-			if err := keyring.Delete(service, account); err != nil {
+			if err := keyring.Delete("ada", name); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := loadLogin(provider); !errors.Is(err, keyring.ErrNotFound) {

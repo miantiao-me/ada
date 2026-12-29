@@ -15,7 +15,7 @@ export ADA_TRUST_PROJECT=1
 export HOME="$T/home" TMPDIR="$T/tmp" ADA_KEYCHAIN_FILE="$T/keys.json"
 mkdir -p "$HOME" "$TMPDIR" || exit 1
 export XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_CACHE_HOME="$T/cache" ADA_DB="$T/ada.db" ADA_OFFLINE=1
-unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ADA_PROVIDER
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
 unset http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY
 # the default mode is auto; these config homes test approvals, so they start in ask
 for d in config config-ask; do mkdir -p "$T/$d/ada"; echo '{"permission_mode":"ask","model":"anthropic/claude-opus-5-5"}' > "$T/$d/ada/config.json"; done
@@ -124,7 +124,7 @@ out=$(srun usage magpie --json 2>&1); rc=$?
 check "Magpie raw reports preserve numbers and separate quota from gateway costs" '[ $rc -eq 0 ] && grep -Fq "9007199254740993" <<<"$out" && grep -Fq "¥12.30" <<<"$out" && grep -Fq "costLeft" <<<"$out"' "$out"
 out=$(srun --no-save -m magpie/group/fast -p hi 2>&1); rc=$?
 check "Magpie streams completions using the discovered route and tools" '[ $rc -eq 0 ] && grep -q "hello from gateway" <<<"$out"' "$out"
-out=$(printf '/login magpie\nhttp://127.0.0.1:%s/custom/v1/\nrestricted-fixture\n/usage magpie\n/exit\n' "$SPORT" | srun --no-save 2>&1); rc=$?
+out=$(printf '/login magpie\nhttp://127.0.0.1:%s/custom/v1/\nrestricted-fixture\n/usage magpie\n/exit\n' "$SPORT" | srun -i --no-save 2>&1); rc=$?
 check "A restricted gateway key still shows its budget after inline login" '[ $rc -eq 0 ] && [ "$(grep -Fc "\$0 of \$50 left" <<<"$out")" -eq 2 ] && grep -Fq "Unavailable · quotas, usage" <<<"$out" && ! grep -q "restricted-fixture" <<<"$out"' "$out"
 out=$(srun --no-save -m magpie/vendor/plain -p hi 2>&1); rc=$?
 check "A custom gateway receives no tools for a text-only model" '[ $rc -eq 0 ] && grep -q "hello from gateway" <<<"$out"' "$out"
@@ -132,7 +132,7 @@ out=$(srun logout magpie 2>&1); rc=$?
 check "Magpie logout forgets the gateway and its model cache" '[ $rc -eq 0 ] && ! grep -q "login:magpie" "$SKC" && [ ! -e "$XDG_CACHE_HOME/ada/magpie-catalog.json" ]' "$out"
 out=$(srun -m codex/gpt-6.2-sol -p hi 2>&1); rc=$?
 check "a subscription model without a login names ada login" '[ $rc -ne 0 ] && grep -q "not signed in to ChatGPT: run \`ada login codex\`" <<<"$out"' "$out"
-printf '%s\n' '{"login:grok":"invalid JSON","login:codex":"{\"refresh_token\":\"fixture-refresh\",\"plan\":\"pro\"}"}' > "$T/saved-sub-logins.json"
+printf '%s\n' '{"login:grok":"invalid JSON","login:codex":"{\"refresh_token\":\"fixture-refresh\",\"account_id\":\"acct-e2e\",\"plan\":\"pro\"}"}' > "$T/saved-sub-logins.json"
 out=$(cd "$WS" && ADA_KEYCHAIN_FILE="$T/saved-sub-logins.json" "$ADA" login 2>&1)
 check "ada login ignores malformed records and shows unknown expiration without an expiry message" 'grep -Fxq "codex  signed in to ChatGPT · pro plan" <<<"$out" && grep -Fxq "grok   not signed in · \`ada login grok\` (SuperGrok or X Premium)" <<<"$out"' "$out"
 (srun login grok > "$T/glogin.out" 2>&1) & GL=$!
@@ -168,34 +168,32 @@ out=$(srun usage grok 2>&1); rc=$?
 check "Grok billing uses the signed-in account and the current credit period" '[ $rc -eq 0 ] && grep -Fq "Grok · grok@example.com" <<<"$out" && grep -Fq "42.5% used · resets at 2030-04-08T00:00:00Z" <<<"$out"' "$out"
 out=$(srun usage grok --json 2>&1); rc=$?
 check "Grok billing JSON preserves numbers and omits local identity" '[ $rc -eq 0 ] && python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"serial\"] == 9007199254740993 and \"email\" not in d" <<<"$out"' "$out"
-out=$(printf '/usage grok\n/exit\n' | srun --no-save 2>&1); rc=$?
+out=$(printf '/usage grok\n/exit\n' | srun -i --no-save 2>&1); rc=$?
 check "/usage grok reports the account quota" '[ $rc -eq 0 ] && grep -Fq "42.5% used" <<<"$out"' "$out"
 out=$(srun -m grok/grok-e2e usage 2>&1); rc=$?
 check "ada usage shows the first signed-in account and its usage windows regardless of the configured model" '[ $rc -eq 0 ] && grep -Fxq "ChatGPT pro plan · codex@example.com" <<<"$out" && grep -q "5h  *42% used · resets in 1h" <<<"$out" && grep -q "7d  *7% used · resets in 1d" <<<"$out"' "$out"
 out=$(srun usage --json 2>&1); rc=$?
 check "usage --json preserves the endpoint's numbers without adding display fields" '[ $rc -eq 0 ] && python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"serial\"] == 9007199254740993 and \"plan_type\" not in d and \"email\" not in d" <<<"$out"' "$out"
 curl -fsS -o /dev/null "http://127.0.0.1:$SPORT/admin/usage-without-windows"
-out=$(printf '/usage codex\n/exit\n' | srun --no-save 2>&1); rc=$?
+out=$(printf '/usage codex\n/exit\n' | srun -i --no-save 2>&1); rc=$?
 check "/usage shows an empty plan, bounds percentages and rounds half credits up" '[ $rc -eq 0 ] && grep -Fq "ChatGPT  plan · codex@example.com" <<<"$out" && grep -Fxq "  short window 100% used · resets in 1h52m" <<<"$out" && grep -Fxq "  weekly     0% used · resets in 30s" <<<"$out" && grep -Fxq "  the limit is reached" <<<"$out" && grep -Fxq "  credits  13" <<<"$out"' "$out"
 out=$(srun login 2>&1)
 check "ada login lists both sign-ins and how long their tokens are valid" 'grep -q "^codex  signed in to ChatGPT · pro plan.* · token valid for " <<<"$out" && grep -q "^grok   signed in to Grok · grok@example.com · token valid for " <<<"$out"' "$out"
-out=$(srun rpc login 2>&1); rc=$?
-check "ada rpc login reports both stored subscriptions" '[ $rc -eq 0 ] && grep -q "^codex  signed in to ChatGPT" <<<"$out" && grep -q "^grok   signed in to Grok" <<<"$out"' "$out"
-out=$(srun rpc login unknown 2>&1); rc=$?
-check "ada rpc login reports invalid subscriptions as usage errors" '[ $rc -eq 2 ] && grep -Fxq "ada login: unknown subscription \"unknown\" (codex or grok or magpie)" <<<"$out"' "$out"
 cp "$SKC" "$T/pre-logout-keychain.json"
 out=$(srun logout 2>&1); rc=$?
-check "logout without a provider reports usage and keeps the credentials" '[ $rc -eq 2 ] && grep -q "ada logout <codex|grok|magpie>" <<<"$out" && cmp -s "$SKC" "$T/pre-logout-keychain.json"' "$out"
+check "logout without a provider lists sign-ins and keeps the credentials" '[ $rc -eq 0 ] && grep -q "^grok   signed in" <<<"$out" && cmp -s "$SKC" "$T/pre-logout-keychain.json"' "$out"
+out=$(printf '/logout \n/exit\n' | srun -i --no-save 2>&1); rc=$?
+check "/logout without a provider leaves stored sign-ins intact" '[ $rc -eq 0 ] && grep -q "grok   signed in" <<<"$out" && cmp -s "$SKC" "$T/pre-logout-keychain.json"' "$out"
 out=$(srun logout grok 2>&1); rc=$?
 check "ada logout revokes, forgets the login and its model list" '[ $rc -eq 0 ] && grep -qx "signed out of Grok" <<<"$out" && grep -q "^revoke grok" "$SLOG" && ! grep -q "login:grok" "$SKC" && [ ! -e "$XDG_CACHE_HOME/ada/grok-catalog.json" ]' "$out"
 out=$(srun logout grok 2>&1); rc=$?
 check "logout reports when a subscription is already signed out" '[ $rc -eq 1 ] && [ "$out" = "not signed in to Grok" ] && [ "$(grep -c "^revoke grok" "$SLOG")" = 1 ]' "$out"
 out=$(srun login grok --device 2>&1); rc=$?
 check "ada login grok --device: code shown, pending poll, then signed in" '[ $rc -eq 0 ] && grep -q "ABCD-1234" <<<"$out" && grep -q "Signed in to Grok" <<<"$out" && grep -q "login:grok" "$SKC"' "$out"
-out=$(printf 'First prompt\nAnother prompt\n/exit\n' | XDG_CACHE_HOME="$T/recovered-cache" srun -m grok/grok-e2e 2>"$T/grok-line.err"); rc=$?
+out=$(printf 'First prompt\nAnother prompt\n/exit\n' | XDG_CACHE_HOME="$T/recovered-cache" srun -i -m grok/grok-e2e 2>"$T/grok-line.err"); rc=$?
 check "Grok answers two CLI prompts with an empty catalog cache" '[ $rc -eq 0 ] && [ "$(grep -c "hello from grok" <<<"$out")" -eq 2 ]' "$out$(cat "$T/grok-line.err")"
 grok_session=$(srun -m grok/grok-e2e --output-format json -p "Keep a Grok conversation for resume." | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
-out=$(printf '/resume %s\nFollow up on the Grok conversation.\n/status\n/exit\n' "$grok_session" | srun -m deepseek/deepseek-flash 2>&1)
+out=$(printf '/resume %s\nFollow up on the Grok conversation.\n/status\n/exit\n' "$grok_session" | srun -i -m deepseek/deepseek-flash 2>&1)
 check "grok: /resume brings back the session model and continues that conversation" 'grep -q "hello from grok" <<<"$out" && grep -q "^model     grok/grok-e2e" <<<"$out"' "$out"
 python3 - "$SKC" <<'EOF'
 import json, sys
@@ -230,7 +228,7 @@ check "codex rejects a login without an account and preserves the previous login
 printf '%s\n' '{"codex":{"api":"openai-responses","base_url":"http://127.0.0.1:1","models":{"registry-only":{"name":"Registry-only model"}}}}' > "$XDG_CACHE_HOME/ada/catalog.json"
 out=$(srun -m codex/unlisted models codex 2>&1)
 check "codex: catalog lists the account's visible models" 'grep -q "^codex/gpt-e2e " <<<"$out" && ! grep -Eq "^codex/(secret|registry-only|gpt-6\.2-sol|unlisted) " <<<"$out"' "$out"
-out=$(printf 'First prompt\nAnother prompt\n/exit\n' | srun -m codex/gpt-e2e 2>"$T/codex-line.err"); rc=$?
+out=$(printf 'First prompt\nAnother prompt\n/exit\n' | srun -i -m codex/gpt-e2e 2>"$T/codex-line.err"); rc=$?
 check "Codex answers two CLI prompts after login" '[ $rc -eq 0 ] && [ "$(grep -c "hello from codex" <<<"$out")" -eq 2 ]' "$out$(cat "$T/codex-line.err")"
 rm "$XDG_CACHE_HOME/ada/catalog.json"
 out=$(srun -m codex/gpt-e2e --effort max --fast -p hi 2>&1); rc=$?
@@ -266,14 +264,13 @@ python3 - "$SKC" <<'EOF'
 import json, sys
 kc = json.load(open(sys.argv[1]))
 t = json.loads(kc["login:codex"])
-t["access_token"] = "old-ada-access-token-without-account"
-t["account_id"] = ""
+t["expires_at"] = 1
 kc["login:codex"] = json.dumps(t)
 json.dump(kc, open(sys.argv[1], "w"))
 EOF
 old_grants=$(grants codex)
 out=$(srun -m codex/gpt-e2e -p "Resume an existing subscription." 2>&1); rc=$?
-check "codex repairs an older login missing its account before making a model request" '[ $rc -eq 0 ] && grep -q "hello from codex" <<<"$out" && [ "$(grants codex)" -eq "$((old_grants + 1))" ] && grep -q "^token codex grant=refresh_token$" < <(tail -2 "$SLOG")' "$out$(tail -4 "$SLOG")"
+check "codex refreshes an expired login before making a model request" '[ $rc -eq 0 ] && grep -q "hello from codex" <<<"$out" && [ "$(grants codex)" -eq "$((old_grants + 1))" ] && grep -q "^token codex grant=refresh_token$" < <(tail -2 "$SLOG")' "$out$(tail -4 "$SLOG")"
 cat > "$WS/.ada/config.json" <<EOF
 {"titles":false,"providers":{
   "codex":{"base_url":"http://127.0.0.1:$SPORT/backend-api/codex","headers":{"aUtHoRiZaTiOn":"Bearer fixture-gateway-token","chatgpt-account-ID":"fixture-gateway-account","Host":"models.fixture.internal","X-Fixture-Gateway":"keep-headers"}},
@@ -308,7 +305,7 @@ cat > "$WA/.ada/config.json" <<EOF
  "fc": {"api":"openai-completions","base_url":"http://127.0.0.1:$APORT/v1","api_key":{"env":"FAKE_KEY"},"env":"FALLBACK_API_KEY","models":{"chat-x":{"reasoning":true},"interrupted-history":{}}},
  "fg": {"api":"google-generative-ai","base_url":"http://127.0.0.1:$APORT/v1beta","api_key":{"env":"FAKE_KEY"},"models":{"gem-x":{"reasoning":true}}},
  "fa": {"api":"anthropic-messages","base_url":"http://127.0.0.1:$APORT/v1","api_key":{"env":"FAKE_KEY"},"models":{"fixture-fallback":{"reasoning":true},"fixture-pause":{"reasoning":true},"fixture-other":{}}},
- "opencode": {"base_url":"http://127.0.0.1:$APORT/v1","models":{"free-x":{"cost":{"input":0,"output":0}},"affinity-free":{"api":"chat","base_url":"http://127.0.0.1:$APORT/opencode.ai/inference/go/v1","cost":{"input":0,"output":0}},"premium-fixture-free":{"cost":{"input":1,"output":2}}}}
+ "opencode": {"base_url":"http://127.0.0.1:$APORT/v1","models":{"free-x":{"cost":{"input":0,"output":0}},"affinity-free":{"api":"openai-completions","base_url":"http://127.0.0.1:$APORT/opencode.ai/inference/go/v1","cost":{"input":0,"output":0}},"premium-fixture-free":{"cost":{"input":1,"output":2}}}}
 }}
 EOF
 # Anthropic via the SDK-style env override (base URL without /v1)
@@ -521,30 +518,40 @@ EOF
 RW="$T/resume-work"; RS="$T/resume-shell"
 mkdir -p "$RW/.ada" "$RS/.ada"
 printf 'saved workspace file\n' > "$RW/data.txt"
+printf 'Resume from another directory. @mention.txt\n' > "$RW/task.txt"
+printf 'workspace mention\n' > "$RW/mention.txt"
+printf 'workspace attachment\n' > "$RW/attached.txt"
+printf 'wrong directory\n' > "$RS/attached.txt"
+echo 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=' | base64 -d > "$RW/logo.png"
 cat > "$RW/.ada/config.json" <<EOF
-{"titles":false,"model":"openai/gpt-6.2-sol","effort":"low","providers":{"openai":{"base_url":"http://127.0.0.1:$APORT/resume-work/v1","api_key":{"env":"FAKE_KEY"}}}}
+{"titles":false,"model":"openai/gpt-6.2-sol","effort":"low","subagents":"explicit","providers":{"openai":{"base_url":"http://127.0.0.1:$APORT/resume-work/v1","api_key":{"env":"FAKE_KEY"}}}}
 EOF
 cat > "$RS/.ada/config.json" <<EOF
-{"titles":false,"model":"openai/gpt-5.4","effort":"low","subagents":"explicit","providers":{"openai":{"base_url":"http://127.0.0.1:$APORT/resume-shell/v1","api_key":{"env":"FAKE_KEY"}}}}
+{"titles":false,"model":"openai/gpt-5.4","effort":"low","providers":{"openai":{"base_url":"http://127.0.0.1:$APORT/resume-shell/v1","api_key":{"env":"FAKE_KEY"}}}}
 EOF
-cat > "$T/resume-model.js" <<'JS'
+cat > "$RS/resume-model.js" <<'JS'
 ada.registerPrompt("resume-model", "Plugin startup model: " + ada.config.model);
 JS
 cross_run() { ADA_DB="$T/resume-cross.db" timeout 60 "$ADA" "$@"; }
 (cd "$RW" && cross_run --read-only -p "Read the saved workspace file." >/dev/null 2>&1)
-cross_session=$(cross_run sessions | awk 'NR==1 {print $1}')
+cross_session=$(cross_run sessions --all | awk 'NR==1 {print $1}')
 first_reply=$(sqlite3 "$T/resume-cross.db" "SELECT id FROM events WHERE kind='assistant' ORDER BY ts_ns DESC LIMIT 1")
-(cd "$RS" && cross_run --read-only --plugin "$T/resume-model.js" -s "$cross_session" --effort high --fast -p "Resume from another directory." >/dev/null 2>&1)
-out=$(cd "$RS" && printf '/resume %s trailing words\nContinue in the same workspace.\n/exit\n' "$cross_session" | cross_run --read-only 2>&1)
-check "/resume opens a specific session from another directory" 'grep -q "resumed $cross_session .*openai/gpt-6.2-sol" <<<"$out"' "$out"
+(cd "$RS" && cross_run --read-only --plugin resume-model.js -s "$cross_session" --effort high --fast --prompt-file task.txt --file attached.txt --image logo.png >/dev/null 2>&1)
+out=$(cd "$RS" && printf '/resume %s trailing words\n/status\nContinue in the same workspace.\n/exit\n' "$cross_session" | cross_run -i --read-only 2>&1)
+check "/resume opens a specific session from another directory" 'grep -q "resumed $cross_session .*openai/gpt-6.2-sol" <<<"$out" && grep -Fq "cwd       $RW" <<<"$out"' "$out"
 (cd "$RS" && cross_run --read-only -s "$cross_session" -m openai/gpt-5.4 -p "Use the selected model." >/dev/null 2>&1)
 cross_run rewind "$first_reply" -s "$cross_session" --no-files >/dev/null 2>&1
 (cd "$RS" && cross_run --read-only -s "$cross_session" -p "Continue the earlier branch." >/dev/null 2>&1)
-python3 - "$T/fake.log" "$RW" <<'PY' && ok "resumed prompts use the saved workspace and model and plugins see the launch model" || bad "cross-directory model settings"
+python3 - "$T/fake.log" "$RW" <<'PY' && ok "resumed prompts, attachments and plugins use the saved workspace and model" || bad "cross-directory model settings"
 import json, sys
-rows = [r["body"] for r in map(json.loads, open(sys.argv[1])) if r["path"] == "/resume-shell/v1/responses"]
+requests = list(map(json.loads, open(sys.argv[1])))
+assert not any(r["path"] == "/resume-shell/v1/responses" for r in requests)
+rows = [r["body"] for r in requests if r["path"] == "/resume-work/v1/responses"][2:]
 assert [b["model"] for b in rows] == ["gpt-6.2-sol", "gpt-6.2-sol", "gpt-5.4", "gpt-6.2-sol"], rows
-assert "Plugin startup model: openai/gpt-5.4" in rows[0]["instructions"], rows[0]["instructions"]
+prompt = str(rows[0]["input"])
+assert "workspace attachment" in prompt and "workspace mention" in prompt and "wrong directory" not in prompt, prompt
+assert "input_image" in prompt, prompt
+assert "Plugin startup model: openai/gpt-6.2-sol" in rows[0]["instructions"], rows[0]["instructions"]
 assert rows[0]["reasoning"]["effort"] == "high" and rows[0]["service_tier"] == "priority", rows[0]
 for body in rows:
     assert "cwd: " + sys.argv[2] in body["instructions"], body["instructions"]
@@ -552,8 +559,11 @@ for body in rows:
     assert "Only use this tool when the user explicitly asks" in agent["description"], agent
     assert any("saved workspace file" in item.get("output", "") for item in body["input"]), body["input"]
 PY
-former_session=$(ADA_DB="$T/x.db" "$ADA" sessions | awk 'NR==1 {print $1}')
+former_session=$(ADA_DB="$T/x.db" "$ADA" sessions --all | awk 'NR==1 {print $1}')
+mv "$WA/.ada/config.json" "$T/original-provider.json"
+cp "$RS/.ada/config.json" "$WA/.ada/config.json"
 out=$(cd "$RS" && ADA_DB="$T/x.db" timeout 60 "$ADA" --read-only -s "$former_session" -p "Resume after the provider was removed." 2>&1); rc=$?
+mv "$T/original-provider.json" "$WA/.ada/config.json"
 check "resuming with a removed provider reports the fallback model and continues" '[ $rc -eq 0 ] && grep -Fq "[session was on fc/chat-x, which is no longer available; using openai/gpt-5.4]" <<<"$out" && grep -Fq "Responses says hello." <<<"$out"' "$out"
 
 printf '%%PDF-1.4\n%%%%EOF\n' > "$WA/guide.pdf"
@@ -605,7 +615,7 @@ for contents in rows[1:]:
     assert "guide.pdf" in response["response"]["output"], response
     assert [part["inlineData"]["mimeType"] for part in parts if "inlineData" in part] == ["image/png", "application/pdf"], parts
 PY
-gemini_media_session=$(gemini_media_run sessions | awk 'NR==1 {print $1}')
+gemini_media_session=$(gemini_media_run sessions --all | awk 'NR==1 {print $1}')
 out=$(cd "$GM" && ADA_DB="$T/gemini-tool-media.db" timeout 30 "$ADA" replay "$gemini_media_session" --vs "$T/gemini-tool-media.js" 2>&1); rc=$?
 check "offline replay preserves tool attachments for before_model hooks" '[ $rc -eq 0 ] && grep -Fq "first divergence: model call #2" <<<"$out"' "$out"
 DS="$T/deepseek-route"; mkdir -p "$DS/.ada"
@@ -727,8 +737,8 @@ check "paid Zen model without a key explains how to fix it" 'grep -q "no credent
 MR="$T/model-routes"; mkdir -p "$MR/.ada"; echo hello > "$MR/data.txt"
 cat > "$MR/.ada/config.json" <<EOF
 {"model":"anthropic/claude-opus-5-5","titles":false,"providers":{
-  "openai":{"api":"openai","base_url":"http://127.0.0.1:$APORT/configured/v1/"},
-  "opencode":{"api":"chat","base_url":"http://127.0.0.1:$APORT/zen-proxy/v1/"}
+  "openai":{"api":"openai-responses","base_url":"http://127.0.0.1:$APORT/configured/v1/"},
+  "opencode":{"api":"openai-completions","base_url":"http://127.0.0.1:$APORT/zen-proxy/v1/"}
 }}
 EOF
 out=$(cd "$MR" && printf '/model gemini-pro-latest\nRead data.txt with Google.\n/model gpt-6.2-sol\nRead data.txt with OpenAI.\n/model opencode/claude-opus-5-5\nRead data.txt with Zen.\n/exit\n' | \
@@ -736,7 +746,7 @@ out=$(cd "$MR" && printf '/model gemini-pro-latest\nRead data.txt with Google.\n
   http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 NO_PROXY=localhost,127.0.0.1 \
   GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:$APORT/gemini/v1beta/" OPENAI_BASE_URL="http://127.0.0.1:$APORT/env-only/v1/" \
   GEMINI_API_KEY=fixture-google OPENAI_API_KEY=fixture-openai OPENCODE_API_KEY=fixture-zen \
-  timeout 60 "$ADA" --no-save --yolo 2>&1); rc=$?
+  timeout 60 "$ADA" -i --no-save --yolo 2>&1); rc=$?
 python3 - "$T/fake.log" "$out" "$rc" <<'PY' && ok "model switches use SDK endpoint overrides and configured provider routes" || bad "model switch endpoint routing" "$out"
 import json,sys
 rows = [json.loads(line) for line in open(sys.argv[1])]
@@ -755,7 +765,7 @@ empty_route="$T/empty-model-route"
 mkdir -p "$empty_route/.ada"
 cat > "$empty_route/.ada/config.json" <<EOF
 {"model":"fixture/no-endpoint","titles":false,"providers":{
-  "fixture":{"api":"chat","base_url":"http://127.0.0.1:$APORT/inherited-route/v1","env":["ROUTE_FIXTURE_KEY"],
+  "fixture":{"api":"openai-completions","base_url":"http://127.0.0.1:$APORT/inherited-route/v1","env":["ROUTE_FIXTURE_KEY"],
              "models":{"no-endpoint":{"base_url":"///"}}}
 }}
 EOF
@@ -787,7 +797,9 @@ check "doctor uses the model endpoint when deciding whether to ask for credentia
 section "M1 · event tree: rewind, branch, resume"
 log=$(cd "$W" && "$ADA" log)
 ev=$(awk '/tool_result write →/ {print $2; exit}' <<<"$log")
-check "rewind to an earlier event using the final target argument" '(cd "$W" && "$ADA" rewind ignored-target "$ev" >/dev/null)'
+out=$(cd "$W" && "$ADA" rewind ignored-target "$ev" 2>&1); rc=$?
+check "rewind rejects ambiguous targets without changing the session" '[ $rc -eq 2 ] && [ "$log" = "$(cd "$W" && "$ADA" log)" ]' "$out"
+check "rewind to an earlier event" '(cd "$W" && "$ADA" rewind "$ev" >/dev/null)'
 mock s2 <<'EOF'
 {"text":"Branch B."}
 EOF
@@ -874,15 +886,14 @@ assert "Stored response." in run("log", sid).stdout
 assert run("checkpoint", "export", "").returncode == 0
 assert run("models", "anthropic").returncode == 0
 assert run("mcp", "help").returncode == 0
-assert run("rpc", "login").returncode == 0
 doctor = run("doctor")
-assert doctor.returncode == 0 and "store       " in doctor.stdout and "plugins     not started: " in doctor.stdout, doctor
+assert doctor.returncode == 1 and "store       " in doctor.stdout and "mcp         " in doctor.stdout, doctor
 assert str(config) + ": invalid JSON" in doctor.stdout and doctor.stderr == "", doctor
-for args in (("mcp", "list"), ("mcp", "resources"), ("acp",), ("rpc",), ("-p", "blocked")):
+for args in (("mcp", "list"), ("mcp", "resources"), ("acp",), ("-p", "blocked")):
     failure = run(*args)
     assert failure.returncode == 1 and str(config) + ": invalid JSON" in failure.stderr, failure
     assert failure.stdout == "", failure
-    if args in (("acp",), ("rpc",)):
+    if args == ("acp",):
         assert failure.stderr.startswith("ada acp: "), failure
 for args in (("serve", "--web"), ("--web",)):
     retired = run(*args)
@@ -899,7 +910,7 @@ env["ADA_DB"] = str(Path(cwd) / "import.db")
 assert run("checkpoint", "import", str(bundle)).returncode == 0
 assert sid in run("sessions").stdout
 PY
-python3 - "$ADA" "$WCFG" <<'PY' && ok "MCP config accepts mcpServers and validates server definitions before startup" || bad "MCP server config validation"
+python3 - "$ADA" "$WCFG" <<'PY' && ok "MCP config requires servers and validates server definitions before startup" || bad "MCP server config validation"
 import json, subprocess, sys
 from pathlib import Path
 ada, cwd = sys.argv[1:]
@@ -916,7 +927,7 @@ for empty in ([], {"servers": 42}):
     result = run(empty)
     assert result.returncode == 0 and result.stdout.startswith("no MCP servers configured"), result
 result = run({"mcpServers": {"compat": {"command": "fixture-command-never-executed"}}})
-assert result.returncode == 0 and "compat  stdio" in result.stdout, result
+assert result.returncode == 1 and "use servers in mcp.json" in result.stderr, result
 result = run({"servers": {
     "http": {"command": False, "url": "https://mcp.example.test/", "oauth": {"issuer": 42, "redirect_port": 18765.9}},
     "stdio": {"transport": 42, "command": "fixture-command-never-executed"},
@@ -1443,7 +1454,7 @@ def log():
     return activity.read_text(errors="replace")
 
 with activity.open("w") as trace, subprocess.Popen(
-    [binary, "--yolo", "--plugin", str(plugin)], cwd=cwd, text=True,
+    [binary, "-i", "--yolo", "--plugin", str(plugin)], cwd=cwd, text=True,
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=trace,
 ) as proc:
     def send(text):
@@ -1514,7 +1525,7 @@ script = 'ada.registerTool({name:"probe"}, () => 1); ada.on("before_tool", () =>
 (plugins / "directory.js").mkdir()
 
 def repl(commands, *args):
-    proc = subprocess.run([binary, *args], cwd=workspace, input=commands + "/exit\n", text=True,
+    proc = subprocess.run([binary, "-i", *args], cwd=workspace, input=commands + "/exit\n", text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8, check=True)
     return re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
 
@@ -1556,7 +1567,7 @@ for format in json stream-json; do
 done
 WCOMMAND="$T/w-command-diagnostics"; mkdir -p "$WCOMMAND/.ada/commands"
 printf -- '---\ndescription: Missing closing fence\n' > "$WCOMMAND/.ada/commands/broken.md"
-out=$(printf '/reload\n/exit\n' | run "$WCOMMAND" --no-save 2>&1); rc=$?
+out=$(printf '/reload\n/exit\n' | run "$WCOMMAND" -i --no-save 2>&1); rc=$?
 check "reload reports each malformed command once and startup skips it silently" '[ $rc -eq 0 ] && [ "$(grep -Fc "broken.md: unterminated frontmatter" <<<"$out")" -eq 1 ] && grep -Fq "[reloaded plugins: 0 unloaded, 0 loaded]" <<<"$out"' "$out"
 
 section "Prompt caching · stable prefix across a session"
@@ -2036,7 +2047,7 @@ kids=db.execute("select count(*) from sessions where id in (?,?) and parent_sess
 assert kids==2, kids
 EOF
 check "the explore agent cannot write" '[ ! -e "$W/nope.txt" ] && sq "select payload from events where kind='"'"'tool_result'"'"'" | grep -q "not available to the explore agent"'
-check "sub-agent sessions stay out of the session list" '! "$ADA" sessions 2>/dev/null | grep -qF "$(sq "select id from sessions where parent_session is not null limit 1")"'
+check "sub-agent sessions stay out of the session list" '! "$ADA" sessions --all 2>/dev/null | grep -qF "$(sq "select id from sessions where parent_session is not null limit 1")"'
 
 mock sa2 <<'EOF'
 {"tool":"agent","input":{"description":"fork it","task":"Try approach B.","context":"fork","effort":"low"}}
@@ -2211,7 +2222,7 @@ out=$(cd "$W" && ADA_DB="$T/import.db" "$ADA" checkpoint import "$T/sa.json" 2>&
 check "checkpoint import restores them" '[ "$(python3 -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute(\"select count(*) from sessions where parent_session=?\", (sys.argv[2],)).fetchone()[0])" "$T/import.db" "$psid")" = 2 ]' "$out"
 mkdir -p "$W/.ada/plugins"
 printf 'ada.registerAgent({name: "linter", description: "runs the linters", tools: ["bash"], mode: "read-only"});\n' > "$W/.ada/plugins/agents.js"
-out=$(cd "$W" && printf '/agents\n' | "$ADA" 2>&1)
+out=$(cd "$W" && printf '/agents\n' | "$ADA" -i 2>&1)
 check "plugins register agent profiles; /agents lists them" 'grep -q "linter .*runs the linters .*plugin:agents" <<<"$out" && grep -q "tiny .*tiny budget" <<<"$out" && grep -q "explore .*builtin" <<<"$out"' "$out"
 rm -rf "$W/.ada/plugins"
 check "worktree isolation keeps the checkout clean" '[ ! -e "$WG/wt.txt" ] && ls "$XDG_DATA_HOME"/ada/worktrees/wgit/*/wt.txt >/dev/null 2>&1 && grep -q "\[worktree " "$T/sa6.rec"' "$out"
@@ -2285,7 +2296,7 @@ EOF
       fi
       sleep 0.05
     done
-  } | ADA="$T/ada-link" ADA_SANDBOX_HELPER= SCRIPT=linked run "$T" --no-save --sandbox on --yolo >"$T/linked.log" 2>&1
+  } | ADA="$T/ada-link" ADA_SANDBOX_HELPER= SCRIPT=linked run "$T" -i --no-save --sandbox on --yolo >"$T/linked.log" 2>&1
   check "sandbox works after removing the CLI launch link" 'model_tool_output "$T/linked.rec" | grep -q linked-ok' "$(cat "$T/linked.log")"
 fi
 check "sandbox blocks writes outside roots" '! "$ADA" __sandbox --write "$TMPDIR" --net on -- /bin/sh -c "echo x > $HOME/ada-e2e-sb" 2>/dev/null && [ ! -e "$HOME/ada-e2e-sb" ]'
@@ -2390,12 +2401,14 @@ check "replay --deep uses the recorded follow-up target in the fresh session" '[
 # ---------------------------------------------------------------------------
 section "CLI · line input, cancellation and approvals"
 W="$T/w-model"; mkdir -p "$W"
-out=$(cd "$W" && printf '/model deepseek/deepseek-v4-pro\n/effort max\n' | XDG_CONFIG_HOME="$T/config-model" timeout 30 "$ADA" 2>&1 \
-	&& printf '/status\n' | XDG_CONFIG_HOME="$T/config-model" timeout 30 "$ADA" 2>&1)
+out=$(cd "$W" && printf '/model deepseek/deepseek-v4-pro --global\n/effort max --global\n' | XDG_CONFIG_HOME="$T/config-model" timeout 30 "$ADA" -i 2>&1 \
+	&& printf '/status\n' | XDG_CONFIG_HOME="$T/config-model" timeout 30 "$ADA" -i 2>&1)
 check "the picked model and effort survive a restart" 'grep -q "^model     deepseek/deepseek-v4-pro" <<<"$out" && grep -q "^effort    max" <<<"$out"' "$out"
-out=$(cd "$W" && printf '/model\n/mode read_only\n/fast typo\n/effort typo\n/status\n' | XDG_CONFIG_HOME="$T/config-model" timeout 30 "$ADA" 2>&1)
+out=$(cd "$W" && for commands in '/model\n/mode read-only\n/status' '/fast typo' '/effort typo'; do
+	printf '%b\n' "$commands" | XDG_CONFIG_HOME="$T/config-model" timeout 30 "$ADA" -i 2>&1
+done)
 check "line commands show model details and validate settings" 'grep -q "deepseek/deepseek-v4-pro · openai-completions · https://api.deepseek.com · context " <<<"$out" && grep -q "usage: /fast " <<<"$out" && grep -q "usage: /effort " <<<"$out" && grep -q "^effort    max" <<<"$out" && grep -q "^mode      read-only" <<<"$out"' "$out"
-out=$(cd "$W" && printf '/mode\n' | XDG_CONFIG_HOME="$T/config-model" timeout 30 "$ADA" 2>&1)
+out=$(cd "$W" && printf '/mode\n' | XDG_CONFIG_HOME="$T/config-model" timeout 30 "$ADA" -i 2>&1)
 check "line /mode changes only the running process" 'grep -q "permission mode: auto" <<<"$out"' "$out"
 W="$T/w-line"; mkdir -p "$W/.ada/commands"
 printf -- '---\ndescription: Greet the user\n---\nSay hello to the fixture user.\n' > "$W/.ada/commands/greet.md"
@@ -2405,10 +2418,15 @@ mock line <<'EOF'
 {"text":"Next line reply."}
 EOF
 SCRIPT=line
-printf '/typo\n/tree\n/resume bad-id\n/provider\n/provider missing\n/login missing\n/usage typo\n/agents stopmissing\n/greet\nfailing prompt\nnext prompt\n/new\n/status\n/exit\n' |
-	ADA_DB="$T/line.db" ADA_KEYCHAIN_FILE="$T/line-keychain.json" run "$W" -m deepseek/deepseek-flash > "$T/line.out" 2> "$T/line.err"
+for invalid in '/typo' '/tree' '/resume bad-id' '/mode read-onyl' '/provider missing' '/login missing' '/usage typo'; do
+	printf '%s\nmust not run\n' "$invalid" |
+		ADA_DB="$T/line.db" ADA_KEYCHAIN_FILE="$T/line-keychain.json" run "$W" -i -m deepseek/deepseek-flash >> "$T/line.out" 2>> "$T/line.err"
+	[ $? -ne 0 ] || bad "script continued after $invalid"
+done
+printf '/provider\n/agents stopmissing\n/greet\nfailing prompt\nnext prompt\n/new\n/status\n/exit\n' |
+	ADA_DB="$T/line.db" ADA_KEYCHAIN_FILE="$T/line-keychain.json" run "$W" -i -m deepseek/deepseek-flash >> "$T/line.out" 2>> "$T/line.err"
 rc=$?
-check "line REPL writes only replies to stdout and recovers after a failed turn" '[ $rc -eq 0 ] && [ "$(cat "$T/line.out")" = "$(printf "First line reply.\nNext line reply.")" ] && grep -q "fixture turn failure" "$T/line.err"'
+check "line REPL writes only replies to stdout and recovers after a failed turn" '[ $rc -eq 1 ] && [ "$(cat "$T/line.out")" = "$(printf "First line reply.\nNext line reply.")" ] && grep -q "fixture turn failure" "$T/line.err"'
 check "line REPL diagnoses invalid commands and expands known commands" 'grep -q "unknown command /typo" "$T/line.err" && grep -q "no session yet" "$T/line.err" && grep -q "no session bad-id" "$T/line.err" && grep -q "unknown provider missing" "$T/line.err" && grep -q "usage: /login codex|grok|magpie" "$T/line.err" && grep -q "session   (new; created by the first message)" "$T/line.err" && [ "$(wc -l < "$T/line.rec")" -eq 3 ] && grep -q "Say hello to the fixture user" "$T/line.rec"' "$(head -30 "$T/line.err")"
 check "line REPL reports invalid usage providers and handles agent stop prefixes" 'grep -Fq "usage: /usage [codex|grok|magpie]" "$T/line.err" && grep -q "stopping 0 sub-agents" "$T/line.err"' "$(head -30 "$T/line.err")"
 
@@ -2421,7 +2439,7 @@ from pathlib import Path
 import select, signal, subprocess, sys
 
 record = Path(sys.argv[2])
-with subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+with subprocess.Popen([sys.argv[1], "-i"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                       stderr=subprocess.PIPE, text=True) as proc:
     try:
         proc.stdin.write("cancel this turn\n")
@@ -2455,7 +2473,7 @@ for mode in ("line", "one-shot"):
     db = temp / f"background-interrupt-{mode}.db"
     record = db.with_suffix(".rec")
     env = dict(os.environ, ADA_DB=str(db), ADA_MOCK_RECORD=str(record))
-    args = ["-p", "Start a background agent", "--output-format", "stream-json"] if mode == "one-shot" else []
+    args = ["-p", "Start a background agent", "--output-format", "stream-json"] if mode == "one-shot" else ["-i"]
     with subprocess.Popen([ada, "--yolo", *args], env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
         try:
@@ -2749,9 +2767,9 @@ check "ada mcp prompt requires the selected server to advertise prompts" '[ $rc 
 out=$(cd "$W" && timeout 30 "$ADA" mcp read live mem://readme 2>&1); rc=$?
 check "ada mcp read requires the selected server to advertise resources" '[ $rc -eq 1 ] && grep -qx "ada: MCP server live does not provide resources" <<<"$out"' "$out"
 out=$(cd "$W" && timeout 30 "$ADA" mcp prompt web review main.zig 2>&1); rc=$?
-check "ada mcp prompt prints its usage for an argument without a name" '[ $rc -eq 2 ] && grep -q "^usage:$" <<<"$out"' "$out"
+check "ada mcp prompt prints its usage for an argument without a name" '[ $rc -eq 2 ] && grep -Fq "ada mcp prompt <server> <name> [arg=value ...]" <<<"$out"' "$out"
 out=$(cd "$W" && timeout 30 "$ADA" mcp help 2>&1); rc=$?
-check "ada mcp help prints all MCP subcommands" '[ $rc -eq 0 ] && grep -q "^  ada mcp prompts " <<<"$out"' "$out"
+check "ada mcp help prints all MCP subcommands" '[ $rc -eq 0 ] && grep -q "^  prompts " <<<"$out" && grep -q "^  login " <<<"$out"' "$out"
 mock mcp_prompt <<'EOF'
 {"text":"prompt used"}
 EOF
@@ -2881,7 +2899,7 @@ PY
 ); rc=$?
 check "MCP login requests the configured scopes and exits on denial or an invalid callback" '[ $rc -eq 0 ] && ! grep -q "^token grant=" "$HLOG"' "$out"
 curl -fsS -o /dev/null "http://127.0.0.1:$HPORT/admin/authorization"
-(cd "$W" && ADA_NO_BROWSER=1 timeout 60 "$ADA" mcp login --scope ignored locked --scopes mcp.read > "$T/login.out" 2>&1) & LOGIN=$!
+(cd "$W" && ADA_NO_BROWSER=1 timeout 60 "$ADA" mcp login locked --scope mcp.read > "$T/login.out" 2>&1) & LOGIN=$!
 URL=""; for _ in $(seq 100); do URL=$(grep -o "http://127.0.0.1:$HPORT/as/authorize?[^ ]*" "$T/login.out" 2>/dev/null); [ -n "$URL" ] && break; sleep 0.1; done
 code=$(curl -s -L -o /dev/null -w '%{http_code}' "$URL"); wait $LOGIN; rc=$?
 check "ada mcp login reports where it stored the token and accepts scope options around the server name" '[ $rc -eq 0 ] && [ "$code" = 200 ] && grep -q "^register auth=none" "$HLOG" && grep -q "^authorize ok" "$HLOG" && grep -q "^Logged in to locked; tokens are stored in .* as mcp-oauth:locked\.$" "$T/login.out" && grep -q "mcp-oauth:locked" "$ADA_KEYCHAIN_FILE" && grep -q "access_token" "$ADA_KEYCHAIN_FILE"' "$(cat "$T/login.out"; cat "$HLOG" | tail -5)"
@@ -2899,7 +2917,7 @@ WACP="$T/w-mcp-acp-credential"; mkdir -p "$WACP"
 out=$(ADA_DB="$T/mcp-acp-credential.db" ADA_MOCK_SCRIPT="$T/sh2.jsonl" timeout 25 python3 -I - "$ADA" "$WACP" "http://127.0.0.1:$HPORT/auth/mcp" <<'PY'
 import json, subprocess, sys
 
-with subprocess.Popen([sys.argv[1], "rpc"], cwd=sys.argv[2], stdin=subprocess.PIPE,
+with subprocess.Popen([sys.argv[1], "acp"], cwd=sys.argv[2], stdin=subprocess.PIPE,
                       stdout=subprocess.PIPE, text=True) as proc:
     updates = []
 
@@ -3087,7 +3105,7 @@ mock s26_resource_change <<'EOF'
 {"text":"Prompt after the change."}
 EOF
 SCRIPT=s26_resource_change
-out=$(printf '/mcp__h26__review before\nRefresh resources\n/mcp__h26__review after\n/exit\n' | run "$W" --yolo -m anthropic/claude-opus-5-5 2>&1)
+out=$(printf '/mcp__h26__review before\nRefresh resources\n/mcp__h26__review after\n/exit\n' | run "$W" -i --yolo -m anthropic/claude-opus-5-5 2>&1)
 read_results=$(model_tool_output "$T/s26_resource_change.rec")
 check "resource list notifications refresh both the catalog and cached reads" 'grep -q "(count-v2)" <<<"$read_results" && grep -q "(count-v3)" <<<"$read_results" && grep -q "read#2" <<<"$read_results" && grep -q "read#3" <<<"$read_results"' "$out"
 check "resource results that require client roots bypass the URI cache" '[ "$(grep -c "^resource input request$" "$M26LOG")" -eq 2 ] && grep -q "file://.*w-mcp-2026 resource-state" <<<"$read_results"' "$out"
@@ -3163,7 +3181,7 @@ for version_case in refresh stale zero; do
   WV="$T/w-mcp-version-$version_case"; mkdir -p "$WV/.ada"
   printf '{"servers":{"version":{"url":"http://127.0.0.1:%s/mcp?versions=%s"}}}\n' "$M26PORT" "$version_case" > "$WV/.ada/mcp.json"
   SCRIPT="s26_version_$version_case"; cp "$T/s26_version.jsonl" "$T/$SCRIPT.jsonl"
-  out=$(printf 'Warm the resource\nRetry the request\n/mcp__version__review discovered\n/exit\n' | run "$WV" --yolo -m anthropic/claude-opus-5-5 2>&1)
+  out=$(printf 'Warm the resource\nRetry the request\n/mcp__version__review discovered\n/exit\n' | run "$WV" -i --yolo -m anthropic/claude-opus-5-5 2>&1)
   check "a compatible runtime version rejection retries the same client inputs ($version_case)" 'grep -q "version recovered version-retry-state file://.*w-mcp-version-$version_case" "$T/$SCRIPT.rec" && [ "$(grep -c "^version26 $version_case mem://retry " "$M26LOG")" -eq 3 ]' "$out"
   case "$version_case" in
     refresh) check "expired discovery exposes new server capabilities" 'grep -q "Expanded the prompt." <<<"$out" && grep -q "discovered" "$T/$SCRIPT.rec" && grep -qx "version26 refresh discover 2" "$M26LOG"' "$out" ;;
@@ -3773,7 +3791,7 @@ once.mkdir()
 activity = line / "activity"
 
 with activity.open("w") as trace, subprocess.Popen(
-    args, cwd=line, env=env, text=True, stdin=subprocess.PIPE,
+    [*args, "-i"], cwd=line, env=env, text=True, stdin=subprocess.PIPE,
     stdout=subprocess.DEVNULL, stderr=trace,
 ) as proc:
     def send(message):
@@ -3984,7 +4002,7 @@ mock bconsole <<'EOF'
 {"tool":"bash_kill","input":{"id":"sh_1"}}
 {"text":"Separate session."}
 EOF
-SCRIPT=bconsole; out=$(printf 'Start a shell.\n/shells\n/new\nA new session.\n/shells\n/shells kill\t sh_1\n/exit\n' | run "$W" --no-save --yolo 2>&1); rc=$?
+SCRIPT=bconsole; out=$(printf 'Start a shell.\n/shells\n/new\nA new session.\n/shells\n/shells kill\t sh_1\n/exit\n' | run "$W" -i --no-save --yolo 2>&1); rc=$?
 check "/shells lists and stops jobs after switching sessions" '[ $rc -eq 0 ] && [ "$(grep -c "sh_1  running  0 bytes unread  sleep 15" <<<"$out")" -eq 2 ] && grep -Fq "Stopping sh_1 (sleep 15)" <<<"$out"' "$out"
 python3 - "$T/bconsole.rec" <<'PY' && ok "model tools cannot read or stop another session's shell" || bad "model shell ownership"
 import json, sys
@@ -4011,7 +4029,7 @@ for n in range(32):
 bash("true", True)
 print('{"text":"Done."}')
 PY
-SCRIPT=bretention; out=$(printf 'Start the fixture jobs.\n/shells\n/exit\n' | run "$W" --no-save --yolo 2>&1); rc=$?
+SCRIPT=bretention; out=$(printf 'Start the fixture jobs.\n/shells\n/exit\n' | run "$W" -i --no-save --yolo 2>&1); rc=$?
 python3 - "$rc" "$out" <<'PY' && ok "shell registry evicts the oldest drained job and keeps unread output" || bad "shell registry retention" "$out"
 import re, sys
 
@@ -4211,14 +4229,14 @@ printf '%s\n' '{"permission_mode":"ask","model":"anthropic/claude-opus-5-5"}' > 
 eph_line_work="$T/wcli-eph-line"
 mkdir -p "$eph_line_work/.ada"
 printf '%s\n' '{"effort":"medium","plugins":{"fixture":{"enabled":false,"options":{"counter":9007199254740993}}}}' > "$eph_line_work/.ada/config.json"
-SCRIPT=ns2; out=$(printf 'hello line\n/model openai/gpt-6.2-sol trailing words\n/effort low trailing words\n/fast on trailing words\n/mode read-only trailing words\n/status\n/exit\n' | ADA_DB="$T/eph-line/ada.db" XDG_DATA_HOME="$T/eph-line-data" XDG_CONFIG_HOME="$T/eph-line-config" run "$eph_line_work" --yolo --no-save 2>&1); rc=$?
+SCRIPT=ns2; out=$(printf 'hello line\n/model openai/gpt-6.2-sol\n/effort low\n/fast on\n/mode read-only\n/status\n/exit\n' | ADA_DB="$T/eph-line/ada.db" XDG_DATA_HOME="$T/eph-line-data" XDG_CONFIG_HOME="$T/eph-line-config" run "$eph_line_work" -i --yolo --no-save 2>&1); rc=$?
 check "--no-save line mode shows ephemeral and creates no db or history file" '[ $rc -eq 0 ] && grep -q "· ephemeral" <<<"$out" && grep -q "(ephemeral)" <<<"$out" && grep -q "line reply" <<<"$out" && [ ! -e "$T/eph-line/ada.db" ] && [ ! -e "$T/eph-line/history" ]' "$out"
-python3 - "$T/eph-line-config/ada/config.json" "$eph_line_work/.ada/config.json" <<'PY' && ok "--no-save line mode persists explicit model settings in their config files" || bad "--no-save line mode settings" "$out"
-import json, sys
+python3 - "$T/eph-line-config/ada/config.json" "$eph_line_work/.ada/config.json" <<'PY' && ok "--no-save line mode keeps settings local to the session" || bad "--no-save line mode settings" "$out"
+import json, os, sys
 with open(sys.argv[1]) as file:
-    assert json.load(file) == {"model": "openai/gpt-6.2-sol", "fast": "on", "permission_mode": "ask"}
+    assert json.load(file) == {"permission_mode":"ask","model":"anthropic/claude-opus-5-5"}
 with open(sys.argv[2]) as file:
-    assert json.load(file) == {"effort": "low", "plugins": {"fixture": {"enabled": False, "options": {"counter": 9007199254740993}}}}
+    assert json.load(file) == {"effort": "medium", "plugins": {"fixture": {"enabled": False, "options": {"counter": 9007199254740993}}}}
 PY
 
 out=$(cd "$W" && "$ADA" --no-save -c 2>&1); rc=$?
@@ -4232,24 +4250,28 @@ mock cli_positional <<'EOF'
 {"text":"Positional reply."}
 EOF
 SCRIPT=cli_positional
-out=$(run "$W" --no-save describe the fixture -p "ignored prompt" --output-format json 2>&1); rc=$?
-check "a positional prompt started before -p keeps precedence" '[ $rc -eq 0 ] && grep -Fq "Positional reply." <<<"$out" && grep -Fq "describe the fixture" "$T/cli_positional.rec" && ! grep -Fq "ignored prompt" "$T/cli_positional.rec"' "$out"
+out=$(run "$W" --no-save --mode ask describe the fixture --json 2>&1); rc=$?
+check "a positional task accepts --mode and --json" '[ $rc -eq 0 ] && grep -Fq "\"type\":\"result\"" <<<"$out" && grep -Fq "\"text\":\"describe the fixture\"" "$T/cli_positional.rec"' "$out"
+rm -f "$T/cli_positional.rec"
 for word in help version; do
-  rm -f "$T/cli_positional.rec"
-  out=$(run "$W" --no-save "$word" --output-format json 2>&1); rc=$?
-  check "bare $word sends a positional prompt" '[ $rc -eq 0 ] && grep -Fq "Positional reply." <<<"$out" && grep -Fq "\"text\":\"$word\"" "$T/cli_positional.rec"' "$out"
+  out=$(run "$W" --no-save "$word" 2>&1); rc=$?
+  check "$word works offline without starting a turn" '[ $rc -eq 0 ] && [ -n "$out" ] && [ ! -e "$T/cli_positional.rec" ]' "$out"
 done
+for invalid in 'modles' '--unknown-option' '--read-onyl -p task' '--read-only -y -p task' '--yolo --mode ask -p task' 'describe -p task' 'sessions --deep'; do
+  out=$(run "$W" --no-save $invalid </dev/null 2>&1); rc=$?
+  check "invalid arguments fail before inference ($invalid)" '[ $rc -eq 2 ] && [ -n "$out" ] && [ ! -e "$T/cli_positional.rec" ]' "$out"
+done
+out=$(run "$W" --no-save --mode ask --json -p help 2>&1); rc=$?
+check "explicit text matching a command is a prompt" '[ $rc -eq 0 ] && grep -Fq "\"type\":\"result\"" <<<"$out" && grep -Fq "\"text\":\"help\"" "$T/cli_positional.rec"' "$out"
 rm -f "$T/cli_positional.rec"
-out=$(run "$W" --no-save --unknown-option --print=inline </dev/null 2>&1); rc=$?
-check "unrecognized options alone enter interactive mode without sending a prompt" '[ $rc -eq 0 ] && grep -Fq "/help for commands" <<<"$out" && [ ! -e "$T/cli_positional.rec" ]' "$out"
-out=$(run "$W" --no-save --before -- --prompt describe --no-fast --output-format json 2>&1); rc=$?
-check "positionals retain unknown options and parsing continues after --" '[ $rc -eq 0 ] && grep -Fq "\"type\":\"result\"" <<<"$out" && grep -Fq "\"text\":\"describe --before -- --prompt --no-fast\"" "$T/cli_positional.rec"' "$out"
+out=$(run "$W" --no-save --json -- help --no-fast 2>&1); rc=$?
+check "-- protects a literal prompt from command and flag parsing" '[ $rc -eq 0 ] && grep -Fq "\"text\":\"help --no-fast\"" "$T/cli_positional.rec"' "$out"
 rm -f "$T/cli_positional.rec"
-out=$(python3 -c 'print("x" * 65535)' | run "$W" --no-save 2>&1); rc=$?
+out=$(python3 -c 'print("x" * 65535)' | run "$W" -i --no-save 2>&1); rc=$?
 check "line mode accepts a 65535-byte prompt" '[ $rc -eq 0 ] && grep -Fq "Positional reply." <<<"$out" && [ -s "$T/cli_positional.rec" ]' "$out"
 rm -f "$T/cli_positional.rec"
-out=$(python3 -c 'print("x" * 65536); print("next line")' | run "$W" --no-save 2>&1); rc=$?
-check "line mode explains how to submit a longer prompt without sending partial input" '[ $rc -eq 0 ] && grep -q -- "--prompt-file -" <<<"$out" && [ ! -e "$T/cli_positional.rec" ]' "$out"
+out=$(python3 -c 'print("x" * 65536); print("next line")' | run "$W" -i --no-save 2>&1); rc=$?
+check "line mode explains how to submit a longer prompt without sending partial input" '[ $rc -eq 1 ] && grep -q -- "--prompt-file -" <<<"$out" && [ ! -e "$T/cli_positional.rec" ]' "$out"
 
 printf '  first line\nsecond line\nthird line\n' > "$W/prompt.txt"
 printf '   \t\n\n' > "$W/blank.txt"

@@ -133,7 +133,11 @@ func webpDimensions(data []byte) (width, height int, ok bool) {
 }
 
 func ImageFile(path string) (wire.Block, error) {
-	b, err := readFileLimited(path, maxImageBytes)
+	return ImageFileAt("", path)
+}
+
+func ImageFileAt(cwd, path string) (wire.Block, error) {
+	b, err := readFileLimited(HostWorkspacePath(cwd, path), maxImageBytes)
 	if err != nil {
 		return wire.Block{}, fmt.Errorf("cannot read image %s", path)
 	}

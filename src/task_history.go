@@ -24,31 +24,81 @@ type recoveryClaim struct {
 }
 
 type taskPolicy struct {
-	Mode      string   `json:"mode"`
-	Sandbox   string   `json:"sandbox"`
-	Network   bool     `json:"network"`
-	Tools     []string `json:"tools"`
-	DenySpawn bool     `json:"deny_spawn,omitempty"`
-	Roots     []string `json:"roots,omitempty"`
-	MaxSteps  int      `json:"max_steps,omitempty"`
+	Mode       string     `json:"mode"`
+	Sandbox    string     `json:"sandbox"`
+	Network    bool       `json:"network"`
+	Tools      []string   `json:"tools"`
+	ToolLimits [][]string `json:"tool_limits,omitempty"`
+	DenySpawn  bool       `json:"deny_spawn,omitempty"`
+	Roots      []string   `json:"roots,omitempty"`
+	MaxSteps   int        `json:"max_steps,omitempty"`
+}
+
+// ResumeSettings only restores restrictions from the active branch. A past
+// approval must never grant more access than today's workspace settings.
+func (store *Store) ResumeSettings(id string, cfg *Config) error {
+	e, err := store.latestEventOnHeadPath(id, "user")
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var saved struct {
+		Task   TaskOptions `json:"task_options"`
+		Effort string      `json:"session_effort"`
+		Fast   *bool       `json:"session_fast"`
+		Policy *taskPolicy `json:"task_policy"`
+	}
+	if !decodeStoredEvent(e.Payload, &saved) {
+		return errors.New("cannot read saved task settings")
+	}
+	if saved.Fast != nil {
+		cfg.Fast = saved.Fast
+	}
+	if saved.Effort != "" {
+		cfg.Effort = saved.Effort
+	}
+	if cfg.Task.Profile == "" {
+		cfg.Task.Profile = saved.Task.Profile
+	}
+	if p := saved.Policy; p != nil {
+		cfg.restrictAccess(p.Mode, p.Sandbox, p.Network)
+		cfg.resumePolicy = p
+	}
+	return nil
 }
 
 func (s Scope) taskPolicy() taskPolicy {
 	return taskPolicy{
 		Mode: s.permissionMode(), Sandbox: s.Config.Sandbox, Network: s.Config.Network,
-		Tools: s.AllowedTools, DenySpawn: s.denyAgentSpawn, MaxSteps: s.Config.MaxSteps,
+		Tools: s.AllowedTools, ToolLimits: s.toolLimits, DenySpawn: s.denyAgentSpawn, MaxSteps: s.Config.MaxSteps,
 		Roots: canonicalFileRoots(s.Session.CWD, s.Config.configuredWriteRoots()),
 	}
 }
 
-func (p taskPolicy) restrict(s *Scope, cfg *Config) error {
-	if p.Tools != nil {
-		if s.AllowedTools != nil && !slices.Equal(s.AllowedTools, p.Tools) {
-			return errors.New("cannot recover with a changed tool allowlist")
-		}
-		s.AllowedTools = p.Tools
-	}
+func (p taskPolicy) limitTools(s *Scope) {
 	s.denyAgentSpawn = s.denyAgentSpawn || p.DenySpawn
+	// All lists must match. Keep glob patterns intact across subsequent resumes.
+	for _, tools := range append(slices.Clone(p.ToolLimits), p.Tools) {
+		if tools == nil {
+			continue
+		}
+		if s.AllowedTools == nil {
+			s.AllowedTools = tools
+		} else if !slices.Equal(s.AllowedTools, tools) && !slices.ContainsFunc(s.toolLimits, func(limit []string) bool {
+			return slices.Equal(limit, tools)
+		}) {
+			s.toolLimits = append(s.toolLimits, tools)
+		}
+	}
+}
+
+func (p taskPolicy) restrict(s *Scope, cfg *Config) error {
+	if p.Tools != nil && s.AllowedTools != nil && !slices.Equal(s.AllowedTools, p.Tools) {
+		return errors.New("cannot recover with a changed tool allowlist")
+	}
+	p.limitTools(s)
 	s.permissionCeiling = stricterPermissionMode(s.permissionCeiling, p.Mode)
 	cfg.MaxSteps = tighter(cfg.MaxSteps, p.MaxSteps)
 	cfg.Network = cfg.Network && p.Network
@@ -292,7 +342,7 @@ func (k *Kernel) ExportSession(id, format string) (string, error) {
 		for _, line := range lines {
 			fmt.Fprintf(&out, "<h2>%s</h2><pre>%s</pre>\n", line.Role, html.EscapeString(line.Text))
 		}
-	case "markdown", "md", "text":
+	case "", "markdown":
 		for _, line := range lines {
 			fmt.Fprintf(&out, "## %s\n\n%s\n\n", line.Role, line.Text)
 		}

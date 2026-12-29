@@ -202,7 +202,7 @@ export function createAda(options = {}) {
       await call("session/close", { sessionId: id })
     }
     try {
-      for (const [configId, value] of Object.entries({ mode: options.mode ?? "ask", model: settings.model ?? options.model })) {
+      for (const [configId, value] of Object.entries({ mode: options.mode, model: settings.model ?? options.model })) {
         if (value !== undefined) await call("session/set_config_option", { sessionId: id, configId, value })
       }
     } catch (error) {

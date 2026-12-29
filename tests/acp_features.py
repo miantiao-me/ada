@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 ada, cwd = sys.argv[1], sys.argv[2]
-p = subprocess.Popen([ada, "rpc"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+p = subprocess.Popen([ada, "acp"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
 nid = 0
 perms = []
 updates = []

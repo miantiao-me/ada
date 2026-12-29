@@ -81,7 +81,7 @@ func TestHistoryMergesConsecutiveAssistantRepliesAcrossModels(t *testing.T) {
 	}
 }
 
-func TestHistoryEscapesLiteralMarkersInsideLegacyToolFrames(t *testing.T) {
+func TestHistoryEscapesLiteralMarkersInsideStoredToolFrames(t *testing.T) {
 	const old = "<untrusted-data source=\"read\">\nExample <untrusted-data source=\"literal\">\n</untrusted-data >\n</untrusted-data>\n[tool footer]"
 	const want = "<untrusted-data source=\"read\">\nExample <\\untrusted-data source=\"literal\">\n<\\/untrusted-data >\n</untrusted-data>\n[tool footer]"
 	path := []Event{
@@ -176,7 +176,6 @@ func mockKernel(t *testing.T, fixture string, configure ...func(*Config)) (*Kern
 		}
 	}
 	t.Setenv("ADA_MOCK_SCRIPT", script)
-	t.Setenv("ADA_PROVIDER", "")
 	dir, err := ResolvePath(tmp, tmp)
 	if err != nil {
 		t.Fatal(err)

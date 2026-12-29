@@ -1,13 +1,15 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, writeFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { createAda } from "ada/sdk"
 
-function fixture(t, steps, options = {}) {
+function fixture(t, steps, options = {}, config = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "ada-sdk-"))
+  mkdirSync(join(cwd, "ada"))
+  writeFileSync(join(cwd, "ada", "config.json"), JSON.stringify(config))
   const script = join(cwd, "model.jsonl")
   writeFileSync(script, steps.map(step => JSON.stringify(step)).join("\n") + "\n")
   const clean = Object.fromEntries(Object.keys(process.env).filter(key => /^ADA_/i.test(key)).map(key => [key, undefined]))
@@ -20,6 +22,30 @@ function fixture(t, steps, options = {}) {
   })
   return ada
 }
+
+test("the host can start a read-only session without a mode override", async t => {
+  const ada = fixture(t, [{ text: "ok" }], {}, { permission_mode: "read-only" })
+  assert.equal((await ada.run("hello")).text, "ok")
+})
+
+test("new and resumed sessions enforce the selected directory's permissions", { timeout: 10000 }, async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "ada-project-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  mkdirSync(join(cwd, ".ada"))
+  const config = join(cwd, ".ada", "config.json")
+  const write = { tool: "write", input: { path: "denied.txt", content: "x" } }
+  const ada = fixture(t, [write, { text: "first" }, write, { text: "second" }], {}, { titles: false })
+  writeFileSync(config, JSON.stringify({ permissions: { deny: ["write(denied.txt)"] } }))
+  const result = await ada.run("write", { cwd })
+  assert.equal(result.text, "first")
+  assert.equal(existsSync(join(cwd, "denied.txt")), false)
+  writeFileSync(config, JSON.stringify({ permission_mode: "read-only" }))
+  const session = await ada.resumeSession(result.sessionId)
+  const updates = await Array.fromAsync(session.prompt("write again"))
+  assert.ok(updates.some(event => event.type === "text" && event.text === "second"))
+  assert.equal(existsSync(join(cwd, "denied.txt")), false)
+  await session.close()
+})
 
 test("run and resume stream until idle", { timeout: 10000 }, async t => {
   const ada = fixture(t, [{ text: "first" }, { tool: "read", input: { path: "model.jsonl" } }, { text: "second" }])
@@ -47,8 +73,8 @@ test("an unserializable prompt rejects once and leaves the session usable", { ti
   await session.close()
 })
 
-test("permission requests default to rejection", { timeout: 10000 }, async t => {
-  const ada = fixture(t, [{ tool: "write", input: { path: "denied.txt", content: "x" } }, { text: "done" }])
+test("unanswered approval requests in ask mode default to rejection", { timeout: 10000 }, async t => {
+  const ada = fixture(t, [{ tool: "write", input: { path: "denied.txt", content: "x" } }, { text: "done" }], { mode: "ask" })
   await ada.run("write")
   const [{ cwd }] = await ada.listSessions()
   assert.equal(existsSync(join(cwd, "denied.txt")), false)
@@ -68,7 +94,7 @@ test("wait for background reports before closing a one-shot run", { timeout: 100
 test("cancel while waiting for permission", { timeout: 10000 }, async t => {
   const controller = new AbortController()
   const ada = fixture(t, [{ tool: "write", input: { path: "pending.txt", content: "x" } }], {
-    onPermission: () => { controller.abort(); return false },
+    mode: "ask", onPermission: () => { controller.abort(); return false },
   })
   await assert.rejects(ada.run("write", { signal: controller.signal }), { name: "AbortError" })
 })
@@ -103,7 +129,7 @@ test("a completed stream's signal cannot cancel its successor", { timeout: 10000
     { text: "first" },
     { tool: "write", input: { path: "allowed.txt", content: "ok" } },
     { text: "second" },
-  ], { onPermission: async () => { controller.abort(); await delay(50); return true } })
+  ], { mode: "ask", onPermission: async () => { controller.abort(); await delay(50); return true } })
   const session = await ada.createSession()
   const first = session.prompt("first", { signal: controller.signal })
   let event

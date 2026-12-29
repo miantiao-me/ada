@@ -318,7 +318,10 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 			r.fail(id, -32603, err.Error(), nil)
 			return
 		}
-		r.activate(ctx, s, workspace, r.k.sessionConfig(workspace), false)
+		if err := r.activate(ctx, s, workspace, r.k.Config, false); err != nil {
+			r.fail(id, -32602, err.Error(), nil)
+			return
+		}
 		r.k.replaceRPCServers(s.ID, servers)
 		commands := r.commands(ctx)
 		r.replyToSessionOpen(id, s.ID, m, "", commands)
@@ -365,7 +368,10 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 			if supplied {
 				workspace = AbsoluteFilePath(r.k.CWD, workspace)
 			}
-			r.activate(ctx, val, workspace, r.k.Config, true)
+			if err := r.activate(ctx, val, workspace, r.k.Config, true); err != nil {
+				r.fail(id, -32602, err.Error(), nil)
+				return
+			}
 		}
 		if incoming != nil {
 			r.stopCommandDiscovery(sid)

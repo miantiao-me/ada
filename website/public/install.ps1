@@ -38,23 +38,22 @@ try {
     $sums[$name] = $f[0]
   }
   if (-not $sums[$asset]) { throw "ada install: checksums.txt has no entry for $asset" }
-  $download = if ($sums["$asset.gz"]) { "$asset.gz" } else { $asset }
+  $download = "$asset.gz"
+  if (-not $sums[$download]) { throw "ada install: checksums.txt has no entry for $download" }
   Write-Host "Downloading $base/$download"
   Invoke-WebRequest -UseBasicParsing "$base/$download" -OutFile "$tmp\$download"
-  if ($download -ne $asset) {
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath "$tmp\$download").Hash -ne $sums[$download]) {
-      throw "ada install: checksum mismatch for $download"
-    }
-    $stream = [IO.File]::OpenRead("$tmp\$download")
-    $gzip = $null
-    try {
-      $gzip = [IO.Compression.GZipStream]::new($stream, [IO.Compression.CompressionMode]::Decompress)
-      $output = [IO.File]::Create("$tmp\$asset")
-      try { $gzip.CopyTo($output) } finally { $output.Dispose() }
-    } finally {
-      if ($gzip) { $gzip.Dispose() }
-      $stream.Dispose()
-    }
+  if ((Get-FileHash -Algorithm SHA256 -LiteralPath "$tmp\$download").Hash -ne $sums[$download]) {
+    throw "ada install: checksum mismatch for $download"
+  }
+  $stream = [IO.File]::OpenRead("$tmp\$download")
+  $gzip = $null
+  try {
+    $gzip = [IO.Compression.GZipStream]::new($stream, [IO.Compression.CompressionMode]::Decompress)
+    $output = [IO.File]::Create("$tmp\$asset")
+    try { $gzip.CopyTo($output) } finally { $output.Dispose() }
+  } finally {
+    if ($gzip) { $gzip.Dispose() }
+    $stream.Dispose()
   }
   if ((Get-FileHash -Algorithm SHA256 -LiteralPath "$tmp\$asset").Hash -ne $sums[$asset]) {
     throw "ada install: checksum mismatch for $asset"

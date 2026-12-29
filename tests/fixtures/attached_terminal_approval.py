@@ -38,7 +38,7 @@ for args, decision in ((["-p", "Write a note."], b"y"), ([], b"n")):
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
     try:
         with subprocess.Popen(
-            [program, "--no-save", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            [program, "--no-save", *(args or ["-i"])], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=slave, start_new_session=True,
         ) as process:
             os.close(slave)

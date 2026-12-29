@@ -16,9 +16,18 @@ Ada reads UTF-8 JSON with unique keys in this order.
 2. `.ada/config.json` for repository settings.
 3. `~/.config/ada/projects.json` for personal overrides by project path, including saved approvals.
 
-Later values win. Write roots, permission rules and hooks accumulate. Each `web_search` object replaces the previous one. Flags and `ADA_MODEL` override settings for one run. Configuration errors identify the file.
+Later values usually win. Repository settings can tighten your permission mode. Only trusted projects can add allow rules. Write roots, permission rules and hooks accumulate. Each `web_search` object replaces the previous one. Flags and `ADA_MODEL` override settings for one run. Configuration errors identify the file.
 
-In a conversation, `/model`, `/effort` and `/fast` persist even with `--no-save`. Ada updates the project file if it already sets the key, otherwise your personal config. `/mode` applies only to the session.
+Choose how long a setting should last.
+
+| Scope | Example | Stored in |
+| --- | --- | --- |
+| This invocation | `ada -m provider/model "Summarize this"` | No change to defaults |
+| Current conversation | `/model provider/model` | Session history after a turn |
+| New sessions in this project | `/model provider/model --project` | Your entry in `projects.json` |
+| Personal default | `/model provider/model --global` | Your `config.json` |
+
+`/effort low`, `/fast on` and `/mode ask` accept the same scope flags. Use `--no-save` to keep history in memory. Saving a default explicitly still works. These commands leave the repository's `.ada/config.json` untouched.
 
 ## Defaults
 
@@ -62,4 +71,8 @@ In a conversation, `/model`, `/effort` and `/fast` persist even with `--no-save`
 
 Set [`task`, `model_routes`, `workspaces` and `cache_reads`](tasks.md) in your personal config or a project's entry in `projects.json`. Repository settings cannot enable them. Check [hook permissions](hooks.md#trust) separately.
 
-Resuming from another directory keeps the startup configuration. Relative file paths and `@` mentions use the saved session directory. Rules in `projects.json` use the project where you saved them.
+`ada -s SESSION_ID` and `/resume SESSION_ID` open the saved workspace with its project settings and trust rules. Check `/status` for the active directory. Relative paths in `--prompt-file`, `--file`, `--image`, `@` mentions and file tools start there. Relative `--db` and `--plugin` paths stay anchored to the directory where you started Ada.
+
+Ada stores conversations in `~/.local/share/ada/ada.db` or `$XDG_DATA_HOME/ada/ada.db`. Use `--db PATH` or `ADA_DB` to select a separate database.
+
+Use `ada -c` to continue the last active conversation here. `ada sessions` and `ada log` use the same directory and skip empty sessions. Add `--all` to either command to include other directories.

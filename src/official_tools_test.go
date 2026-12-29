@@ -123,9 +123,9 @@ ada.registerTool({name:"probe",access:{files:"read",policy:"read"}},async () => 
 	}
 }
 
-func TestDisabledProviderRejectsProtocolAlias(t *testing.T) {
+func TestDisabledProtocolRejectsCustomProvider(t *testing.T) {
 	k, _ := mockKernel(t, `{"text":"unexpected"}`, func(c *Config) {
-		c.Providers = map[string]Provider{"fixture": {API: "chat", BaseURL: "http://localhost"}}
+		c.Providers = map[string]Provider{"fixture": {API: "openai-completions", BaseURL: "http://localhost"}}
 		c.Plugins = map[string]PluginConfig{"provider.completions": {Enabled: new(false)}}
 	})
 	if _, err := k.llm.Complete(t.Context(), k.Config, "fixture/model", "", wire.Request{}, nil); err == nil || !strings.Contains(err.Error(), "plugin completions is disabled") {

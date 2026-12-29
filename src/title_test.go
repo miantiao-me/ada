@@ -56,7 +56,7 @@ func TestAutomaticTitleRunsOutsideTheTurn(t *testing.T) {
 			cwd := t.TempDir()
 			var titleModel ModelSpec
 			titleModel.Fast.Tier = "fast"
-			cfg := Config{Model: "fixture/chat", Titles: "fixture/short-title", MaxSteps: 3, Fast: !tc.fast,
+			cfg := Config{Model: "fixture/chat", Titles: "fixture/short-title", MaxSteps: 3, Fast: new(!tc.fast),
 				Providers: map[string]Provider{"fixture": {
 					API: "anthropic-messages", BaseURL: server.URL, Models: map[string]ModelSpec{"short-title": titleModel},
 				}}}

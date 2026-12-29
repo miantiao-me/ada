@@ -216,6 +216,12 @@ func TestFilePermissionPatternsAcrossFileTools(t *testing.T) {
 	if result := call("read", wire.Object{"path": filepath.Join(dir, "src", "approval.md")}); !result.IsError || !strings.Contains(result.Content, "no interactive client is attached") {
 		t.Fatalf("ask rule on the absolute target was ignored: %+v", result)
 	}
+	if _, err := os.Stat(filepath.Join(dir, "SRC", "DIRECT.TXT")); err == nil {
+		result := call("read", wire.Object{"path": "SRC/DIRECT.TXT"})
+		if !result.IsError || !strings.Contains(result.Content, "denied by permission rule") {
+			t.Fatalf("alternate case bypassed a deny rule: %+v", result)
+		}
+	}
 	var ask Ask
 	s.Approve = func(_ context.Context, pending Ask) Answer {
 		ask = pending

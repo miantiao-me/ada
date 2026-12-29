@@ -76,7 +76,7 @@ func (s *Store) deliverReport(ctx context.Context, parent, id string, current wi
 	var payload string
 	err = tx.QueryRowContext(ctx, `WITH RECURSIVE branch(id) AS (
  SELECT head FROM sessions WHERE id=?
- UNION SELECT e.parent_id FROM events e JOIN branch b ON b.id=e.id WHERE e.parent_id<>''
+ UNION SELECT e.parent_id FROM events e JOIN branch b ON b.id=e.id WHERE e.parent_id IS NOT NULL
  ) DELETE FROM ada_reports WHERE id=? AND parent=? AND anchor IN (SELECT id FROM branch) RETURNING payload`, parent, id, parent).Scan(&payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

@@ -191,23 +191,6 @@ func (t *turnSchedule) sendModel(ctx context.Context, models *turnModels, step *
 	}
 	if err != nil && k.llm.mock == nil && !s.replay {
 		t.owner.releaseModelResponse()
-		if step.emitted || modelCtx.Err() != nil {
-			return response, err
-		}
-		current := s.Config.Model
-		next := s.Config.subscriptionModel(modelCtx, current, err)
-		if models.canSwitch(next, canonical) {
-			if models.primary == current {
-				models.primary = next
-			}
-			if s.sessionModel == current {
-				s.sessionModel = next
-			}
-			models.selectModel(next)
-			k.lifecycle(ctx, *s, "model_changed", wire.Object{"model": next, "reason": "replacement"})
-			// A model-level 404 produced no reply. Reuse the prepared prompt.
-			return k.llm.Complete(modelCtx, s.Config, next, s.Session.Agent, request, emit)
-		}
 	}
 	return response, err
 }

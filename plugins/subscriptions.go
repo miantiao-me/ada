@@ -12,7 +12,7 @@ type Subscription struct {
 		DefaultToken, PortFile string
 		Reports                map[string]struct{ Path, OnLogin string }
 	}
-	Protocol, Label, Plans, Alias                                            string
+	Protocol, Label, Plans                                                   string
 	Issuer, Auth, Token, Client, Scope, RefreshScope, Host, Listen, Callback string
 	Params                                                                   map[string]string
 	Nonce                                                                    bool
@@ -23,7 +23,6 @@ type Subscription struct {
 	Claims, Account, Plan, AccountHeader, AccountError string
 	Headers, UsageHeaders                              map[string]string
 	Models, Usage, TrimBase, UsageAccountHeader, Quota string
-	Replacements                                       map[string]string
 	module                                             func() (*Module, error)
 	encoder                                            func() (program, error)
 }

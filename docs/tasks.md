@@ -17,7 +17,7 @@ ada --workspace ../reports -p "Compare sales.csv with ../reports/forecast.csv"
 | `general` | Inherit tools and permissions. Default for new sub-agents. |
 | `explore` | Search code read-only with a sandboxed shell where supported. |
 
-Without `--profile` the main agent can use all enabled tools. [Plugin settings](plugins.md#official-plugins) can extend `tiny` or `research`. Parent limits and permissions still apply.
+A profile sets the agent’s tools and approach. The permission mode limits which actions it may take. Use `/status` to check the effective settings and `/tools` to list tools. When you continue a session, Ada uses its saved profile unless you select a profile or set a new default. Saved tool and delegation restrictions still apply. Use `/new` for a fresh session with the current defaults. [Plugin settings](plugins.md#official-plugins) can extend `tiny` or `research`. Parent limits and permissions still apply.
 
 Use `--profile NAME` with any [agent profile](subagents.md#agent-profiles). It can set the model, effort and step limit and restrict tools, permissions and network access. Review project profiles first because they override personal profiles.
 

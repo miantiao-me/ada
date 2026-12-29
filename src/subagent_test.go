@@ -412,8 +412,8 @@ func TestAgentProfilesMatchAdvertisedTypes(t *testing.T) {
 		}
 	}
 	write(filepath.Join(ConfigDir(), "agents", "custom.md"), "---\ndescription: User profile\n---\n")
-	write(filepath.Join(dir, ".ada", "agents", "custom.md"), "---\nnetwork: yes\n---\n")
-	write(filepath.Join(dir, ".ada", "agents", "alias.md"), "---\nname: renamed\ndescription: \u3000Renamed profile\u00a0\nsteps: 2\n---\n")
+	write(filepath.Join(dir, ".ada", "agents", "custom.md"), "---\nnetwork: true\n---\n")
+	write(filepath.Join(dir, ".ada", "agents", "alias.md"), "---\nname: renamed\ndescription: \u3000Renamed profile\u00a0\nmax_steps: 2\n---\n")
 	write(filepath.Join(dir, ".ada", "plugins", "agents.js"), `
 try {
 	ada.registerAgent({name: "broken", description: "Bad plugin", context: "parallel"});

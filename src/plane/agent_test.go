@@ -20,6 +20,14 @@ func TestAgentProfilePreservesUnicodeWhitespace(t *testing.T) {
 	}
 }
 
+func TestAgentProfileRequiresCanonicalFields(t *testing.T) {
+	for _, field := range []string{"steps: 3", "permission_mode: ask", "mode: read_only", "spawn: yes", "network: no"} {
+		if _, err := ParseAgentProfile("reader", "---\ndescription: Reader\n"+field+"\n---\n"); err == nil {
+			t.Errorf("accepted %q", field)
+		}
+	}
+}
+
 func TestAgentProfileDiagnosticsKeepCompleteCharacters(t *testing.T) {
 	for _, test := range []struct{ header, diagnostic string }{
 		{strings.Repeat("说明\"", 15), "expected key: value, got \"" + strings.Repeat("说明\"", 8) + "说\""},

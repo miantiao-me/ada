@@ -23,8 +23,6 @@ type SandboxPolicy struct {
 
 func ParseSandboxMode(mode string) string {
 	switch mode {
-	case "auto":
-		return "on"
 	case "on", "off", "require":
 		return mode
 	default:

@@ -15,6 +15,19 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
+func TestCommandArgumentsStayLiteral(t *testing.T) {
+	for _, tc := range []struct{ args, want string }{
+		{`"two words" #123`, "two words|#123"},
+		{`my\ file "$HOME"`, "my file|$HOME"},
+		{`'$(whoami)' "a\"b"`, `$(whoami)|a"b`},
+		{`"unclosed words`, `"unclosed words|`},
+	} {
+		if got := renderCommand("$1|$2|$ARGUMENTS", tc.args); got != tc.want+"|"+tc.args {
+			t.Errorf("arguments %q rendered as %q", tc.args, got)
+		}
+	}
+}
+
 func TestReadOnlyToolListingIncludesCoreAndActivatedTools(t *testing.T) {
 	k, _ := mockKernel(t, `{"tool":"tool_search","input":{"query":"web_fetch","limit":1}}
 {"tool":"bash","input":{"command":"echo SHELL_RAN"}}
@@ -70,8 +83,8 @@ func TestModelChoicesSortByCompleteReferenceWithinProviderRank(t *testing.T) {
 	setupCatalogTest(t)
 	t.Setenv("ADA_KEYCHAIN_FILE", filepath.Join(t.TempDir(), "keys.json"))
 	writeConfigFixture(t, ModelCatalogPath(), `{
-		"fixture": {"api":"chat","models":{"z":{},"a":{}}},
-		"fixture-cn": {"api":"chat","models":{"m":{}}}
+		"fixture": {"api":"openai-completions","models":{"z":{},"a":{}}},
+		"fixture-cn": {"api":"openai-completions","models":{"m":{}}}
 	}`)
 	var ids []string
 	for _, model := range ModelChoices(Config{}, "fixture", true) {

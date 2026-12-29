@@ -63,8 +63,32 @@ func (turn *rpcTurn) admitting() bool {
 	return turn != nil && turn.phase != rpcTurnRunning
 }
 
-func (r *rpc) activate(ctx context.Context, session Session, commandCWD string, cfg Config, resume bool) {
-	cfg = cfg.WithModelCatalog()
+func (r *rpc) activate(ctx context.Context, session Session, commandCWD string, cfg Config, resume bool) error {
+	cwd := r.k.sessionWorkspace(session.CWD)
+	if cwd != r.k.CWD {
+		local, err := readConfig(cwd, cfg.env)
+		if err != nil {
+			return err
+		}
+		// A client-selected directory may tighten access, never grant host privileges.
+		cfg.setWorkspaceWriteRoot(cwd)
+		cfg.restrictAccess(local.PermissionMode, local.Sandbox, local.Network)
+		cfg.Permissions.Allow = slices.DeleteFunc(slices.Clone(cfg.Permissions.Allow), func(rule string) bool {
+			return !slices.Contains(local.Permissions.Allow, rule)
+		})
+		cfg.Permissions.Deny = slices.Concat(cfg.Permissions.Deny, local.Permissions.Deny)
+		cfg.Permissions.Ask = slices.Concat(cfg.Permissions.Ask, local.Permissions.Ask)
+		cfg.Task = cfg.Task.WithDefaults(local.Task)
+	}
+	if resume {
+		if err := r.readStore().ResumeSettings(session.ID, &cfg); err != nil {
+			return err
+		}
+	}
+	cfg, _, err := r.k.EffectiveConfig(ctx, cwd, cfg.WithModelCatalog())
+	if err != nil {
+		return err
+	}
 	model := canonicalModelRef(cfg, cfg.Model)
 	if resume {
 		if last, ok := resolveModel(cfg, r.readStore().lastModel(session.ID)); ok {
@@ -76,11 +100,12 @@ func (r *rpc) activate(ctx context.Context, session Session, commandCWD string, 
 	r.k.AttachSession(session.ID)
 	r.sessions[session.ID] = &rpcSession{
 		ctx: ctx, cancel: cancel, commandCWD: commandCWD, base: cfg,
-		config: Prompt{Model: model, Effort: cfg.Effort, Fast: &fast},
+		config: Prompt{Model: model, Mode: cfg.PermissionMode, Effort: cfg.Effort, Fast: &fast},
 	}
 	if resume {
 		r.scheduleWake(session.ID, r.sessions[session.ID])
 	}
+	return nil
 }
 
 func (r *rpc) closeSession(ctx context.Context, sid string) {
@@ -328,6 +353,7 @@ func (r *rpc) startPrompt(sid string, session *rpcSession, request *rpcPrompt) b
 		request.input = &parsed
 	}
 	input := session.config
+	input.sessionBase = &session.base
 	input.Task, input.Recover, input.host = request.task, request.recover, r.host
 	if r.taskEvents {
 		input.OnTask = func(state string) {

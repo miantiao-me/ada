@@ -664,7 +664,7 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 		var orphaned bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 			SELECT 1 FROM events AS child
-			WHERE child.session_id=? AND child.parent_id<>''
+			WHERE child.session_id=? AND child.parent_id IS NOT NULL
 				AND NOT EXISTS (SELECT 1 FROM events AS parent WHERE parent.id=child.parent_id)
 		)`, d.Session.ID).Scan(&orphaned)
 		if err != nil {

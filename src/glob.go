@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 type ignoreRule struct {
@@ -110,6 +112,11 @@ func joinGitPath(dir, path string) string {
 	return filepath.Join(dir, path)
 }
 
+func matchGlob(pattern, path string) bool {
+	matched, _ := doublestar.Match(pattern, path)
+	return matched
+}
+
 func ignoredBy(files []ignoreFile, path string, isDir bool) bool {
 	ignored := false
 	for _, file := range files {
@@ -122,7 +129,7 @@ func ignoredBy(files []ignoreFile, path string, isDir bool) bool {
 			if rule.byName {
 				subject = filepath.Base(path)
 			}
-			if (globOptions{}).match(rule.pattern, subject) {
+			if matchGlob(rule.pattern, subject) {
 				ignored = !rule.include
 			}
 		}

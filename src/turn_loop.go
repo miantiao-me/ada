@@ -33,7 +33,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 	cfg.PermissionMode = cmp.Or(p.Mode, cfg.PermissionMode)
 	cfg.Effort = cmp.Or(p.Effort, cfg.Effort)
 	if p.Fast != nil {
-		cfg.Fast = *p.Fast
+		cfg.Fast = p.Fast
 	}
 	s.Config = cfg
 	r = Result{Type: "result", Model: cfg.Model, Session: s.Session.ID, Stop: "end_turn", BackgroundReport: reportTurn}
@@ -190,9 +190,6 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 				cfg.Model = model
 			}
 		}
-	}
-	if k.llm.mock == nil && !s.replay {
-		cfg.Model = cfg.subscriptionModel(ctx, cfg.Model, nil)
 	}
 	s.Config, scope.Config, r.Model = cfg, cfg, cfg.Model
 	if p.claim == nil {

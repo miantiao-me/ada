@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"runtime"
-	"strings"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -24,10 +23,7 @@ func init() {
 }
 
 func linuxSecretAttributes(service, account string) map[string]string {
-	if service == "ada" {
-		return map[string]string{"service": service, "account": account}
-	}
-	return map[string]string{"service": service, "username": account}
+	return map[string]string{"service": service, "account": account}
 }
 
 func searchLinuxSecrets(ctx context.Context, conn *dbus.Conn, attrs map[string]string) (unlocked, locked []dbus.ObjectPath, err error) {
@@ -138,25 +134,19 @@ func linuxSecretNames() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	var names []string
-	for _, search := range []map[string]string{{"service": "ada"}, {"username": "ada"}} {
-		unlocked, locked, err := searchLinuxSecrets(ctx, conn, search)
-		if err != nil {
+	unlocked, locked, err := searchLinuxSecrets(ctx, conn, map[string]string{"service": "ada"})
+	if err != nil {
+		return nil
+	}
+	for _, path := range append(unlocked, locked...) {
+		var attrs dbus.Variant
+		item := conn.Object(secretBusName, path)
+		if err := item.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, "org.freedesktop.Secret.Item", "Attributes").Store(&attrs); err != nil {
 			continue
 		}
-		for _, path := range append(unlocked, locked...) {
-			var attrs dbus.Variant
-			item := conn.Object(secretBusName, path)
-			if err := item.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, "org.freedesktop.Secret.Item", "Attributes").Store(&attrs); err != nil {
-				continue
-			}
-			values, _ := attrs.Value().(map[string]string)
-			if values["service"] == "ada" {
-				if name, ok := values["account"]; ok {
-					names = append(names, name)
-				}
-			} else if name, ok := strings.CutPrefix(values["service"], "ada:"); ok {
-				names = append(names, name)
-			}
+		values, _ := attrs.Value().(map[string]string)
+		if name := values["account"]; name != "" {
+			names = append(names, name)
 		}
 	}
 	return names

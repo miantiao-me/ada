@@ -84,7 +84,9 @@ type Event struct {
 
 var ErrNotFound = errors.New("not found")
 
+const storeVersion = "2"
 const storeSchema = `
+	PRAGMA user_version = ` + storeVersion + `;
 	CREATE TABLE IF NOT EXISTS sessions (
 		id TEXT PRIMARY KEY, created_ns INTEGER NOT NULL, head TEXT,
 		cwd TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
@@ -110,9 +112,6 @@ const storeSchema = `
     CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id,id);
 	CREATE TABLE IF NOT EXISTS blobs (
 		hash TEXT PRIMARY KEY, size INTEGER NOT NULL, data BLOB NOT NULL
-	);
-	CREATE TABLE IF NOT EXISTS projects (
-		path TEXT PRIMARY KEY, added_ns INTEGER NOT NULL, removed INTEGER NOT NULL DEFAULT 0
 	);
 	CREATE TABLE IF NOT EXISTS ada_mcp_catalog ` + mcpCatalogSchema + `;
 `
@@ -229,6 +228,10 @@ func (s *Store) openReadOnlyStore(cause error) (*Store, error) {
 	if err != nil {
 		return nil, cause
 	}
+	if _, err := storeInitialized(reader.db); err != nil {
+		reader.Close()
+		return nil, err
+	}
 	// The database must already have the schema needed to read the session tree.
 	if _, err := scanSession(reader.db.QueryRow("SELECT " + sessionColumns + " FROM sessions LIMIT 0")); errors.Is(err, ErrNotFound) {
 		reader.readOnly = true
@@ -275,12 +278,32 @@ func enableStoreWAL(db *sql.DB, empty bool) error {
 	}
 }
 
+func storeInitialized(db storeReader) (bool, error) {
+	var version string
+	var tables int
+	if err := db.QueryRow(`SELECT user_version, (
+		SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','events')
+	) FROM pragma_user_version`).Scan(&version, &tables); err != nil {
+		return false, storeSetupError{"schema", err}
+	}
+	if version == "0" && tables == 0 {
+		return false, nil
+	}
+	if version != storeVersion || tables != 2 {
+		return false, errors.New("incompatible session database: select a new path with --db or ADA_DB")
+	}
+	return true, nil
+}
+
 func (s *Store) initSchema() error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return storeSetupError{"schema", err}
 	}
 	defer tx.Rollback()
+	if ready, err := storeInitialized(tx); err != nil || ready {
+		return err
+	}
 	if _, err := tx.Exec(storeSchema); err != nil {
 		return storeSetupError{"schema", err}
 	}
@@ -356,7 +379,7 @@ func optionalStoreText(value string) any {
 
 const sessionColumns = `id,cwd,title,COALESCE(head,''),created_ns,COALESCE(parent_session,''),COALESCE(spawn_event,''),COALESCE(agent,''),
 	(SELECT count(*) FROM events WHERE session_id=sessions.id),
-	COALESCE((SELECT ts_ns FROM events WHERE id=sessions.head),created_ns)`
+	MAX(created_ns,COALESCE((SELECT ts_ns FROM events WHERE id=sessions.head),created_ns)) AS last_activity_ns`
 
 type rowScanner interface{ Scan(...any) error }
 
@@ -425,7 +448,14 @@ func (s *Store) List(cwd, parent string, limit int) ([]Session, error) {
 		limit = 1000
 	}
 	limit = min(limit, 2000)
-	return queryRows(s.db, scanSession, "SELECT "+sessionColumns+" FROM sessions WHERE COALESCE(parent_session,'')=? AND (?='' OR cwd=?) ORDER BY id DESC LIMIT ?", parent, cwd, cwd, limit)
+	return queryRows(s.db, scanSession, "SELECT "+sessionColumns+" FROM sessions WHERE parent_session IS ? AND (?='' OR cwd=?) ORDER BY id DESC LIMIT ?", optionalStoreText(parent), cwd, cwd, limit)
+}
+
+// Recent returns conversations with a current branch. An empty cwd spans all workspaces.
+func (s *Store) Recent(cwd string, limit int) ([]Session, error) {
+	return queryRows(s.db, scanSession, "SELECT "+sessionColumns+` FROM sessions
+		WHERE parent_session IS NULL AND head IS NOT NULL AND (?='' OR cwd=?)
+		ORDER BY last_activity_ns DESC, id DESC LIMIT ?`, cwd, cwd, limit)
 }
 
 func (s *Store) Children(id string) ([]Session, error) {
@@ -514,7 +544,7 @@ func (s *Store) abandonPrompt(ctx context.Context, prompt Event) error {
 	// Prompt hooks may have added tool events since the user message was saved.
 	_, err := s.db.ExecContext(ctx, `WITH RECURSIVE branch(id) AS (
 		SELECT head FROM sessions WHERE id=?
-		UNION ALL SELECT e.parent_id FROM events e JOIN branch b ON e.id=b.id WHERE e.parent_id<>''
+		UNION ALL SELECT e.parent_id FROM events e JOIN branch b ON e.id=b.id WHERE e.parent_id IS NOT NULL
 	) UPDATE sessions SET head=? WHERE id=? AND ? IN (SELECT id FROM branch)`,
 		prompt.Session, optionalStoreText(prompt.Parent), prompt.Session, prompt.ID)
 	return err
@@ -587,7 +617,7 @@ func (s *Store) eventPath(head string) ([]Event, error) {
 func (s *Store) eventPathIDs(head string) (map[string]bool, error) {
 	rows, err := s.db.Query(`WITH RECURSIVE branch(id) AS (
 		SELECT id FROM events WHERE id=?
-		UNION SELECT e.parent_id FROM events e JOIN branch b ON e.id=b.id WHERE e.parent_id<>''
+		UNION SELECT e.parent_id FROM events e JOIN branch b ON e.id=b.id WHERE e.parent_id IS NOT NULL
 	) SELECT id FROM branch`, head)
 	if err != nil {
 		return nil, err
@@ -608,7 +638,7 @@ func (s *Store) latestEventOnHeadPath(sid, kind string) (Event, error) {
 	return scanEvent(s.db.QueryRow(`WITH RECURSIVE branch(id,depth) AS (
 		SELECT head,0 FROM sessions WHERE id=?
 		UNION ALL SELECT e.parent_id,b.depth+1 FROM events e JOIN branch b ON e.id=b.id
-		WHERE e.parent_id<>''
+		WHERE e.parent_id IS NOT NULL
 	) SELECT `+eventColumns+`
 		FROM branch b JOIN events e ON b.id=e.id
 		WHERE e.kind=? ORDER BY b.depth LIMIT 1`, sid, kind))
@@ -621,7 +651,7 @@ func (s *Store) eventBranch(anchor, id string, previous []Event) ([]Event, error
 	}
 	path, err := queryRows(s.db, scanEvent, `WITH RECURSIVE branch(id,depth) AS (`+anchor+`
 		UNION ALL SELECT e.parent_id,b.depth+1 FROM events e JOIN branch b ON e.id=b.id
-		WHERE e.parent_id<>'' AND b.id IS NOT ?
+		WHERE e.parent_id IS NOT NULL AND b.id IS NOT ?
 	) SELECT `+eventColumns+`
 		FROM branch b JOIN events e ON b.id=e.id ORDER BY b.depth DESC`, id, previousHead)
 	if err == nil && len(path) != 0 && path[0].ID == previousHead {

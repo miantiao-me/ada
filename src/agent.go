@@ -189,9 +189,6 @@ func history(path []Event) []wire.Message {
 				continue
 			}
 			source := wire.Str(v["src"])
-			if model := wire.Str(v["model"]); source == "" && model != "" {
-				source = providers[defaults.Unqualified].API + "|" + defaults.Unqualified + "/" + model
-			}
 			b.assistant(source, decodeStoredBlocks([]byte(wire.JSON(v["content"]))))
 		case "agent_report":
 			b.user([]wire.Block{agentReportBlock(v)})
@@ -491,34 +488,7 @@ func (s Scope) toolAllowed(name string) bool {
 }
 
 func allowsAgentTool(tools []string, name string) bool {
-	return tools == nil || slices.ContainsFunc(tools, func(pattern string) bool { return matchToolName(pattern, name) })
-}
-
-func matchToolName(pattern, name string) bool {
-	prefix, rest, wildcard := strings.Cut(pattern, "*")
-	if !wildcard {
-		return pattern == name
-	}
-	name, ok := strings.CutPrefix(name, prefix)
-	if !ok {
-		return false
-	}
-	at := strings.LastIndexByte(rest, '*')
-	if at < 0 {
-		return strings.HasSuffix(name, rest)
-	}
-	name, ok = strings.CutSuffix(name, rest[at+1:])
-	if !ok {
-		return false
-	}
-	for part := range strings.SplitSeq(rest[:at], "*") {
-		_, tail, found := strings.Cut(name, part)
-		if !found {
-			return false
-		}
-		name = tail
-	}
-	return true
+	return tools == nil || slices.ContainsFunc(tools, func(pattern string) bool { return matchGlob(pattern, name) })
 }
 
 func (s Scope) readOnlyShell() bool {

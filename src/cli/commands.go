@@ -14,11 +14,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/charmbracelet/x/ansi"
 	ada "github.com/miantiao-me/ada/src"
 )
 
-func listSessions(store *ada.Store, out, stderr io.Writer) error {
-	rows, err := store.List("", "", 30)
+func listSessions(store *ada.Store, cwd string, out, stderr io.Writer) error {
+	rows, err := store.Recent(cwd, 30)
 	if err != nil {
 		return err
 	}
@@ -26,8 +27,11 @@ func listSessions(store *ada.Store, out, stderr io.Writer) error {
 		fmt.Fprintln(stderr, "no sessions yet")
 	}
 	for _, s := range rows {
-		title := clipLine(s.Title, 40)
-		fmt.Fprintf(out, "%s  %s  %+4d events  %s%s  %s\n", s.ID, formatDate(s.Created), s.Events, title, strings.Repeat(" ", 40-len(title)), s.CWD)
+		title := ""
+		if utf8.ValidString(s.Title) {
+			title = lineLabel(s.Title, 40)
+		}
+		fmt.Fprintf(out, "%s  %s  %+4d events  %s%s  %s\n", s.ID, formatDate(s.LastActivity), s.Events, title, strings.Repeat(" ", max(0, 40-ansi.StringWidth(title))), s.CWD)
 	}
 	return nil
 }
@@ -36,22 +40,7 @@ func formatDate(ns int64) string {
 	return time.Unix(0, max(0, ns)).UTC().Format("2006-01-02")
 }
 
-func rewindOptions(args []string) (target string, files, force bool) {
-	files = true
-	for _, arg := range args {
-		switch arg {
-		case "--no-files":
-			files = false
-		case "--force":
-			force = true
-		default:
-			target = arg
-		}
-	}
-	return
-}
-
-func resolveSession(store *ada.Store, id string) (ada.Session, error) {
+func resolveSession(store *ada.Store, cwd, id string) (ada.Session, error) {
 	if id != "" {
 		s, err := store.Session(id)
 		if errors.Is(err, ada.ErrNotFound) {
@@ -59,7 +48,7 @@ func resolveSession(store *ada.Store, id string) (ada.Session, error) {
 		}
 		return s, err
 	}
-	rows, err := store.List("", "", 1)
+	rows, err := store.Recent(cwd, 1)
 	if err != nil {
 		return ada.Session{}, err
 	}
@@ -69,8 +58,8 @@ func resolveSession(store *ada.Store, id string) (ada.Session, error) {
 	return rows[0], nil
 }
 
-func printTree(store *ada.Store, id string, out io.Writer) error {
-	s, err := resolveSession(store, id)
+func printTree(store *ada.Store, cwd, id string, out io.Writer) error {
+	s, err := resolveSession(store, cwd, id)
 	if err != nil {
 		return err
 	}
@@ -84,7 +73,7 @@ func printTree(store *ada.Store, id string, out io.Writer) error {
 func checkpoint(ctx context.Context, k *ada.Kernel, args []string, db string, out, stderr io.Writer) error {
 	switch args[0] {
 	case "export":
-		s, err := resolveSession(k.Store, args[1])
+		s, err := resolveSession(k.Store, k.CWD, args[1])
 		if err != nil {
 			return err
 		}
@@ -205,19 +194,9 @@ func readCheckpointFile(path string) ([]byte, error) {
 	return data, err
 }
 
-func listModels(ctx context.Context, cfg ada.Config, args []string, out, stderr io.Writer, structured bool) int {
-	query := ""
-	var all, refresh bool
-	for _, arg := range args {
-		switch arg {
-		case "--all":
-			all = true
-		case "--refresh":
-			refresh = true
-		default:
-			query = arg
-		}
-	}
+func listModels(ctx context.Context, cfg ada.Config, opt options, out, stderr io.Writer) int {
+	query := strings.Join(opt.args, " ")
+	all, refresh, structured := opt.all, opt.refresh, opt.output == "json"
 	if !refresh {
 		cfg = cfg.WithModelCatalog()
 	}
@@ -307,7 +286,7 @@ func listModels(ctx context.Context, cfg ada.Config, args []string, out, stderr 
 		if row.ID == cfg.Model {
 			details += " ← current"
 		}
-		padding := strings.Repeat(" ", max(0, 46-len(row.ID)))
+		padding := strings.Repeat(" ", max(0, 46-ansi.StringWidth(row.ID)))
 		if _, err := fmt.Fprintf(out, "%s%s %-20s %8s %8s %16s  %s\n", row.ID, padding, row.Spec.API, ada.HumanTokens(row.Spec.Context), ada.HumanTokens(row.Spec.MaxOutput), price, details); err != nil {
 			return 1
 		}

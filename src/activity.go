@@ -191,7 +191,7 @@ func (k *Kernel) interruptedOwners(id string) []string {
 	}
 	rows, err := k.Store.db.Query(`WITH RECURSIVE branch(id) AS (
  SELECT head FROM sessions WHERE id=?
- UNION SELECT e.parent_id FROM events e JOIN branch b ON b.id=e.id WHERE e.parent_id<>''
+ UNION SELECT e.parent_id FROM events e JOIN branch b ON b.id=e.id WHERE e.parent_id IS NOT NULL
  ) SELECT owner FROM ada_activity WHERE session=? AND state IN ('running','waiting') AND anchor<>'' AND anchor IN (SELECT id FROM branch)`, id, id)
 	if err != nil {
 		return nil

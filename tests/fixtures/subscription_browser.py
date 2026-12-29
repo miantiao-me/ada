@@ -1,6 +1,8 @@
 """Exercise the subscription prompt and its browser callback through the CLI."""
 
+import json
 import os
+import pty
 import re
 import select
 import subprocess
@@ -29,13 +31,15 @@ def request(url, expected, message):
 
 
 def sign_in(params, failure=None, provider_command=False):
-    args = ["--no-save"] if provider_command else ["login", "grok"]
-    with subprocess.Popen([program, *args], stdin=subprocess.PIPE,
+    args = ["--no-save", "-i"] if provider_command else ["login", "grok"]
+    master, slave = pty.openpty()
+    config = keychain.parent / "first-login"
+    env = dict(os.environ, XDG_CONFIG_HOME=str(config))
+    with subprocess.Popen([program, *args], stdin=slave if provider_command else subprocess.PIPE, env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         try:
             if provider_command:
-                process.stdin.write(b"/provider grok\n/exit\n")
-                process.stdin.flush()
+                os.write(master, b"/provider grok\n1\n/status\n/exit\n")
             output = bytearray()
             end = time.monotonic() + 5
             while not (match := authorize_url.search(output)):
@@ -68,7 +72,12 @@ def sign_in(params, failure=None, provider_command=False):
                 assert process.returncode == 0, text
                 assert "[signed in to Grok (grok@example.com) · /model grok/ picks a model]" in text, text
                 assert "login:grok" in keychain.read_text()
+                assert "Choose a default model" in text, text
+                model = json.loads((config / "ada/config.json").read_text())["model"]
+                assert model.startswith("grok/") and "model     " + model in text, text
         finally:
+            os.close(slave)
+            os.close(master)
             if process.poll() is None:
                 process.kill()
 

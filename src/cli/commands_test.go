@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -87,6 +88,9 @@ func TestCLIResolvesStoreAndCatalogThroughParentSymlink(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := store.Append(t.Context(), session.ID, "user", map[string]string{"text": "hello"}, 0, 0, false); err != nil {
+			t.Fatal(err)
+		}
 		if err := store.Title(session.ID, label+" workspace session"); err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +106,7 @@ func TestCLIResolvesStoreAndCatalogThroughParentSymlink(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", workspace+sep+root)
 	for _, name := range []string{"--db", "ADA_DB", "XDG_DATA_HOME"} {
 		t.Run(name, func(t *testing.T) {
-			args := []string{"sessions"}
+			args := []string{"sessions", "--all"}
 			switch name {
 			case "--db":
 				args = append(args, "--db", path)
@@ -140,6 +144,47 @@ func TestCLIResolvesStoreAndCatalogThroughParentSymlink(t *testing.T) {
 	})
 }
 
+func TestCLIPromptRouting(t *testing.T) {
+	isolateModelCommandTest(t)
+	for _, tc := range []struct {
+		args                 []string
+		prompt, mode, output string
+	}{
+		{[]string{"--mode", "ask", "-p", "help", "--json"}, "help", "ask", "json"},
+		{[]string{"--read-only", "--", "models", "--all"}, "models --all", "read-only", "text"},
+		{[]string{"--mode=auto", "-y", "--print=version"}, "version", "auto", "text"},
+		{[]string{"write", "tests"}, "write tests", "", "text"},
+		{[]string{"hello"}, "hello", "", "text"},
+		{[]string{"report", "the", "results"}, "report the results", "", "text"},
+	} {
+		o, err := parse(tc.args)
+		if err != nil || o.command != "" || o.prompt != tc.prompt || o.mode != tc.mode || o.output != tc.output {
+			t.Errorf("%v: command %q, prompt %q, mode %q, output %q, err %v", tc.args, o.command, o.prompt, o.mode, o.output, err)
+		}
+	}
+}
+
+func TestACPTerminalAuthUsesProviderLogin(t *testing.T) {
+	o, err := parse([]string{"acp", "login", "codex"})
+	if err != nil || o.command != "login" || len(o.args) != 1 || o.args[0] != "codex" {
+		t.Fatalf("terminal login: %q %v, %v", o.command, o.args, err)
+	}
+}
+
+func TestCLITaskFlagsAndSuggestions(t *testing.T) {
+	for _, args := range [][]string{{"--profile", "research", "--max-steps", "5", "acp"}, {"serve", "--profile", "research", "--max-steps", "5"}} {
+		o, err := parse(args)
+		if err != nil || o.task.Profile != "research" || o.task.MaxSteps != 5 {
+			t.Errorf("%v: %+v, %v", args, o.task, err)
+		}
+	}
+	for word, want := range map[string]string{"logs": "log", "modles": "models"} {
+		if _, err := parse([]string{word}); err == nil || !strings.Contains(err.Error(), "did you mean "+strconv.Quote(want)) {
+			t.Errorf("%s: %v", word, err)
+		}
+	}
+}
+
 func TestCLIHandlesArgumentsAndSecretsBeforeProviderValidation(t *testing.T) {
 	isolateModelCommandTest(t)
 	t.Setenv("ADA_OFFLINE", "1")
@@ -170,8 +215,12 @@ func TestCLIHandlesArgumentsAndSecretsBeforeProviderValidation(t *testing.T) {
 		out  string
 		err  string
 	}{
-		{[]string{"--help"}, 0, usage, ""},
-		{[]string{"-p"}, 2, "", "ada: -p needs a value\n"},
+		{[]string{"--read-only", "--yolo", "-p", "write"}, 2, "", "ada: conflicting permission modes \"yolo\" and \"read-only\"\n"},
+		{[]string{"--mode", "ask", "--mode", "auto", "-p", "write"}, 2, "", "ada: conflicting permission modes \"ask\" and \"auto\"\n"},
+		{[]string{"--mode", "typo", "-p", "write"}, 2, "", "ada: --mode must be ask|auto|yolo|read-only\n"},
+		{[]string{"--json", "--output-format", "text", "-p", "ask"}, 2, "", "ada: conflicting output formats\n"},
+		{[]string{"-p", "first", "-p", "second"}, 2, "", "ada: provide only one prompt\n"},
+		{[]string{"-p"}, 2, "", "ada: flag needs an argument: 'p' in -p\n"},
 		{[]string{"-p", "", "--output-format", "json"}, 2, "", "ada: prompt is empty\n"},
 		{[]string{"--prompt-file", "-", "-p", ""}, 2, "", "ada: cannot use both -p and --prompt-file\n"},
 		{[]string{"-p", "ask", "--prompt-file", "-", "--print", "again"}, 2, "", "ada: cannot use both -p and --prompt-file\n"},
@@ -184,6 +233,16 @@ func TestCLIHandlesArgumentsAndSecretsBeforeProviderValidation(t *testing.T) {
 		code := Run(t.Context(), append([]string{"--db", db}, tc.args...), in, &out, &stderr)
 		if code != tc.exit || out.String() != tc.out || stderr.String() != tc.err {
 			t.Errorf("%v: exit=%d, stdout=%q, stderr=%q", tc.args, code, &out, &stderr)
+		}
+	}
+	for _, args := range [][]string{{"help"}, {"--help"}, {"models", "--help"}, {"help", "models"}} {
+		var out, stderr strings.Builder
+		want := "--mode"
+		if len(args) == 2 {
+			want = "--refresh"
+		}
+		if code := Run(t.Context(), append([]string{"--db", db}, args...), in, &out, &stderr); code != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), want) {
+			t.Fatalf("%q: exit=%d stdout=%q stderr=%q", args, code, &out, &stderr)
 		}
 	}
 	if value, err := ada.GetSecret("fixture"); value != "fixture-value" || err != nil {
@@ -212,7 +271,7 @@ func TestCLIHandlesArgumentsAndSecretsBeforeProviderValidation(t *testing.T) {
 	}
 }
 
-func TestSessionsListsTitlesFromOlderStores(t *testing.T) {
+func TestSessionsFormatsInvalidUTF8AndWideTitles(t *testing.T) {
 	isolateModelCommandTest(t)
 	t.Setenv("ADA_OFFLINE", "1")
 	path := filepath.Join(t.TempDir(), "sessions.db")
@@ -222,15 +281,21 @@ func TestSessionsListsTitlesFromOlderStores(t *testing.T) {
 	}
 	defer store.Close()
 	const cwd = "/workspace"
-	legacy, err := store.NewSession(cwd)
+	invalidTitle, err := store.NewSession(cwd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Title(legacy.ID, strings.Repeat("\x80", 54)+" legacy title\nnext line"); err != nil {
+	if _, err := store.Append(t.Context(), invalidTitle.ID, "user", map[string]string{"text": "old"}, 0, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Title(invalidTitle.ID, strings.Repeat("\x80", 54)+" invalid title\nnext line"); err != nil {
 		t.Fatal(err)
 	}
 	unicodeTitle, err := store.NewSession(cwd)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Append(t.Context(), unicodeTitle.ID, "user", map[string]string{"text": "new"}, 0, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	prefix := strings.Repeat("a", 39)
@@ -238,7 +303,7 @@ func TestSessionsListsTitlesFromOlderStores(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, stderr strings.Builder
-	code := Run(t.Context(), []string{"--db", path, "sessions"}, nil, &out, &stderr)
+	code := Run(t.Context(), []string{"--db", path, "sessions", "--all"}, nil, &out, &stderr)
 	if code != 0 || stderr.Len() != 0 {
 		t.Fatalf("sessions: exit=%d, stderr=%q", code, stderr.String())
 	}
@@ -266,8 +331,7 @@ func TestSubscriptionCommandsValidateTheirStartupDependencies(t *testing.T) {
 		err  string
 	}{
 		{[]string{"login"}, 0, signedOut, ""},
-		{[]string{"rpc", "login"}, 1, "", `ada: unknown model "unavailable-provider/fixture" (try ` + "`ada models`, or use provider/model)\n"},
-		{[]string{"-m", "grok/grok-build", "usage"}, 1, "", "ada: not signed in (`ada login codex` or `ada login grok` or `ada login magpie`)\n"},
+		{[]string{"-m", "grok/grok-4.7", "usage"}, 1, "", "ada: not signed in (`ada login codex` or `ada login grok` or `ada login magpie`)\n"},
 	} {
 		var out, stderr strings.Builder
 		args := append([]string{"--no-save", "-m", model}, tc.args...)
@@ -280,7 +344,7 @@ func TestSubscriptionCommandsValidateTheirStartupDependencies(t *testing.T) {
 	if err := os.WriteFile(damaged, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, command := range [][]string{{"sessions"}, {"login"}, {"rpc", "login"}, {"logout", "codex"}, {"usage"}} {
+	for _, command := range [][]string{{"sessions"}, {"login"}, {"logout", "codex"}, {"usage"}} {
 		var out, stderr strings.Builder
 		args := append([]string{"--db", damaged, "-m", model}, command...)
 		if code := Run(t.Context(), args, nil, &out, &stderr); code != 1 || out.Len() != 0 ||
@@ -408,7 +472,7 @@ func TestOneShotReportsBusySession(t *testing.T) {
 	const message = "a turn is already running on this session"
 	for _, format := range []string{"json", "stream-json", "text"} {
 		var out, stderr strings.Builder
-		code := oneShot(t.Context(), k, session.ID, ada.Prompt{Text: "Second turn."}, format, false, nil, &out, &stderr)
+		code := oneShot(t.Context(), k, session.ID, ada.Prompt{Text: "Second turn."}, options{output: format}, nil, &out, &stderr)
 		if code != 1 {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", format, code, out.String(), stderr.String())
 		}
@@ -460,7 +524,7 @@ func TestOneShotJSONWritesSmallCostsInDecimal(t *testing.T) {
 	}
 }
 
-func TestOneShotMockScriptCompatibility(t *testing.T) {
+func TestOneShotMockScriptValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, script, answer, problem string
 		unavailableRecord             bool
@@ -537,8 +601,8 @@ func TestModelsFormatsMultibyteIDsAndLargePrices(t *testing.T) {
 	}
 	code, out, stderr := runModels(t, "fixture/中文模型", "FIXTURE")
 	want := "MODEL                                          API                   CONTEXT  MAX OUT    $/MTok in/out  \n" +
-		"fixture/中文模型                           openai-completions      64.0k     4.1k        0.50/1.00   ← current\n" +
-		"fixture/🍜-café                             openai-completions     128.0k    16.4k                -  \n"
+		"fixture/中文模型                               openai-completions      64.0k     4.1k        0.50/1.00   ← current\n" +
+		"fixture/🍜-café                                openai-completions     128.0k    16.4k                -  \n"
 	if code != 0 || out != want || stderr != "" {
 		t.Fatalf("models: exit=%d, stdout=%q, stderr=%q, want %q", code, out, stderr, want)
 	}
@@ -795,8 +859,8 @@ func TestStartupModelErrorsPrecedeMCPConfigErrors(t *testing.T) {
 	defer in.Close()
 
 	for _, args := range [][]string{
-		{"-p", "prompt"}, {"acp"}, {"rpc"}, {"rpc", "login"},
-		{"replay", "unavailable-session"}, {"doctor"}, {"models"},
+		{"-p", "prompt"}, {"acp"},
+		{"replay", "unavailable-session"}, {"models"},
 	} {
 		for _, tt := range []struct{ model, want string }{
 			{"missing-provider/unavailable", `unknown model "missing-provider/unavailable"`},
@@ -1038,12 +1102,12 @@ func TestDoctorLoadsStartupModelFromTheRegistry(t *testing.T) {
 	}
 }
 
-func TestDoctorAcceptsSandboxAutoAlias(t *testing.T) {
+func TestDoctorRejectsSandboxAutoAlias(t *testing.T) {
 	isolateModelCommandTest(t)
 	t.Setenv("ADA_OFFLINE", "1")
 	var out, stderr strings.Builder
 	code := Run(t.Context(), []string{"--no-save", "--sandbox", "auto", "doctor"}, nil, &out, &stderr)
-	if code != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "(mode on, network on)\n") {
+	if code != 2 || !strings.Contains(stderr.String(), "--sandbox") {
 		t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, out.String(), stderr.String())
 	}
 }

@@ -120,13 +120,11 @@ func (p *AgentProfile) applyField(key, value string) error {
 				p.Tools = append(p.Tools, name)
 			}
 		}
-	case "mode", "permission_mode":
+	case "mode":
 		switch value {
 		case "inherit":
-		case "ask", "auto", "yolo":
+		case "ask", "auto", "yolo", "read-only":
 			p.Mode = value
-		case "read-only", "readonly", "read_only":
-			p.Mode = "read-only"
 		default:
 			return fmt.Errorf("mode must be inherit, ask, auto, yolo or read-only (got %s)", quoteAgentProfileDiagnostic(value))
 		}
@@ -138,26 +136,17 @@ func (p *AgentProfile) applyField(key, value string) error {
 		if value != "inherit" {
 			p.Effort = value
 		}
-	case "max_steps", "steps":
-		digits := value
-		negative := strings.HasPrefix(digits, "-")
-		if negative || strings.HasPrefix(digits, "+") {
-			digits = digits[1:]
-		}
-		steps, err := strconv.ParseUint(strings.ReplaceAll(digits, "_", ""), 10, 32)
-		if err != nil || strings.HasPrefix(digits, "_") || strings.HasSuffix(digits, "_") || negative && steps != 0 {
-			return errors.New("max_steps must be a positive integer")
+	case "max_steps":
+		steps, err := strconv.ParseUint(value, 10, 32)
+		if err != nil {
+			return errors.New("max_steps must be a nonnegative integer")
 		}
 		p.MaxSteps = int(steps)
 	case "spawn", "background", "network":
-		enabled := false
-		switch value {
-		case "true", "yes":
-			enabled = true
-		case "false", "no":
-		default:
+		if value != "true" && value != "false" {
 			return errors.New("expected true or false")
 		}
+		enabled := value == "true"
 		switch key {
 		case "spawn":
 			p.Spawn = enabled

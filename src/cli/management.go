@@ -11,15 +11,7 @@ import (
 )
 
 func runDoctor(ctx context.Context, k *ada.Kernel, opt options, out, stderr io.Writer) int {
-	deep := slices.Contains(opt.args, "--deep")
-	areas := slices.DeleteFunc(opt.args, func(name string) bool { return name == "--deep" })
-	if len(areas) == 0 && !deep && opt.output == "text" {
-		cfg := k.Config
-		if err := cfg.CheckLocalModel(); err != nil {
-			fmt.Fprintln(stderr, "ada:", cfg.Redact(err.Error()))
-			return 1
-		}
-	}
+	deep, areas := opt.deep, opt.args
 	report, err := k.Diagnose(ctx, opt.db, areas, deep)
 	if err != nil {
 		fmt.Fprintln(stderr, "ada:", k.Config.Redact(err.Error()))
@@ -36,29 +28,19 @@ func runDoctor(ctx context.Context, k *ada.Kernel, opt options, out, stderr io.W
 	if err != nil {
 		return 1
 	}
-	// Preserve the historical, informational doctor invocation for scripts.
 	if report.Status == "error" {
-		if len(areas) == 0 && !deep && opt.output == "text" {
-			for _, d := range report.Checks {
-				if d.Status != "error" {
-					continue
-				}
-				if d.Name != "mcp" {
-					return 1
-				}
-				fmt.Fprintln(out, "plugins     not started: invalid MCP configuration")
-			}
-			return 0
-		}
 		return 1
 	}
 	return 0
 }
 
-func liveSessions(k *ada.Kernel, out io.Writer, structured bool) error {
+func liveSessions(k *ada.Kernel, cwd string, out io.Writer, structured bool) error {
 	rows, err := k.LiveSessions()
 	if err != nil {
 		return err
+	}
+	if cwd != "" {
+		rows = slices.DeleteFunc(rows, func(s ada.LiveSession) bool { return s.CWD != cwd })
 	}
 	if structured {
 		return json.NewEncoder(out).Encode(rows)
@@ -71,8 +53,8 @@ func liveSessions(k *ada.Kernel, out io.Writer, structured bool) error {
 	return nil
 }
 
-func sessionJSON(k *ada.Kernel, out io.Writer) error {
-	rows, err := k.Store.List("", "", 30)
+func sessionJSON(k *ada.Kernel, cwd string, out io.Writer) error {
+	rows, err := k.Store.Recent(cwd, 30)
 	if err != nil {
 		return err
 	}
@@ -83,8 +65,8 @@ func sessionJSON(k *ada.Kernel, out io.Writer) error {
 	return json.NewEncoder(out).Encode(items)
 }
 
-func logJSON(k *ada.Kernel, id string, out io.Writer) error {
-	s, err := resolveSession(k.Store, id)
+func logJSON(k *ada.Kernel, cwd, id string, out io.Writer) error {
+	s, err := resolveSession(k.Store, cwd, id)
 	if err != nil {
 		return err
 	}
