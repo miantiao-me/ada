@@ -562,38 +562,46 @@ func ResolveModel(c Config, ref string) (string, bool) {
 }
 
 func (c *Config) SetModel(ctx context.Context, requested string) (ModelSpec, error) {
-	return c.setModel(ctx, requested, false)
+	ref := c.lookupModel(ctx, requested, false)
+	return c.selectModel(requested, ref, true)
 }
 
 func (c *Config) CheckLocalModel() error {
 	if c.usesMockFallback(c.Model) {
 		return nil
 	}
-	ref, ok := ResolveModel(*c, c.Model)
-	_, err := c.selectModel(c.Model, ref, ok)
+	ref, _ := ResolveModel(*c, c.Model)
+	_, err := c.selectModel(c.Model, ref, false)
 	return err
 }
 
-func (c *Config) setModel(ctx context.Context, requested string, lazyCatalog bool) (ModelSpec, error) {
+func (c *Config) lookupModel(ctx context.Context, requested string, lazyCatalog bool) string {
 	if !lazyCatalog || !c.hasExactModel(requested) {
 		_ = c.applyCatalog()
 	}
 	ref, ok := resolveModel(*c, requested)
 	if !ok && !c.HasModelCatalog() && c.env.get("ADA_OFFLINE") == "" {
 		if _, err := c.env.refreshCatalog(ctx, false); err == nil && c.applyCatalog() == nil {
-			ref, ok = resolveModel(*c, requested)
+			ref, _ = resolveModel(*c, requested)
 		}
 	}
-	return c.selectModel(requested, ref, ok)
+	return ref
 }
 
-func (c *Config) selectModel(requested, ref string, ok bool) (ModelSpec, error) {
-	if !ok {
+func (c *Config) selectModel(requested, ref string, requireEnabled bool) (ModelSpec, error) {
+	if ref == "" {
 		return ModelSpec{}, fmt.Errorf("unknown model %q (try `ada models`, or use provider/model)", requested)
 	}
 	details := ModelDetails(*c, ref)
 	if !supportedWireAPI(details.API) {
 		return ModelSpec{}, fmt.Errorf("%s uses an API ada does not speak yet", requested)
+	}
+	provider, id := SplitModel(ref)
+	if provider == "router" && len(c.routers) > 0 && c.routers[id] == nil {
+		return ModelSpec{}, fmt.Errorf("unknown router %q", id)
+	}
+	if requireEnabled && !c.modelEnabled(provider, details.API) {
+		return ModelSpec{}, fmt.Errorf("%s uses a disabled provider plugin", requested)
 	}
 	c.Model = ref
 	return details, nil

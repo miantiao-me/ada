@@ -274,7 +274,7 @@ func (c Config) ProviderAccount(ctx context.Context, id, op, token string, out i
 func (c Config) routeCandidate(ref string, images, tools bool) (ModelSpec, bool) {
 	provider, _ := SplitModel(ref)
 	spec := ModelDetails(c, ref)
-	ok := provider != "router" && spec.BaseURL != "" && supportedWireAPI(spec.API) &&
+	ok := provider != "router" && spec.BaseURL != "" && c.modelEnabled(provider, spec.API) &&
 		(!images || spec.Images) && (!tools || !spec.NoTools)
 	return spec, ok
 }

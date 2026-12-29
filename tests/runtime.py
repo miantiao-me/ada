@@ -38,7 +38,7 @@ def exercise(root, binary):
         mock.write_text("".join(json.dumps(s) + "\n" for s in steps))
         record.write_text("")
 
-    def run(*args, data="", ok=True):
+    def run(*args, data="", ok=True, stderr=False):
         p = subprocess.run(
             [binary, *args],
             input=data,
@@ -55,7 +55,7 @@ def exercise(root, binary):
             p.stdout[:450],
             p.stderr[:450],
         )
-        return p.stdout.strip()
+        return (p.stderr if stderr else p.stdout).strip()
 
     def turn(*args, ok=True):
         return json.loads(run(*args, "--output-format", "json", ok=ok))
@@ -338,6 +338,14 @@ ada.registerTool({name:"fixture_state", description:"State", parameters:{type:"o
         del env["ADA_MOCK_SCRIPT"], env["ADA_MOCK_RECORD"]
         path = config / "providers"
         path.mkdir()
+        (config / "config.json").write_text(
+            '{"model":"deepseek/deepseek-flash","plugins":{"provider.completions":{"enabled":false}}}'
+        )
+        env["OPENAI_API_KEY"] = "fixture"
+        available = run("models", "--json")
+        assert "openai/" in available and "deepseek/deepseek-flash" not in available
+        del env["OPENAI_API_KEY"]
+        assert "deepseek/deepseek-flash" in run("models", "--all", "--json")
         (path / "echo.js").write_text(
             """
 ada.registerProtocol({id:"fixture",
@@ -353,9 +361,22 @@ ada.registerRouter({id:"smart",select({candidates}){if(candidates[0].quota.credi
 """.replace("PORT", str(gateway.server_port))
         )
         (config / "config.json").write_text(
-            '{"titles":false,"model_routes":{"check_quota":true,"allowed":["myapi/echo"]}}'
+            '{"titles":false,"plugins":{"provider.responses":{"enabled":false}},'
+            '"model_routes":{"check_quota":true,"allowed":["openai/gpt-6.2-sol","myapi/echo"]}}'
         )
+        (path / "remote.js").write_text(
+            'ada.registerProvider({id:"remote",base_url:"https://example.invalid/v1",models:{echo:{}}})'
+        )
+        run("secret", "set", "remote", data="unbound-key\n")
+        assert "ada login remote" in run("--no-save", data="/provider remote\n/exit\n", stderr=True)
+        assert "ada login remote" in run("-m", "remote/echo", "doctor", "models")
+        assert "remote/echo" not in run("models", "--json")
+        run("login", "remote", data="bound-key\n")
+        assert "remote/echo" in run("models", "--json")
+        run("logout", "remote")
+        assert "remote/echo" not in run("models", "--json")
         run("login", "myapi", data="fixture-credential\n")
+        assert "router/smart" in run("models", "--json")
         assert "echo" in run("models", "myapi", "--json")
         assert json.loads(run("usage", "myapi", "--json")) == {"credits": 12}
         assert turn("-m", "myapi/echo", "-p", "hello")["result"] == "stream-ok"

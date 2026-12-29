@@ -37,6 +37,8 @@ To pin a version with Node.js 22+, use `--yes` to keep npm prompts off the proto
 { "command": "npx", "args": ["--yes", "ada@2.0.0", "acp"] }
 ```
 
+Use the editor's model picker to switch between [providers](providers.md) with API keys, signed-in accounts and local servers. The current model comes first, even if it isn't listed in the catalog. To start new sessions with a specific model, pass `-m provider/model` after `acp` or set `ADA_MODEL` in the editor's environment. Resumed sessions keep their last model.
+
 Choose `ask` in the editor to review edits and commands. Session approvals apply only to that session.
 
 | Problem | Check |

@@ -10,6 +10,19 @@ Use `ada models --refresh` for an immediate update, `ADA_MODELS_URL` for another
 
 Set the provider's environment variable or pass a key on stdin to `ada secret set <provider>`. A configured credential takes precedence over the environment, then the OS keychain.
 
+| Provider | Environment variable |
+|---|---|
+| DeepSeek | `DEEPSEEK_API_KEY` |
+| OpenAI | `OPENAI_API_KEY` |
+| Anthropic | `ANTHROPIC_API_KEY` |
+| Google | `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` |
+| OpenCode Zen | `OPENCODE_API_KEY` |
+| OpenRouter | `OPENROUTER_API_KEY` |
+| Ollama | `OLLAMA_API_KEY` (optional) |
+| LM Studio | `LMSTUDIO_API_KEY` (optional) |
+
+Use `ADA_MODEL` to choose a model independently of the keys you set. For example, with `OPENAI_API_KEY` exported, run `ADA_MODEL=openai/gpt-6.2-sol ada acp`. When an editor launches Ada, make sure it passes the variables to the agent.
+
 - Use `/provider <provider>` to check status. Type `/logout ` to list saved credentials or `/logout <name>` to remove one.
 - Without a keychain, Ada reports the fallback to `~/.local/share/ada/secrets.json`, readable only by your user. Set `ADA_KEYCHAIN_FILE` to choose a file for keys, sign-ins and keychain references.
 - Anthropic also accepts `ANTHROPIC_AUTH_TOKEN` when neither a configured key nor `ANTHROPIC_API_KEY` is available.
@@ -96,6 +109,8 @@ Use `/model` or `-m` mid-session. History carries over. Hidden reasoning and rep
 
 Use `/fast`, `--fast` or `"fast": true`. Fast tiers can cost more or consume quota faster. Unsupported models ignore the setting. A standard-tier response uses standard pricing.
 
+Plugin model calls bound to a session follow its Fast setting. Calls outside a session use the default.
+
 ## Prompt caching
 
 Check the answer footer for cached input. Set `prompt_cache` to `5m` (default), `1h` for longer pauses or `off`.
@@ -115,4 +130,4 @@ For a router named `smart`, approve destinations in personal settings and run `a
 }
 ```
 
-Include only models allowed to receive this conversation, including router fallbacks. Ada checks tool and image support. `check_quota` can query installed providers once per turn. Missing usage stays unknown. Routing happens before a request. [Fallbacks](tasks.md) handle temporary failures afterward. Use `--no-plugins` to skip external providers and routers.
+Include only models allowed to receive this conversation, including router fallbacks. Ada skips disabled accounts and protocols and checks tool and image support before offering candidates to the router. `check_quota` can query installed providers once per turn. Missing usage stays unknown. Routing happens before a request. [Fallbacks](tasks.md) handle temporary failures afterward. Use `--no-plugins` to skip external providers and routers.

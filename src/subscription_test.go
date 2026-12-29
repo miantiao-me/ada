@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -205,7 +206,8 @@ func TestStoredSubscriptionLoginUsesUsableFields(t *testing.T) {
 		{"duplicate key", `{"access_token":"fixture-one","access_token":"fixture-two"}`, "", keyring.ErrNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reader := secretReader{items: map[string]string{"login:codex": tc.data}, fileOnly: true}
+			data, _ := json.Marshal(tc.data)
+			reader := secretReader{items: map[string]json.RawMessage{"login:codex": data}, fileOnly: true}
 			login, err := reader.loadLogin("codex")
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("load login: %v, want %v", err, tc.err)

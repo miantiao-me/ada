@@ -160,7 +160,9 @@ func openKernel(cwd, db string, cfg Config, l *LLM, opts OpenOptions) (_ *Kernel
 		}
 	}
 	if opts.ModelContext != nil && l.mock == nil {
-		if _, err := cfg.setModel(opts.ModelContext, cfg.Model, opts.LazyModelCatalog); err != nil {
+		// A disabled default must not prevent listing models or switching to another one.
+		ref := cfg.lookupModel(opts.ModelContext, cfg.Model, opts.LazyModelCatalog)
+		if _, err := cfg.selectModel(cfg.Model, ref, false); err != nil {
 			return nil, err
 		}
 	} else if !opts.LazyModelCatalog || !cfg.hasExactModel(cfg.Model) {

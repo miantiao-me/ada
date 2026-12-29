@@ -51,6 +51,14 @@ func (env environment) providerKey(p Provider, name string) modelCredential {
 }
 
 func (env environment) resolveProviderKey(p Provider, name string, getSecret func(string) (string, error)) modelCredential {
+	return env.selectProviderKey(p, name, func(name string) (string, bool) {
+		value, err := getSecret(name)
+		return value, err == nil && value != ""
+	})
+}
+
+// Model lists can report a stored key's presence without reading the secret.
+func (env environment) selectProviderKey(p Provider, name string, stored func(string) (string, bool)) modelCredential {
 	if key := wire.Str(p.APIKey); key != "" {
 		return modelCredential{value: key, source: "config"}
 	}
@@ -60,7 +68,7 @@ func (env environment) resolveProviderKey(p Provider, name string, getSecret fun
 				return modelCredential{value: key, source: variable}
 			}
 		} else if name := wire.Str(ref["keychain"]); name != "" {
-			if key, err := getSecret(name); err == nil && key != "" {
+			if key, ok := stored(name); ok {
 				return modelCredential{value: key, source: "stored key"}
 			}
 			if strings.HasPrefix(name, "provider:") {
@@ -78,7 +86,7 @@ func (env environment) resolveProviderKey(p Provider, name string, getSecret fun
 			return modelCredential{value: v, source: variable}
 		}
 	}
-	if key, err := getSecret(name); err == nil && key != "" {
+	if key, ok := stored(name); ok {
 		return modelCredential{value: key, source: "stored key"}
 	}
 	return modelCredential{}
@@ -110,7 +118,10 @@ func keylessModelCredential(p Provider, provider string, model ModelSpec) modelC
 	}
 }
 
-func missingModelCredential(p Provider, provider string) error {
+func (c Config) missingModelCredential(p Provider, provider string) error {
+	if c.ExternalProvider(provider) {
+		return fmt.Errorf("no credentials for %s: run `ada login %s`", provider, provider)
+	}
 	keys := cmp.Or(strings.Join(providerEnvs(p), " or "), "an API key")
 	return fmt.Errorf("no credentials for %s: set %s, or run `ada secret set %s`", provider, keys, provider)
 }
@@ -257,6 +268,26 @@ func (c Config) checkProviderPlugin(name string) error {
 		return fmt.Errorf("provider plugin %s is disabled", name)
 	}
 	return nil
+}
+
+func (c Config) checkModelPlugins(provider string, adapter *plugins.Provider) error {
+	if _, subscribed := subscriptions[provider]; subscribed {
+		if err := c.checkProviderPlugin(provider); err != nil {
+			return err
+		}
+	}
+	if adapter != nil {
+		return c.checkProviderPlugin(adapter.Name)
+	}
+	return nil
+}
+
+func (c Config) modelEnabled(provider, api string) bool {
+	if provider == "router" && len(c.routers) > 0 {
+		return true
+	}
+	adapter := cmp.Or(c.protocols[api], plugins.Lookup(api))
+	return adapter != nil && !adapter.Decision && c.checkModelPlugins(provider, adapter) == nil
 }
 
 func (c Config) modelEndpoint(provider, model string, fallback bool) (Provider, ModelSpec) {

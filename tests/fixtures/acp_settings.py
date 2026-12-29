@@ -51,9 +51,10 @@ def run(binary, version, root, server):
     order = [f"model-{i:02}" for i in range(45, -1, -1)]
     ordered = {"unsupported": {"api": "unsupported"}} | {model: {} for model in order}
     endpoint = f"http://127.0.0.1:{server.server_port}/v1"
-    cfg = {"model": "google/gemini-pro-latest", "titles": False, "permission_mode": "ask", "providers": {
+    cfg = {"model": "google/gemini-pro-latest", "titles": False, "permission_mode": "ask",
+           "plugins": {"provider.grok": {"enabled": False}}, "providers": {
         "openai": {"base_url": endpoint},
-        "ordered": {"api": "openai-responses", "base_url": endpoint, "models": ordered},
+        "ordered": {"name": "Local models", "api": "openai-responses", "base_url": endpoint, "models": ordered},
     }}
     (root / ".ada").mkdir()
     (root / ".ada/config.json").write_text(json.dumps(cfg))
@@ -61,9 +62,12 @@ def run(binary, version, root, server):
     (root / ".ada/commands/review.md").write_text(
         "---\ndescription: Review the example\nmodel: openai/gpt-6.2-sol\n---\nReview the example.\n"
     )
-    env = dict(os.environ, ADA_OFFLINE="1", ADA_DB=str(root / "db"), OPENAI_API_KEY="fixture",
+    (root / "secrets.json").write_text(json.dumps({"login:codex": "fixture-subscription"}))
+    env = dict(os.environ, ADA_OFFLINE="1", ADA_DB=str(root / "db"), DEEPSEEK_API_KEY="fixture-deepseek",
                XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
                XDG_CACHE_HOME=str(root / "cache"), ADA_KEYCHAIN_FILE=str(root / "secrets.json"))
+    for key in ("ADA_MODEL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "OPENAI_BASE_URL"):
+        env.pop(key, None)
     client = Client(binary, root, env, version)
     ids = count()
     try:
@@ -86,6 +90,19 @@ def run(binary, version, root, server):
 
         current = options(client.reply("new"))
         assert list(current) == ["model", "mode", "effort"], current
+        group_id = "group" if version == 1 else "groupId"
+        groups = {group[group_id]: group for group in current["model"]["options"]}
+        assert next(iter(groups)) == "google"
+        assert "anthropic" not in groups
+        assert groups["ordered"]["name"] == "Local models"
+        for provider in ("openai", "deepseek", "codex", "ordered"):
+            assert groups[provider]["options"], groups
+        assert "fixture-subscription" not in json.dumps(current)
+        assert "fixture-deepseek" not in json.dumps(current)
+        assert setting("model", "grok/grok-build")["error"]["code"] == -32602
+        assert setting("model", "ordered/unsupported")["error"]["code"] == -32602
+        custom = options(setting("model", "ordered/custom"))["model"]
+        assert custom["currentValue"] == custom["options"][0]["options"][0]["value"] == "ordered/custom"
         assert [item["value"] for item in current["effort"]["options"]] == [
             "none", "minimal", "low", "medium", "high", "xhigh", "max",
         ]
@@ -94,8 +111,10 @@ def run(binary, version, root, server):
         assert setting("fast", True)["error"]["code"] == -32602
         assert "fast" not in options(setting("fast", "on"))
         selected = options(setting("model", "ordered/model-15"))["model"]
-        siblings = [model for model in order if model != "model-15"][:40]
-        assert [item["value"] for item in selected["options"]] == [f"ordered/{m}" for m in ["model-15", *siblings]]
+        siblings = [model for model in order if model != "model-15"]
+        first = selected["options"][0]
+        assert first[group_id] == "ordered"
+        assert [item["value"] for item in first["options"]] == [f"ordered/{m}" for m in ["model-15", *siblings]]
         assert options(setting("model", "openai/gpt-6.2-sol"))["fast"]["currentValue"] == "on"
         assert options(setting("effort", "none"))["effort"]["currentValue"] == "none"
 

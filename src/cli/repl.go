@@ -281,6 +281,10 @@ func providerSelection(cfg ada.Config, arg string) (ada.ProviderInfo, string) {
 		return p, fmt.Sprintf("%s is connected via %s", p.Name, p.Credential)
 	case p.CredentialError != nil:
 		return p, plain(ada.Redact(p.CredentialError.Error()))
+	case cfg.ExternalProvider(p.ID):
+		return p, fmt.Sprintf("run `ada login %s` to sign in", p.ID)
+	case p.ID == "router" && p.Credential == "model_routes.allowed":
+		return p, "configure model_routes.allowed to use a router"
 	case expectsEnv:
 		return p, fmt.Sprintf("%s: your config reads the key from $%s; set it and restart ada", p.Name, env)
 	}

@@ -333,5 +333,5 @@ func (k *Kernel) doctorCredentials(c Config, p *Provider, provider string, model
 	if key := keylessModelCredential(*p, provider, model); key.value != "" {
 		return key.source, logins
 	}
-	return "missing: " + missingModelCredential(*p, provider).Error(), logins
+	return "missing: " + c.missingModelCredential(*p, provider).Error(), logins
 }

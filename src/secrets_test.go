@@ -180,29 +180,37 @@ func TestCredentialVariablesAndTokenPatterns(t *testing.T) {
 	}
 }
 
-func TestKeychainBatchSkipsOnlyConfirmedMissingItems(t *testing.T) {
-	const legacy = `    "acct"<blob>="ada"` + "\n" + `    "svce"<blob>="ada:fixture/alias"` + "\n"
-	const current = `    "acct"<blob>="fixture/alias"` + "\n" + `    "svce"<blob>="ada"` + "\n"
-	const notFound = "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n"
-	absent := strings.Repeat(notFound, 4)
-	requested := map[string]struct{}{"fixture/alias": {}, "fixture-other": {}, "login:grok": {}}
-	for _, tc := range []struct {
-		name, output, diagnostics string
-		want                      map[string]struct{}
-	}{
-		{"both layouts", current + legacy, absent, map[string]struct{}{"fixture-other": {}, "login:grok": {}}},
-		{"legacy only", legacy, absent + notFound, map[string]struct{}{"fixture-other": {}, "login:grok": {}}},
-		{"current only", current, absent + notFound, map[string]struct{}{"fixture-other": {}, "login:grok": {}}},
-		{"unexpected status", current, absent + "security: User interaction is not allowed.\n", nil},
-		{"incomplete", legacy, notFound, nil},
-		{"unexpected account", strings.Replace(current, "fixture/alias", "unrequested", 1), absent + notFound, nil},
-		{"duplicate result", current + current, absent, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := missingKeychainNames(requested, tc.output, tc.diagnostics); !maps.Equal(got, tc.want) {
-				t.Fatalf("confirmed missing items = %v, want %v", got, tc.want)
-			}
-		})
+func TestKeychainListingUsesOnlyMatchedAttributes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	security := filepath.Join(t.TempDir(), "security")
+	const script = `#!/bin/sh
+if [ "$1" = "-qi" ]; then
+    while read -r line; do
+        case "$line" in
+            *" -g"*|*" -w"*|*"自定义"*) exit 1 ;;
+        esac
+    done
+    echo '    "acct"<blob>="fixture/alias"
+    "svce"<blob>="ada"
+    "acct"<blob>="ada"
+    "svce"<blob>="ada:login:grok"
+    "acct"<blob>="other"
+    "svce"<blob>="ada"
+    "acct"<blob>="missing"
+    "svce"<blob>="elsewhere"'
+    exit 44
+fi
+[ "$#" = 5 ] && [ "$1" = find-generic-password ] && [ "$3" = ada ] && [ "$5" = "自定义 key" ]
+`
+	if err := os.WriteFile(security, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	saved := map[string]bool{"file": true}
+	addDarwinKeychainNames(security, []string{"fixture/alias", "login:grok", "missing", "自定义 key"}, saved)
+	if !maps.Equal(saved, map[string]bool{"file": true, "fixture/alias": true, "login:grok": true, "自定义 key": true}) {
+		t.Fatalf("saved credentials = %v", saved)
 	}
 }
 

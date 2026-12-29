@@ -15,7 +15,7 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
-func TestReviewerUsesDefaultFastMode(t *testing.T) {
+func TestReviewerUsesDefaultAndPluginUsesSessionFastMode(t *testing.T) {
 	requests := make(chan wire.Object, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request wire.Object
@@ -52,6 +52,17 @@ func TestReviewerUsesDefaultFastMode(t *testing.T) {
 		}
 		if request := <-requests; (request["speed"] == "fast") != fast {
 			t.Errorf("review speed = %v, want default fast mode %t", request["speed"], fast)
+		}
+		scope.state = &scopeState{}
+		run, err := k.preparePluginModel(scope, wire.Object{"session_id": session.ID, "prompt": "Check the fixture."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if request := <-requests; (request["speed"] == "fast") != scope.Config.FastMode() {
+			t.Errorf("plugin speed = %v, want session fast mode %t", request["speed"], scope.Config.FastMode())
 		}
 	}
 }

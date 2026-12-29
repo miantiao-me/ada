@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -285,7 +284,7 @@ func providerRank(id string) int {
 	return 10
 }
 
-func providerInfo(env environment, id string, p Provider, secrets secretReader, saved map[string]bool) ProviderInfo {
+func (c Config) providerInfo(id string, p Provider, saved map[string]bool, probe *secretReader) ProviderInfo {
 	info := ProviderInfo{ID: id, Name: p.Name, provider: p}
 	if info.Name == "" {
 		info.Name = id
@@ -293,9 +292,8 @@ func providerInfo(env environment, id string, p Provider, secrets secretReader, 
 	if _, ok := subscriptions[id]; ok {
 		var err error
 		info.Connected = saved["login:"+id]
-		if !info.Connected && runtime.GOOS == "darwin" && !secrets.fileOnly {
-			// The macOS keychain has no account inventory.
-			_, info.Connected, err = secrets.subscriptionRecord(id)
+		if !info.Connected && probe != nil {
+			_, info.Connected, err = probe.subscriptionRecord(id)
 		}
 		switch {
 		case info.Connected:
@@ -310,25 +308,19 @@ func providerInfo(env environment, id string, p Provider, secrets secretReader, 
 		}
 		return info
 	}
-	if variable := wire.Str(wire.Obj(p.APIKey)["env"]); variable != "" {
-		info.Connected = env.get(variable) != ""
-		info.Credential = variable
-		if !info.Connected {
-			info.Credential = "config expects $" + variable
-		}
+	if id == "router" && len(c.routers) > 0 {
+		info.Connected = len(c.Routes.Allowed) > 0
+		info.Credential = "model_routes.allowed"
 		return info
 	}
-	stored := func(name string) bool {
-		if saved[name] {
-			return true
+	stored := func(name string) (string, bool) {
+		if saved[name] || probe == nil {
+			return "", saved[name]
 		}
-		if runtime.GOOS != "darwin" || secrets.fileOnly {
-			return false
-		}
-		value, err := secrets.get(name)
-		return err == nil && value != ""
+		value, err := probe.get(name)
+		return "", err == nil && value != ""
 	}
-	if source := providerCredentialSource(env, id, p, stored); source != "" {
+	if source := c.env.selectProviderKey(p, id, stored).source; source != "" {
 		info.Connected = true
 		info.Credential = source
 	} else if defaults.Providers[id].FreeKey != "" {
@@ -336,29 +328,10 @@ func providerInfo(env environment, id string, p Provider, secrets secretReader, 
 	} else if localModelURL(p.BaseURL) {
 		info.Connected = true
 		info.Credential = "local, no key needed"
+	} else if variable := wire.Str(wire.Obj(p.APIKey)["env"]); variable != "" {
+		info.Credential = "config expects $" + variable
 	}
 	return info
-}
-
-func providerCredentialSource(env environment, id string, p Provider, stored func(string) bool) string {
-	if wire.Str(p.APIKey) != "" {
-		return "config"
-	}
-	if alias := wire.Str(wire.Obj(p.APIKey)["keychain"]); alias != "" && stored(alias) {
-		return "stored key"
-	}
-	if d := defaults.Providers[id]; d.BearerEnv != "" && env.get(d.BearerEnv) != "" {
-		return d.BearerEnv
-	}
-	for _, variable := range providerEnvs(p) {
-		if env.get(variable) != "" {
-			return variable
-		}
-	}
-	if stored(id) {
-		return "stored key"
-	}
-	return ""
 }
 
 func ProviderStatus(c Config, id string) (ProviderInfo, bool) {
@@ -370,15 +343,9 @@ func ProviderStatus(c Config, id string) (ProviderInfo, bool) {
 	return p, supportedWireAPI(p.provider.API)
 }
 
-// ProviderSelectionStatus checks the named macOS key when a provider is selected explicitly.
+// ProviderSelectionStatus follows the same credential order as ProviderStatus.
 func ProviderSelectionStatus(c Config, id string) (ProviderInfo, bool) {
-	p, ok := ProviderStatus(c, id)
-	if ok && runtime.GOOS == "darwin" && strings.HasPrefix(p.Credential, "config expects $") {
-		if key, err := c.env.getSecret(id); err == nil && key != "" {
-			p.Connected, p.Credential = true, "stored key"
-		}
-	}
-	return p, ok
+	return ProviderStatus(c, id)
 }
 
 func providerIDs(c Config) []string {
@@ -412,33 +379,37 @@ func providerStatuses(c Config, ids []string) []ProviderInfo {
 			keys = append(keys, "login:"+id)
 			continue
 		}
-		ref := wire.Obj(p.APIKey)
-		if wire.Str(p.APIKey) == "" && wire.Str(ref["env"]) == "" {
+		if alias := wire.Str(wire.Obj(p.APIKey)["keychain"]); alias != "" {
+			keys = append(keys, alias)
+		}
+		if wire.Str(p.APIKey) == "" && !c.ExternalProvider(id) {
 			keys = append(keys, id)
-			if alias := wire.Str(ref["keychain"]); alias != "" {
-				keys = append(keys, alias)
-			}
 		}
 	}
-	secrets := c.env.readSecrets()
-	saved := secrets.storedSecretSet(keys)
-	secrets.checkKeychain(keys)
+	saved, probe := c.env.readSecrets().providerCredentials(keys, len(ids) == 1)
 	for i, id := range ids {
-		out[i] = providerInfo(c.env, id, out[i].provider, secrets, saved)
+		out[i] = c.providerInfo(id, out[i].provider, saved, probe)
 	}
 	return out
+}
+
+func modelProviders(c Config, current string, all bool) []ProviderInfo {
+	rows := providerStatuses(c, providerIDs(c))
+	if all {
+		return rows
+	}
+	selected, _ := SplitModel(current)
+	return slices.DeleteFunc(rows, func(p ProviderInfo) bool {
+		return !p.Connected && p.ID != selected
+	})
 }
 
 func ModelChoices(c Config, query string, all bool) []Model {
 	_ = c.applyCatalog()
 	query = ASCIILower(query)
-	c.Model = canonicalModelRef(c, c.Model)
-	selectedProvider, _ := SplitModel(c.Model)
+	all = all || query != ""
 	out := []Model{}
-	for _, p := range providerStatuses(c, providerIDs(c)) {
-		if !all && query == "" && !p.Connected && p.ID != selectedProvider {
-			continue
-		}
+	for _, p := range modelProviders(c, canonicalModelRef(c, c.Model), all) {
 		var credentialStatus string
 		if !p.Connected {
 			if _, subscribed := subscriptions[p.ID]; subscribed {
@@ -456,7 +427,7 @@ func ModelChoices(c Config, query string, all bool) []Model {
 			if query != "" && !strings.Contains(ASCIILower(ref), query) && !strings.Contains(ASCIILower(spec.Name), query) {
 				continue
 			}
-			if !supportedWireAPI(spec.API) {
+			if !supportedWireAPI(spec.API) || !all && !c.modelEnabled(p.ID, spec.API) {
 				continue
 			}
 			_, spec.Fast.Tier = modelFastMode(p.ID, spec.API, spec.Fast.Tier)

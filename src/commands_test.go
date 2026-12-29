@@ -83,6 +83,30 @@ func TestModelChoicesSortByCompleteReferenceWithinProviderRank(t *testing.T) {
 	}
 }
 
+func TestModelChoicesRespectDisabledSubscriptionsAndProtocols(t *testing.T) {
+	dir := t.TempDir()
+	keys := filepath.Join(dir, "keys.json")
+	writeConfigFixture(t, keys, `{"login:codex":"fixture"}`)
+	cfg := Config{
+		Model: "deepseek/deepseek-flash",
+		env: environment{"XDG_CACHE_HOME": dir, "ADA_KEYCHAIN_FILE": keys,
+			"ANTHROPIC_API_KEY": "fixture", "OPENAI_API_KEY": "fixture"},
+		Plugins: map[string]PluginConfig{
+			"provider.codex":     {Enabled: new(false)},
+			"provider.anthropic": {Enabled: new(false)},
+		},
+	}
+	for _, all := range []bool{false, true} {
+		visible := map[string]bool{}
+		for _, model := range ModelChoices(cfg, "", all) {
+			visible[model.Provider] = true
+		}
+		if !visible["deepseek"] || !visible["openai"] || visible["codex"] != all || visible["anthropic"] != all {
+			t.Errorf("all=%t, visible providers = %v", all, visible)
+		}
+	}
+}
+
 func TestModelListUsesCredentialPresenceWithoutLoadingTokens(t *testing.T) {
 	keys := filepath.Join(t.TempDir(), "keys.json")
 	t.Setenv("ADA_KEYCHAIN_FILE", keys)
@@ -130,7 +154,7 @@ func TestProviderStatusUsesConfiguredCredentialAndSupportedAPI(t *testing.T) {
 	if p, ok := ProviderStatus(cfg, "fixture-local"); !ok || p.Credential != "local, no key needed" {
 		t.Fatalf("local provider = %+v, available = %t", p, ok)
 	}
-	if p, ok := ProviderStatus(cfg, "fixture-env"); !ok || p.Connected || p.Credential != "config expects $TEST_PROVIDER_EXPLICIT_KEY" {
+	if p, ok := ProviderStatus(cfg, "fixture-env"); !ok || !p.Connected || p.Credential != "TEST_PROVIDER_FALLBACK_KEY" {
 		t.Fatalf("provider status = %+v, available = %t", p, ok)
 	}
 	if key := cfg.env.providerKey(providerConfig(cfg, "fixture-env"), "fixture-env").value; key != "fixture-fallback" {
@@ -152,7 +176,7 @@ func TestProviderStatusUsesConfiguredCredentialAndSupportedAPI(t *testing.T) {
 	}
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "fixture-auth-token")
 	t.Setenv("ANTHROPIC_API_KEY", "fixture-api-key")
-	if p, _ := ProviderStatus(cfg, "anthropic"); p.Credential != "ANTHROPIC_AUTH_TOKEN" {
+	if p, _ := ProviderStatus(cfg, "anthropic"); p.Credential != "ANTHROPIC_API_KEY" {
 		t.Fatalf("Anthropic provider status = %q", p.Credential)
 	}
 	if key := cfg.env.providerKey(providerConfig(cfg, "anthropic"), "anthropic").value; key != "fixture-api-key" {

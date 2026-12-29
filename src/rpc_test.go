@@ -1400,7 +1400,7 @@ func TestRPCApprovalAnswerUsesOptionID(t *testing.T) {
 func TestRPCReportsRecoveredModel(t *testing.T) {
 	const legacy, current = "grok/grok-build", "grok/grok-4.7"
 	const catalog = `{"grok":{"models":{"grok-4.7":{"name":"Grok 4.7"}}}}`
-	cfg := Config{env: environment{"XDG_CACHE_HOME": t.TempDir()}}
+	cfg := Config{env: environment{"XDG_CACHE_HOME": t.TempDir(), "ADA_KEYCHAIN_FILE": filepath.Join(t.TempDir(), "keys.json")}}
 	if err := atomicWrite(cfg.env.subscriptionCatalogPath("grok"), []byte(catalog), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1430,8 +1430,26 @@ func TestRPCReportsRecoveredModel(t *testing.T) {
 	}
 }
 
+func TestRPCOptionsFollowCatalogAndCredentials(t *testing.T) {
+	dir := t.TempDir()
+	keys := filepath.Join(dir, "keys.json")
+	cfg := Config{Model: "deepseek/deepseek-flash", env: environment{"XDG_CACHE_HOME": dir, "ADA_KEYCHAIN_FILE": keys}}
+	session := &rpcSession{base: cfg, config: Prompt{Model: cfg.Model, Fast: new(false)}}
+	r := rpc{protocol: 2}
+	options := func() string { return wire.JSON(r.options(session)[0]["options"]) }
+	if before := options(); strings.Contains(before, "deepseek/added") || strings.Contains(before, "openai/") {
+		t.Fatal(before)
+	}
+	writeConfigFixture(t, cfg.env.modelCatalogPath(), `{"deepseek":{"api":"openai-completions","base_url":"https://fixture.invalid","models":{"added":{}}}}`)
+	writeConfigFixture(t, keys, `{"openai":"fixture"}`)
+	if after := options(); !strings.Contains(after, "deepseek/added") || !strings.Contains(after, "openai/") {
+		t.Fatal(after)
+	}
+}
+
 func TestRPCConfiguredModelNames(t *testing.T) {
 	k, dir := mockKernel(t, "", func(cfg *Config) {
+		cfg.env = environment{"XDG_CACHE_HOME": t.TempDir(), "ADA_KEYCHAIN_FILE": filepath.Join(t.TempDir(), "keys.json"), "ADA_OFFLINE": "1"}
 		cfg.Model = "fixture/plain"
 		if err := json.Unmarshal([]byte(`{"fixture":{
 			"api":"openai-completions","base_url":"http://127.0.0.1:9/v1",

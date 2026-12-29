@@ -291,7 +291,7 @@ func (k *Kernel) preparePluginModel(s Scope, input wire.Object) (plane.HostOpera
 	}
 	request.PromptCache = s.Config.PromptCache
 	request.Fast = s.Config.FastMode()
-	if defaults.Fast != nil {
+	if (s.Session.ID == "" || s.Config.Fast == nil) && defaults.Fast != nil {
 		request.Fast = *defaults.Fast
 	}
 	return func(ctx context.Context) (any, error) {

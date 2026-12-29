@@ -99,15 +99,8 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 		adapter = custom
 		ctx = plugins.WithProtocol(ctx, custom)
 	}
-	if subscribed {
-		if err := c.checkProviderPlugin(provider); err != nil {
-			return wire.Response{}, err
-		}
-	}
-	if adapter != nil {
-		if err := c.checkProviderPlugin(adapter.Name); err != nil {
-			return wire.Response{}, err
-		}
+	if err := c.checkModelPlugins(provider, adapter); err != nil {
+		return wire.Response{}, err
 	}
 	var mode fastMode
 	var tier string
@@ -178,7 +171,7 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 	if l.replay == nil && credential.value == "" {
 		credential = keylessModelCredential(p, provider, meta)
 		if credential.value == "" {
-			return wire.Response{}, missingModelCredential(p, provider)
+			return wire.Response{}, c.missingModelCredential(p, provider)
 		}
 	}
 

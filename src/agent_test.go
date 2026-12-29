@@ -163,6 +163,9 @@ func mockKernel(t *testing.T, fixture string, configure ...func(*Config)) (*Kern
 		t.Setenv(env, filepath.Join(tmp, dir))
 	}
 	t.Setenv("ADA_OFFLINE", "1")
+	if os.Getenv("ADA_KEYCHAIN_FILE") == "" {
+		t.Setenv("ADA_KEYCHAIN_FILE", filepath.Join(tmp, "keys.json"))
+	}
 	t.Setenv("ADA_MODEL", "")
 	t.Setenv("ADA_MOCK_RECORD", "")
 	script := ""

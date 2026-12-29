@@ -91,7 +91,8 @@ func (m *turnModels) canSwitch(next string, req wire.Request) bool {
 		return false
 	}
 	if m.router == nil {
-		return true
+		provider, _ := SplitModel(next)
+		return cfg.modelEnabled(provider, ModelDetails(cfg, next).API)
 	}
 	if !slices.Contains(cfg.Routes.Allowed, next) {
 		return false

@@ -47,7 +47,7 @@ func (r *rpc) options(session *rpcSession) []wire.Object {
 	}
 	mode := cmp.Or(session.activePermissionMode(), cfg.PermissionMode)
 	out := []wire.Object{
-		{key: "model", "name": "Model", "category": "model", "type": "select", "currentValue": p.Model, "options": rpcModelChoices(cfg, p.Model, spec.Name)},
+		{key: "model", "name": "Model", "category": "model", "type": "select", "currentValue": p.Model, "options": r.modelChoices(cfg, p.Model, spec.Name)},
 		{key: "mode", "name": "Permissions", "category": "mode", "type": "select", "currentValue": mode, "options": session.permissionOptions("value")},
 		{key: "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": p.Effort, "options": efforts},
 	}
@@ -62,21 +62,42 @@ func (r *rpc) options(session *rpcSession) []wire.Object {
 	return out
 }
 
-func rpcModelChoices(cfg Config, current, name string) []wire.Object {
-	provider, selected := SplitModel(current)
-	choices := []wire.Object{{"value": current, "name": cmp.Or(name, current)}}
-	p := providerConfig(cfg, provider)
-	for _, id := range p.orderedModelIDs() {
-		spec := p.modelSpec(provider, id)
-		if id == selected || !supportedWireAPI(cmp.Or(spec.API, p.API)) {
-			continue
+func (r *rpc) modelChoices(cfg Config, current, name string) []wire.Object {
+	key := "groupId"
+	if r.protocol == 1 {
+		key = "group"
+	}
+	rows := modelProviders(cfg, current, false)
+	slices.SortStableFunc(rows, func(a, b ProviderInfo) int {
+		return cmp.Compare(providerRank(a.ID), providerRank(b.ID))
+	})
+	// An explicitly selected model need not be in the catalog.
+	selected, _ := SplitModel(current)
+	active := []wire.Object{{"value": current, "name": cmp.Or(name, current)}}
+	groups := []wire.Object{{key: selected, "name": selected}}
+	for _, p := range rows {
+		var choices []wire.Object
+		if p.ID == selected {
+			choices = active
 		}
-		choices = append(choices, wire.Object{"value": provider + "/" + id, "name": cmp.Or(spec.Name, id)})
-		if len(choices) == 41 {
-			break
+		for _, id := range p.provider.orderedModelIDs() {
+			ref := p.ID + "/" + id
+			spec := p.provider.modelSpec(p.ID, id)
+			if ref != current && cfg.modelEnabled(p.ID, spec.API) {
+				choices = append(choices, wire.Object{"value": ref, "name": cmp.Or(spec.Name, id)})
+			}
+		}
+		if p.ID == selected {
+			active, groups[0]["name"] = choices, p.Name
+		} else if len(choices) != 0 {
+			groups = append(groups, wire.Object{key: p.ID, "name": p.Name, "options": choices})
 		}
 	}
-	return choices
+	if len(groups) == 1 {
+		return active
+	}
+	groups[0]["options"] = active
+	return groups
 }
 
 func rpcModels(cfg Config) []wire.Object {
@@ -143,9 +164,14 @@ func (r *rpc) setConfigOption(id any, sid string, session *rpcSession, method st
 		value = mode
 		session.mode.Store(&mode)
 	case "model":
-		ref, ok := ResolveModel(session.base, value)
+		cfg := session.base.WithModelCatalog()
+		ref, ok := resolveModel(cfg, value)
 		if !ok {
 			r.fail(id, -32602, fmt.Sprintf("unknown model %q", value), nil)
+			return
+		}
+		if _, err := cfg.selectModel(value, ref, true); err != nil {
+			r.fail(id, -32602, err.Error(), nil)
 			return
 		}
 		session.config.Model = ref

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -120,11 +119,10 @@ func (env environment) getSecret(name string) (string, error) {
 }
 
 type secretReader struct {
-	items           map[string]string
-	fileOrder       []string
-	fileErr         error
-	fileOnly        bool
-	missingKeychain map[string]struct{}
+	items     map[string]json.RawMessage
+	fileOrder []string
+	fileErr   error
+	fileOnly  bool
 }
 
 func (env environment) readSecrets() secretReader {
@@ -134,10 +132,7 @@ func (env environment) readSecrets() secretReader {
 	secretMu.Unlock()
 	r.fileErr = err
 	r.fileOrder = entries.order
-	r.items = make(map[string]string, len(entries.values))
-	for name, entry := range entries.values {
-		r.items[name] = configString(entry)
-	}
+	r.items = entries.values
 	return r
 }
 
@@ -164,7 +159,7 @@ func readSecretFile(path string) (orderedObject[json.RawMessage], error) {
 
 func (r secretReader) get(name string) (string, error) {
 	// A failed keychain write can leave the older value in the keychain.
-	if v := r.items[name]; v != "" {
+	if v := configString(r.items[name]); v != "" {
 		return v, nil
 	}
 	v, err := r.keychainValue(name)
@@ -175,7 +170,7 @@ func (r secretReader) get(name string) (string, error) {
 }
 
 func (r secretReader) keychainValue(name string) (string, error) {
-	if _, missing := r.missingKeychain[name]; r.fileOnly || missing {
+	if r.fileOnly {
 		return "", keyring.ErrNotFound
 	}
 	service, account := nativeSecretKey(name)
@@ -261,88 +256,80 @@ func windowsSecretNames() []string {
 	return names
 }
 
+func (r secretReader) providerCredentials(names []string, explicit bool) (map[string]bool, *secretReader) {
+	saved := r.storedSecretSet(names)
+	if runtime.GOOS == "darwin" && !r.fileOnly {
+		// Only an explicit provider check may ask the keychain for a password.
+		if explicit {
+			return saved, &r
+		}
+		addDarwinKeychainNames("/usr/bin/security", names, saved)
+	}
+	return saved, nil
+}
+
 var batchKeychainName = regexp.MustCompile(`^[a-zA-Z0-9_./:-]{1,512}$`)
 
-// A catalog listing may check hundreds of missing keys. Look up their item
-// attributes together, then read the keys that exist through the normal path.
-func (r *secretReader) checkKeychain(names []string) {
-	if runtime.GOOS != "darwin" || r.fileOnly || len(names) < 2 {
-		return
-	}
-	var input, diagnostics strings.Builder
-	expected := make(map[string]struct{}, len(names))
+// Query only item attributes. Keep names outside the batch grammar out of stdin.
+func addDarwinKeychainNames(security string, names []string, saved map[string]bool) {
+	var input, output strings.Builder
+	var separate []string
+	expected := make(map[string]bool, len(names))
 	for _, name := range names {
-		if _, duplicate := expected[name]; duplicate || r.items[name] != "" || !batchKeychainName.MatchString(name) {
+		if name == "" || expected[name] || saved[name] {
 			continue
 		}
-		expected[name] = struct{}{}
+		expected[name] = true
+		if !batchKeychainName.MatchString(name) {
+			separate = append(separate, name)
+			continue
+		}
 		input.WriteString("find-generic-password -s ada -a " + name + "\n")
 		input.WriteString("find-generic-password -a ada -s ada:" + name + "\n")
 	}
-	if len(expected) < 2 {
+	if len(expected) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/security", "-qi")
-	cmd.Stdin = strings.NewReader(input.String())
-	cmd.Stderr = &diagnostics
-	out, err := cmd.Output()
-	if err != nil {
-		// errSecItemNotFound (-25300) can be the final command's status.
-		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 44 {
-			return
+	if input.Len() > 0 {
+		cmd := exec.CommandContext(ctx, security, "-qi")
+		cmd.Stdin = strings.NewReader(input.String())
+		cmd.Stdout = &output
+		// A missing last item makes security exit unsuccessfully even after matches.
+		_ = cmd.Run()
+		collectKeychainNames(output.String(), expected, saved)
+	}
+	has := func(service, account string) bool {
+		return exec.CommandContext(ctx, security, "find-generic-password", "-s", service, "-a", account).Run() == nil
+	}
+	for _, name := range separate {
+		if has("ada", name) || has("ada:"+name, "ada") {
+			saved[name] = true
 		}
 	}
-	r.missingKeychain = missingKeychainNames(expected, string(out), diagnostics.String())
 }
 
-func missingKeychainNames(expected map[string]struct{}, output, diagnostics string) map[string]struct{} {
-	const accountPrefix = `"acct"<blob>="`
-	const servicePrefix = `"svce"<blob>="`
-	const notFound = "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain."
-	missing := maps.Clone(expected)
-	seen := make(map[[2]string]bool)
+func collectKeychainNames(output string, expected, saved map[string]bool) {
 	var account string
 	for line := range strings.SplitSeq(output, "\n") {
 		line = strings.TrimSpace(line)
-		if field, ok := strings.CutPrefix(line, accountPrefix); ok {
+		if field, ok := strings.CutPrefix(line, `"acct"<blob>="`); ok {
 			account = strings.TrimSuffix(field, `"`)
 		}
-		if field, ok := strings.CutPrefix(line, servicePrefix); ok {
+		if field, ok := strings.CutPrefix(line, `"svce"<blob>="`); ok {
 			service := strings.TrimSuffix(field, `"`)
-			item := [2]string{service, account}
-			name := account
-			if service != "ada" {
-				legacyName, prefixed := strings.CutPrefix(service, "ada:")
-				if !prefixed || account != "ada" {
-					return nil
+			switch {
+			case service == "ada" && expected[account]:
+				saved[account] = true
+			case account == "ada" && strings.HasPrefix(service, "ada:"):
+				if name := strings.TrimPrefix(service, "ada:"); expected[name] {
+					saved[name] = true
 				}
-				name = legacyName
 			}
-			if _, requested := expected[name]; !requested || seen[item] {
-				return nil
-			}
-			seen[item] = true
-			delete(missing, name)
 			account = ""
 		}
 	}
-	notFoundCount := 0
-	for line := range strings.SplitSeq(diagnostics, "\n") {
-		switch strings.TrimSpace(line) {
-		case notFound:
-			notFoundCount++
-		case "":
-		default:
-			return nil
-		}
-	}
-	// Only skip individual lookups when every requested item was accounted for.
-	if notFoundCount+len(seen) != 2*len(expected) {
-		return nil
-	}
-	return missing
 }
 
 func SetSecret(name, value string) error {
