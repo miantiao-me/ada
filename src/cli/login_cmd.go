@@ -59,8 +59,9 @@ func signInError(provider string, err error) error {
 }
 
 type loginInput struct {
-	file *os.File
-	scan *bufio.Scanner
+	file   *os.File
+	scan   *bufio.Scanner
+	editor *lineEditor
 }
 
 func (in loginInput) gateway(ctx context.Context, cfg ada.Config, provider string, out io.Writer) error {

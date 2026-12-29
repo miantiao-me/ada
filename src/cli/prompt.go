@@ -1,0 +1,207 @@
+package cli
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/charmbracelet/x/ansi"
+	"github.com/chzyer/readline"
+	"golang.org/x/term"
+)
+
+func (e *lineEditor) width() int {
+	width, _, _ := term.GetSize(int(e.tty.Fd()))
+	if width < 4 {
+		return 80
+	}
+	return width
+}
+
+// Expand tabs only for display. The submitted text retains its separators.
+func displayTabs(s string, column int) string {
+	if !strings.Contains(s, "\t") {
+		return s
+	}
+	var b strings.Builder
+	for {
+		part, rest, more := strings.Cut(s, "\t")
+		b.WriteString(part)
+		if !more {
+			return b.String()
+		}
+		column += ansi.StringWidth(part)
+		b.WriteString("        "[:8-column%8])
+		column = 0
+		s = rest
+	}
+}
+
+type promptRow struct {
+	text          string
+	cells, cursor int
+}
+
+func promptLine(marker string, buf *readline.RuneBuffer, width int) promptRow {
+	start := ansi.StringWidth(marker)
+	if start >= width-2 {
+		marker, start = lineMarker, ansi.StringWidth(lineMarker)
+	}
+	// Leave the last column unused. Many terminals defer wrapping there until
+	// the next printable character, making an erase on Enter ambiguous.
+	room := width - 1 - start
+	// Limit redraw work to the visible part of a long paste.
+	pos := buf.Pos()
+	left := displayTabs(string(buf.RuneSlice(-min(pos, width))), start)
+	right := displayTabs(string(buf.RuneSlice(min(buf.Len()-pos, width))), start+ansi.StringWidth(left))
+	// Keep text on both sides of the cursor visible while moving through a
+	// long line. TruncateLeft retains a wide glyph if the cut falls inside it.
+	leftRoom := room - min(room/3, ansi.StringWidth(right))
+	if n := ansi.StringWidth(left); n > leftRoom || pos > width {
+		left = "…" + ansi.TruncateLeft(left, n-leftRoom+2, "")
+	}
+	col := start + ansi.StringWidth(left)
+	right = ansi.Truncate(right, width-1-col, "")
+	row := promptRow{text: marker + left + right, cursor: col, cells: col + ansi.StringWidth(right)}
+	if row.cells > col {
+		row.text += fmt.Sprintf("\x1b[%dD", row.cells-col)
+	}
+	return row
+}
+
+// A shrink can reflow the old row before SIGWINCH or the next key arrives.
+// A wide glyph at the right margin can wrap with one column still empty.
+func (p promptRow) erase(width int) string {
+	if p.cells <= width {
+		return "\r\x1b[2K"
+	}
+	rows, below, col := 0, 0, 0
+	for text, left := p.text, p.cursor; len(text) != 0; {
+		_, cells, n, _ := ansi.DecodeSequence(text, 0, nil)
+		if n == 0 {
+			break
+		}
+		if col+cells > width {
+			rows++
+			if left < 0 {
+				below++
+			}
+			col = 0
+		}
+		col += cells
+		left -= cells
+		text = text[n:]
+	}
+	// Erase just the reflowed lines, bottom to top. Erasing the display
+	// from its top-left corner would copy the draft to tmux scrollback.
+	move := ""
+	if below > 0 {
+		move = fmt.Sprintf("\x1b[%dB", below)
+	}
+	return "\r" + move + "\x1b[2K" + strings.Repeat("\x1b[A\x1b[2K", rows)
+}
+
+func (e *lineEditor) setPrompt(prompt promptRow) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.prompt == prompt {
+		return
+	}
+	if e.prompt.text != "" && prompt.text != "" {
+		io.WriteString(e.tty, e.prompt.erase(e.width())+prompt.text)
+		e.prompt = prompt
+		return
+	}
+	e.hide()
+	e.prompt = prompt
+	e.show()
+}
+
+func (e *lineEditor) commit(marker, line string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.prompt.text == marker+line && e.column == 0 {
+		fmt.Fprintln(e.tty)
+	} else {
+		e.hide()
+		fmt.Fprintln(e.tty, marker+line)
+	}
+	e.prompt = promptRow{}
+	e.column, e.edge = 0, ""
+}
+
+func (e *lineEditor) hide() {
+	if e.prompt.text != "" {
+		io.WriteString(e.tty, e.prompt.erase(e.width()))
+		if e.column != 0 {
+			io.WriteString(e.tty, "\x1b8"+e.edge)
+		}
+	}
+}
+
+func (e *lineEditor) show() {
+	if e.prompt.text != "" {
+		if e.column != 0 {
+			// Reserve a row before saving the output cursor. Otherwise scrolling
+			// at the bottom edge moves the saved position past the partial reply.
+			io.WriteString(e.tty, "\x1bD\x1b[A\x1b7\x1bE"+terminalReset)
+		}
+		io.WriteString(e.tty, e.prompt.text)
+	}
+}
+
+type promptWriter struct {
+	editor *lineEditor
+	out    *os.File
+}
+
+func (w promptWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	e := w.editor
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.hide()
+	n, err := w.out.Write(p)
+	e.track(p[:n])
+	e.show()
+	return n, err
+}
+
+// DECRC restores a position but terminals may forget a pending soft wrap.
+// Repainting just the last cell at the right margin arms that wrap again.
+func (e *lineEditor) track(p []byte) {
+	if i := bytes.LastIndexByte(p, '\n'); i >= 0 {
+		e.column, e.edge = 0, ""
+		p = p[i+1:]
+	}
+	if len(p) == 0 {
+		return
+	}
+	width := e.width()
+	for len(p) > 0 {
+		seq, cells, n, _ := ansi.DecodeSequence(p, 0, nil)
+		if n == 0 || len(seq) == 0 {
+			return
+		}
+		p = p[n:]
+		if seq[0] == '\t' {
+			e.column, e.edge = min(width-1, (e.column/8+1)*8), ""
+			continue
+		}
+		if cells == 0 {
+			continue
+		}
+		if e.column+cells > width {
+			e.column = 0
+		}
+		e.column += cells
+		e.edge = ""
+		if e.column == width {
+			e.edge = fmt.Sprintf("\x1b[%dG%s", width-cells+1, seq)
+		}
+	}
+}

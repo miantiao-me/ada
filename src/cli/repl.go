@@ -19,13 +19,23 @@ import (
 	"golang.org/x/term"
 )
 
-func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os.File, out, stderr io.Writer) int {
+func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os.File, out, stderr io.Writer, resumeToken string) int {
 	client := newLineClient(out, stderr)
+	interactive := term.IsTerminal(int(in.Fd()))
+	var editor *lineEditor
+	if tty, ok := stderr.(*os.File); interactive && ok && term.IsTerminal(int(tty.Fd())) {
+		editor = newLineEditor(in, tty)
+		defer editor.close()
+		client.activity = promptWriter{editor, tty}
+		if client.tty {
+			client.out = promptWriter{editor, out.(*os.File)}
+		}
+	}
 	notice := func(u ada.Update) {
 		client.mu.Lock()
 		defer client.mu.Unlock()
 		client.beforeActivity()
-		printNotice(stderr, u)
+		printNotice(client.activity, u)
 	}
 	unsubscribe := k.SubscribeNotices(notice)
 	defer func() { unsubscribe() }()
@@ -38,10 +48,9 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 	k.AttachSession(id)
 	printBanner(ctx, k, id, opt.noSave, stderr)
 	status := 0
-	interactive := term.IsTerminal(int(in.Fd()))
-	approve := cliApproval(in, stderr)
+	approve := terminalApproval(in, stderr, editor)
 	scan := bufio.NewScanner(in)
-	input := loginInput{file: in, scan: scan}
+	input := loginInput{file: in, scan: scan, editor: editor}
 	// A global save can affect several open workspaces. Resolve each project's
 	// overrides again when switching sessions, keeping the live provider state.
 	refreshDefaults := func(cwd string) error {
@@ -54,10 +63,12 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 		base.PermissionMode = current.PermissionMode
 		return nil
 	}
-	const marker = "\x1b[1;32m› \x1b[0m"
 	readLine := func() (string, error) {
+		if editor != nil {
+			return editor.next(ctx)
+		}
 		if interactive {
-			fmt.Fprint(stderr, marker)
+			fmt.Fprint(stderr, lineMarker)
 		}
 		if scan.Scan() {
 			return scan.Text(), nil
@@ -70,24 +81,35 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 		}
 		return "", io.EOF
 	}
-	if tty, ok := stderr.(*os.File); interactive && ok && term.IsTerminal(int(tty.Fd())) {
-		editor, err := terminalEditor(in, stderr, marker)
-		if err != nil {
-			fmt.Fprintln(stderr, "ada:", err)
-			return 1
+	terminal := terminalStatus(stderr)
+	var resume programResume
+	if interactive {
+		resume = programResume{out: terminal.out, token: resumeToken}
+		if resume.out != nil && resume.token != "" && !opt.noSave {
+			stop := resume.watchContinue()
+			defer stop()
+			resume.session(opt, k.CWD, id, k.Config.PermissionMode)
 		}
-		defer editor.Close()
-		readLine = editor.Readline
+		terminal.report("idle")
+	}
+	// Only clear a resume record on a user exit. A lost terminal needs it for restore.
+	quit := func() {
+		resume.clear()
+		terminal.report("clear")
 	}
 	for ctx.Err() == nil {
 		line, err := readLine()
 		switch {
 		case errors.Is(err, readline.ErrInterrupt):
-			if command := sessionResumeCommand(k.CWD, opt.db, id); command != "" {
+			quit()
+			if command := sessionResumeCommand(opt.db, id); command != "" {
 				fmt.Fprintln(stderr, "Resume with:", command)
 			}
 			return 130
 		case errors.Is(err, io.EOF):
+			if interactive && ctx.Err() == nil && term.IsTerminal(int(in.Fd())) {
+				quit()
+			}
 			return status
 		case errors.Is(err, bufio.ErrTooLong), len(line) >= bufio.MaxScanTokenSize:
 			fmt.Fprintln(stderr, "ada: line too long, use --prompt-file - for a longer prompt")
@@ -102,11 +124,22 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 		}
 		if strings.HasPrefix(prompt, "/") {
 			command, arg := splitCommand(prompt)
+			if command == "/exit" {
+				quit()
+				return status
+			}
+			// In raw mode Ctrl+C is a key, including during a slow local command.
+			cmdCtx, output := ctx, stderr
+			var cancel, finishInput func()
+			if editor != nil && !maySignIn(command, arg) {
+				cmdCtx, cancel = context.WithCancel(ctx)
+				finishInput = editor.collect(cmdCtx, cancel)
+				output = client.activity
+			}
+			previous, previousMode := id, k.Config.PermissionMode
 			handled := true
 			var err error
 			switch command {
-			case "/exit":
-				return status
 			case "/resume":
 				ref, _ := splitCommand(arg)
 				if ref == "" {
@@ -120,7 +153,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 				}
 				next := workspaces[session.CWD]
 				if next == nil {
-					next, err = opt.openWorkspace(ctx, session.CWD, stderr)
+					next, err = opt.openWorkspace(cmdCtx, session.CWD, output)
 					if err != nil {
 						break
 					}
@@ -145,9 +178,9 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 					unsubscribe = k.SubscribeNotices(notice)
 					k.AttachSession(id)
 				}
-				k.ResumeModel(ctx, id, &k.Config)
+				k.ResumeModel(cmdCtx, id, &k.Config)
 				k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
-				printResumed(stderr, session, k)
+				printResumed(output, session, k)
 			case "/new":
 				if err = refreshDefaults(k.CWD); err != nil {
 					break
@@ -157,29 +190,45 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 				k.Config = *opt.defaults
 				k.SetLivePermissionMode(k.Config.PermissionMode)
 				k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
-				fmt.Fprintln(stderr, "new session")
+				fmt.Fprintln(output, "new session")
 			default:
-				previous := id
-				handled, err = input.lineCommand(ctx, k, &id, command, arg, opt.noSave, stderr)
+				handled, err = input.lineCommand(cmdCtx, k, &id, command, arg, opt.noSave, output)
 				if previous != id {
 					k.DetachSession(previous)
 					k.AttachSession(id)
 				}
-				if !handled && !kernelCommand(command, k.AvailableCommands(ctx)) {
+				if !handled && !kernelCommand(command, k.AvailableCommands(cmdCtx)) {
 					err = fmt.Errorf("unknown command %s (/help lists them)", plain(command))
 				}
 			}
+			if finishInput != nil {
+				finishInput()
+				if cmdCtx.Err() != nil {
+					err = cmdCtx.Err()
+				}
+				cancel()
+			}
+			if previous != id || previousMode != k.Config.PermissionMode {
+				resume.session(opt, k.CWD, id, k.Config.PermissionMode)
+			}
 			if err != nil {
-				fmt.Fprintln(stderr, ada.Redact(err.Error()))
+				terminal.finish(ada.Result{}, err)
+				if errors.Is(err, context.Canceled) {
+					fmt.Fprintln(stderr, "\x1b[33m[cancelled]\x1b[0m")
+				} else {
+					fmt.Fprintln(stderr, ada.Redact(err.Error()))
+				}
 				if !interactive {
 					return 1
 				}
 				continue
 			}
 			if handled {
+				terminal.report("idle")
 				continue
 			}
 		}
+		terminal.report("working")
 		if id == "" {
 			var err error
 			id, err = newPromptSession(ctx, k, ada.Prompt{Text: prompt})
@@ -188,10 +237,12 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 					status = 1
 				}
 				fmt.Fprintln(stderr, "ada:", ada.Redact(err.Error()))
+				terminal.finish(ada.Result{}, err)
 				continue
 			}
+			resume.session(opt, k.CWD, id, k.Config.PermissionMode)
 		}
-		if err := client.turn(ctx, k, id, prompt, in, approve); err != nil && !interactive {
+		if err := client.turn(ctx, k, id, prompt, in, approve, editor); err != nil && !interactive {
 			status = 1
 		}
 	}
@@ -414,6 +465,10 @@ func (in loginInput) lineSignIn(ctx context.Context, k *ada.Kernel, cfg ada.Conf
 	if provider == "" {
 		return errors.New(replLoginUsage)
 	}
+	if in.editor != nil {
+		in.editor.startLogin()
+	}
+	terminalStatus(out).blocked("auth")
 	if cfg.ExternalProvider(provider) || ada.IsGatewayLogin(provider) {
 		if err := signInError(provider, in.gateway(ctx, cfg, provider, out)); err != nil {
 			return err
@@ -510,12 +565,17 @@ func terminalPrompt(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt)
 	return k.Prompt(ctx, id, p)
 }
 
-func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string, in *os.File, approve ada.Approve) error {
+func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string, in *os.File, approve ada.Approve, editor *lineEditor) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	finished := false
 	started := time.Now()
-	question := cliQuestion(in, c.activity, stop)
+	activity := c.activity
+	if editor != nil {
+		activity = editor.tty
+		defer editor.collect(ctx, stop)()
+	}
+	question := cliQuestion(in, activity, stop, editor)
 	c.interactiveQuestions = question != nil
 	unsubscribe := k.Subscribe(func(update ada.Update) {
 		if update.SessionID == "" {
@@ -543,7 +603,8 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string,
 		fmt.Fprintln(c.activity, "\x1b[33m[cancelled]\x1b[0m")
 	}
 	model := lineModelConfig(k.Config).Model
-	fmt.Fprintf(c.activity, "\x1b[2m%s\x1b[0m\n\n", turnSummary(model, result, time.Since(started)))
+	fmt.Fprintf(c.activity, "\x1b[2m%s\x1b[0m\n", turnSummary(model, result, time.Since(started)))
+	terminalStatus(activity).finish(result, err)
 	return err
 }
 
@@ -938,6 +999,6 @@ func replHelp(commands []ada.Command) string {
 			fmt.Fprintf(&b, "  %s%s%s%s %s\n", terminalAccent, label, padding, terminalReset, description)
 		}
 	}
-	b.WriteString(terminalDim + "@path attaches a file, @path:10-20 attaches a range\nCtrl+C cancels a turn · Ctrl+D exits\n" + websiteURL + terminalReset)
+	b.WriteString(terminalDim + "@path attaches a file, @path:10-20 attaches a range\nEnter queues your next message while Ada is working\nCtrl+C cancels a turn · Ctrl+D exits\n" + websiteURL + terminalReset)
 	return b.String()
 }

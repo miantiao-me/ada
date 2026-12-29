@@ -1,17 +1,24 @@
 """Approve through an attached terminal even without a controlling terminal."""
 
+import base64
 import errno
 import fcntl
+import hashlib
+import http.server
 import json
 import os
 import pty
+import re
 import select
 import shlex
+import signal
 import struct
 import subprocess
 import sys
 import termios
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -31,7 +38,26 @@ def wait_for(master, display, predicate):
         display.extend(chunk)
 
 
+def reports(display, pid):
+    assert token.encode() not in display
+    commands = []
+    for body, mac in re.findall(rb"\x1b\]7577;([^\x1b]+):mac=([0-9a-f]+)\x1b\\", display):
+        assert hashlib.sha256(body + b":" + token.encode()).hexdigest().encode() == mac
+        fields = dict(pair.split("=", 1) for pair in body.decode().split(":"))
+        assert int(fields["pid"]) == pid and abs(time.time() - int(fields["time"])) < 60
+        if "clear" in fields:
+            assert fields["clear"] == "1" and "argv" not in fields
+            commands.append(None)
+        else:
+            assert Path(base64.b64decode(fields["cwd"]).decode()) == Path.cwd()
+            commands.append([base64.b64decode(arg).decode() for arg in fields["argv"].split(",")])
+    return commands
+
+
 program = sys.argv[1]
+marker = "› ".encode()
+token = "dummy-token-replace-me"
+os.environ.update(TERM="xterm-256color", OSC7577_TOKEN=token)
 target = Path("terminal-note.txt")
 for args, decision in ((["-p", "Write a note."], b"y"), ([], b"n")):
     target.unlink(missing_ok=True)
@@ -51,11 +77,14 @@ for args, decision in ((["-p", "Write a note."], b"y"), ([], b"n")):
                 display = bytearray()
                 wait_for(master, display, lambda display=display: b"Allow write?" in display)
                 assert b"Allow write?" in display, display.decode(errors="replace")
+                assert b"\x1b]7501;state=blocked:kind=permission:app=ada\x1b\\" in display, display
                 assert not target.exists()
                 os.write(master, decision + b"\n")
                 wait_for(master, display, lambda: process.poll() is not None)
                 stdout, _ = process.communicate(timeout=5)
                 assert process.returncode == 0 and stdout == b"Fixture reply.\n", stdout
+                assert b"\x1b]7577;" not in display
+                assert b"\x1b]7501;state=done:app=ada\x1b\\" in display, display
                 if decision == b"y":
                     assert target.read_text() == "fixture note"
                 else:
@@ -78,6 +107,8 @@ for fmt in ("json", "stream-json"):
         )
         events = [json.loads(line) for line in result.stdout.splitlines()]
         assert events[-1]["result"] == "Fixture reply." and not target.exists(), events
+        if select.select([master], [], [], 0)[0]:
+            assert b"\x1b]75" not in os.read(master, 65536)
     finally:
         os.close(master)
         os.close(slave)
@@ -126,9 +157,9 @@ try:
         os.close(slave)
         try:
             display = bytearray()
-            marker = "› ".encode()
             wait_for(master, display, lambda: marker in display)
             assert marker in display, display
+            assert b"\x1b]7501;state=idle:app=ada\x1b\\" in display and b"\x1b]7577;" not in display
             display.clear()
             os.write(master, "测你哈\x7f\x7f试\r".encode())
             wait_for(master, display, lambda: b"> " in display.split(b"Which city?")[-1] and b"Which city?" in display)
@@ -143,15 +174,38 @@ try:
             assert "测试" in request and "测你哈" not in request, request
             assert "上海" in request and "北京" not in request, request
             assert "https://ada.agi.li/" in request
+            states = re.findall(rb"\x1b\]7501;state=([^\x1b]+):app=ada\x1b\\", display)
+            assert states == [b"working", b"blocked:kind=question", b"working", b"done"], display
+            [initial] = reports(display, process.pid)
+            assert initial[:4] == [str(Path(program).resolve()), "--db", str(db), "-s"]
+            assert initial[5:] == ["--mode", "read-only"]
+            display.clear()
+            process.send_signal(signal.SIGCONT)
+            wait_for(master, display, lambda: b"\x1b\\" in display)
+            assert reports(display, process.pid) == [initial], display
+            for line in ("/fork", "/new", f"/resume {initial[4]}"):
+                display.clear()
+                os.write(master, (line + "\r").encode())
+                wait_for(master, display, lambda: marker in display.split(b"state=idle")[-1] and b"state=idle" in display)
+                [current] = reports(display, process.pid)
+                if line == "/fork":
+                    assert current[4] != initial[4]
+                elif line == "/new":
+                    assert current is None
+                else:
+                    assert current == initial
+            display.clear()
             os.write(master, b"\x03")
             wait_for(master, display, lambda: process.poll() is not None)
             assert process.wait(timeout=3) == 130, display
+            assert reports(display, process.pid) == [None], display
             command = shlex.split(display.decode().split("Resume with: ")[-1].splitlines()[0])
             assert command[:4] == [str(Path(program).resolve()), "--db", str(db), "-s"], display
             resumed = subprocess.run(
-                [*command, "-i"], input="/exit\n", capture_output=True, text=True, timeout=5, check=True,
+                [*initial, "-i"], input="/exit\n", capture_output=True, text=True, timeout=5, check=True,
             )
             assert f"resumed {command[4]} " in resumed.stderr, resumed.stderr
+            assert "\x1b]75" not in resumed.stdout + resumed.stderr
         finally:
             if process.poll() is None:
                 process.kill()
@@ -161,3 +215,214 @@ finally:
 print("decisions-received-from-attached-terminal")
 print("structured-output-never-prompts")
 print("plain-cli-on-terminal")
+
+# Queue two messages during a reply and keep editing a third one across
+# both an approval and a question.
+master, slave = pty.openpty()
+try:
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 30, 0, 0))
+    record = Path("terminal-edits.jsonl").resolve()
+    script = Path("terminal-turns.jsonl").resolve()
+    script.write_text('\n'.join(json.dumps(step) for step in [
+        {"text": "Streaming", "delay_ms": 1000, "tool": "write", "input": {"path": str(target), "content": "never"}},
+        {"tool": "ask_user", "input": {"question": "Which reply?"}},
+        {"text": "Answered."}, {"text": "First queued"}, {"text": "Next queued"}, {"text": "Draft sent"},
+        # The mock returns a complete batch even on cancellation. Leave work
+        # pending so the turn has something to cancel before it can finish.
+        {"text": "Slow reply", "delay_ms": 5000, "tool": "write", "input": {"path": str(target), "content": "cancelled"}},
+        {"text": "Recovered"},
+    ]) + '\n')
+    env = dict(os.environ, ADA_MOCK_SCRIPT=str(script), ADA_MOCK_RECORD=str(record))
+    with subprocess.Popen([program, "--no-save", "--mode", "ask"], stdin=slave, stdout=slave, stderr=slave, env=env) as process:
+        try:
+            display = bytearray()
+            wait_for(master, display, lambda: marker in display)
+            display.clear()
+            # Exactly fill a row with double-width characters. CRLF is one submit.
+            first = "测试" * 7
+            os.write(master, (first + "\r\n\r").encode())
+            wait_for(master, display, lambda: b"Streaming" in display)
+            assert b"Streaming" in display and display.count(b"\r\n") == 1, display
+            os.write(master, "y\r\n下条\x1b[D一\r草稿\x1b[D".encode())
+            wait_for(master, display, lambda: b"[2 queued]" in display and "草稿".encode() in display)
+            assert b"[2 queued]" in display and b"Allow write?" not in display, display
+            assert b"^[[D" not in display
+            wait_for(master, display, lambda: b"Allow write?" in display)
+            assert b"Allow write?" in display and not target.exists(), display
+            os.write(master, b"n\r")
+            wait_for(master, display, lambda: b"Which reply?" in display)
+            assert b"Which reply?" in display and not target.exists(), display
+            os.write(master, b"my choice\r")
+            wait_for(master, display, lambda: display.count(b"state=done:") == 3 and "草稿".encode() in display.split(b"state=done:")[-1])
+            assert display.count(b"state=done:") == 3, display
+            assert display.index(b"Answered.") < display.index(b"First queued") < display.index(b"Next queued"), display
+            os.write(master, "初\r".encode())
+            wait_for(master, display, lambda: display.count(b"state=done:") == 4)
+            assert display.count(b"state=done:") == 4 and b"Draft sent" in display, display
+            requests = [json.loads(line)["messages"][-1]["content"] for line in record.read_text().splitlines()]
+            assert len(requests) == 6 and "my choice" in str(requests[2]), requests
+            assert [requests[i][-1]["text"] for i in (0, 3, 4, 5)] == [first, "y", "下一条", "草初稿"], requests
+            display.clear()
+            os.write(master, b"slow\r")
+            wait_for(master, display, lambda: b"Slow reply" in display)
+            os.write(master, b"\x03")
+            wait_for(master, display, lambda: b"[cancelled]" in display and marker in display.split(b"[cancelled]")[-1])
+            assert b"[cancelled]" in display and b"state=idle:" in display and process.poll() is None, display
+            assert b"Allow write?" not in display and b"state=done:" not in display and not target.exists(), display
+            os.write(master, b"again\r")
+            wait_for(master, display, lambda: b"Recovered" in display and b"state=done:" in display)
+            assert b"Recovered" in display, display
+            os.write(master, b"\x04")
+            assert process.wait(timeout=3) == 0
+            assert termios.tcgetattr(slave)[3] & termios.ECHO
+        finally:
+            if process.poll() is None:
+                process.kill()
+finally:
+    os.close(master)
+    os.close(slave)
+
+print("queued-while-streaming")
+
+
+@contextmanager
+def terminal(*flags, env=None):
+    master, slave = pty.openpty()
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        with subprocess.Popen([program, *flags], stdin=slave, stdout=slave, stderr=slave, env=env) as proc:
+            try:
+                data = bytearray()
+                wait_for(master, data, lambda: marker in data)
+                assert marker in data, data
+                data.clear()
+                yield proc, master, data
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+# The write can request approval immediately. Even input still in the tty or
+# a paste split over several reads belongs to the ordinary conversation.
+for split in (False, True):
+    with terminal("--no-save", "--mode", "ask") as (proc, master, display):
+        if split:
+            os.write(master, b"\x1b[200~start\r")
+            wait_for(master, display, lambda: b"state=blocked:kind=permission" in display)
+            assert b"state=blocked:kind=permission" in display and b"Allow write?" not in display, display
+            os.write(master, b"/exit\r" + b"y\r" * 100 + b"\x1b[201~")
+        else:
+            os.write(master, b"start\r/exit\r" + b"y\r" * 100)
+        wait_for(master, display, lambda: b"Allow write?" in display and b"> " in display.split(b"Allow write?")[-1])
+        assert b"Allow write?" in display and not target.exists(), display
+        os.write(master, b"y\tes\r")
+        wait_for(master, display, lambda: b"state=clear:" in display)
+        assert b"[101 queued]" in display and b"the user denied this call" in display and not target.exists(), display
+        assert proc.wait(timeout=3) == 0, display
+
+with terminal("--no-save", "--mode", "ask") as (proc, master, display):
+    os.write(master, b"start\r")
+    wait_for(master, display, lambda: b"Allow write?" in display and b"> " in display.split(b"Allow write?")[-1])
+    assert b"Allow write?" in display and not target.exists(), display
+    os.write(master, b"y\r/exit\r")
+    wait_for(master, display, lambda: b"state=clear:" in display)
+    assert proc.wait(timeout=3) == 0 and target.read_text() == "fixture note", display
+    target.unlink()
+
+print("approval-input-isolated")
+
+
+# Changing mode must update Rex immediately, even before the next saved turn.
+db = Path("terminal-limits.db").resolve()
+script.write_text('{"text":"First."}\n{"text":"Second."}\n')
+with terminal("--db", str(db), "--mode", "ask", "--no-net", "--max-steps", "1", env=env) as (proc, master, display):
+    os.write(master, b"start\r")
+    wait_for(master, display, lambda: b"state=done:" in display)
+    [before] = reports(display, proc.pid)
+    assert before[5:] == ["--mode", "ask", "--no-net", "--max-steps", "1"], before
+    display.clear()
+    os.write(master, b"/mode read-only\r")
+    wait_for(master, display, lambda: b"state=idle:" in display)
+    [after] = reports(display, proc.pid)
+    assert after == before[:5] + ["--mode", "read-only", "--no-net", "--max-steps", "1"], after
+    os.write(master, b"persist\r/exit\r")
+    wait_for(master, display, lambda: b"state=clear:" in display)
+    assert b"state=done:" in display and proc.wait(timeout=3) == 0, display
+
+# An older command must also respect the now saved read-only policy.
+record.unlink(missing_ok=True)
+script.write_text('{"tool":"write","input":{"path":"terminal-note.txt","content":"never"}}\n{"text":"Too late."}\n')
+resumed = subprocess.run([*before, "-i"], input=b"/mode\ntry write\n/exit\n", env=env, check=True, capture_output=True, timeout=5)
+assert b"permission mode: read-only" in resumed.stderr and b"permission denied: the session is read-only" in resumed.stderr, resumed
+assert not target.exists()
+record.unlink(missing_ok=True)
+script.write_text('{"tool":"read","input":{"path":"terminal-turns.jsonl"}}\n{"text":"Too late."}\n')
+resumed = subprocess.run([*after, "-i"], input=b"try read\n/exit\n", env=env, check=True, capture_output=True, timeout=5)
+assert len(record.read_text().splitlines()) == 1 and b"Too late." not in resumed.stdout, resumed
+print("resume-keeps-mode-and-limits")
+
+
+# Hold the gateway open until Ctrl+C has returned control to the prompt.
+started, release = threading.Event(), threading.Event()
+
+
+class Gateway(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        started.set()
+        release.wait(10)
+
+
+with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
+    login = {"access_token": "fixture-access", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}
+    keys = Path("terminal-keys.json").resolve()
+    keys.write_text(json.dumps({"login:magpie": json.dumps(login)}))
+    keys.chmod(0o600)
+    script.write_text('{"text":"After interrupt."}\n')
+    record.unlink(missing_ok=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with terminal("--no-save", env=dict(env, ADA_KEYCHAIN_FILE=str(keys))) as (proc, master, display):
+            os.write(master, b"/usage magpie\r")
+            assert started.wait(3), display
+            os.write(master, b"\x03")
+            wait_for(master, display, lambda: b"state=idle:" in display and marker in display.split(b"state=idle:")[-1])
+            assert b"state=idle:" in display and b"[cancelled]" in display and proc.poll() is None, display
+            # Neither command should hand stdin to the credential reader.
+            os.write(master, b"/provider\r/login invalid\ralpha\tbeta\r/exit\r")
+            wait_for(master, display, lambda: b"state=clear:" in display)
+            assert proc.wait(timeout=3) == 0 and b"state=done:" in display, display
+            [request] = record.read_text().splitlines()
+            assert json.loads(request)["messages"][-1]["content"][-1]["text"] == "alpha\tbeta", request
+    finally:
+        release.set()
+        server.shutdown()
+        thread.join()
+
+# Only an actual login switches to the non-echoing credential reader. An
+# invalid URL exercises the entire input path without making a network call.
+record.unlink(missing_ok=True)
+script.write_text('{"text":"Wait here.","delay_ms":500}\n{"text":"After login."}\n')
+with terminal("--no-save", env=env) as (proc, master, display):
+    os.write(master, b"start\r")
+    wait_for(master, display, lambda: b"Wait here." in display)
+    os.write(master, b"/login magpie\runread-fixture-secret\rdraft-fixture-secret")
+    wait_for(master, display, lambda: b"Base URL" in display)
+    assert b"[2 queued]" in display and b"state=blocked:kind=auth" in display and b"Base URL" in display, display
+    os.write(master, b"invalid\r")
+    wait_for(master, display, lambda: b"API Token" in display and not termios.tcgetattr(master)[3] & termios.ECHO)
+    assert b"API Token" in display and not termios.tcgetattr(master)[3] & termios.ECHO, display
+    os.write(master, b"hidden-fixture-secret\r")
+    wait_for(master, display, lambda: b"state=error:" in display and marker in display.split(b"state=error:")[-1])
+    assert b"state=error:" in display, display
+    os.write(master, b"hello\r/exit\r")
+    wait_for(master, display, lambda: b"state=clear:" in display)
+    assert proc.wait(timeout=3) == 0 and b"fixture-secret" not in display, display
+    assert "fixture-secret" not in record.read_text()
+    requests = [json.loads(line)["messages"][-1]["content"][-1]["text"] for line in record.read_text().splitlines()]
+    assert requests == ["start", "hello"], requests
+
+print("interrupt-local-command")

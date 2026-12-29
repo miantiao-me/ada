@@ -11,9 +11,35 @@ ada --output-format stream-json < prompt.txt
 
 Use `ada help` or `ada help models` to see available commands and flags. A positional prompt such as `ada "Summarize notes.md"` runs one task. Use `ada -p "help"` or `ada -- help` to send literal text that looks like a command. After `--`, every argument is part of the prompt.
 
-In a terminal, `ada` opens a conversation. When input is piped or redirected, Ada reads it as a single task. A positional prompt goes before that input. Use `ada -i` for one prompt or slash command per line. With piped input, a failed CLI command stops the script before the next line runs. `-p` takes its prompt from the argument and leaves stdin available for `--steer-stdin`.
+In a terminal, `ada` opens a conversation. You can edit your next message while Ada replies. Press Enter to queue it. Ada sends queued messages in order, each as a separate turn. Approvals and questions use a separate prompt and leave your draft and queue intact. Ctrl+C cancels the current turn or a running command such as `/usage`.
+
+When a command starts a sign-in, Ada discards any input you typed after that command to keep credentials out of the conversation. Wait for the sign-in prompt before entering an API token.
+
+When input is piped or redirected, Ada reads it as a single task. A positional prompt goes before that input. Use `ada -i` for one prompt or slash command per line. With piped input, a failed CLI command stops the script before the next line runs. `-p` takes its prompt from the argument and leaves stdin available for `--steer-stdin`.
 
 Read stdout for results and stderr for diagnostics. `--json` is shorthand for `--output-format json` and returns one object per task. `stream-json` emits one update per line followed by the result. Use `--no-save` for an in-memory session. See [task limits](tasks.md#limits-and-structured-results) for deadlines, budgets and schemas.
+
+### Terminal status and resume
+
+Rex and other terminals that support [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) can show when Ada is working, needs approval, an answer or a sign-in, or has finished. Ada sends these updates to stderr in text mode when stderr is a terminal. Reports omit prompts, tool arguments and answers. JSON, stream JSON and ACP receive no terminal reports.
+
+When a terminal supplies `OSC7577_TOKEN`, Ada uses [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume) to register a saved interactive session. After a restart, the terminal can reopen the conversation in its working directory without repeating your last prompt. Switching or forking a session or changing permissions with `/mode` updates the registration. `/new` and `/exit` clear it. One-shot tasks and `--no-save` sessions never register.
+
+Rex requires a [trust rule](https://www.superlogical.com/rex/docs/customize/resume-rules#adding-a-rule) for automatic restore. For a plain `ada` launch, add this rule to Rex’s `init.lua`, replacing the example path with the absolute path of your trusted Ada executable.
+
+```lua
+rex.set("resume.trust.ada", {
+  command = { "/path/to/ada", "-s", rex.match.id },
+})
+```
+
+Rex matches the entire reported command in order. A custom database or `ADA_DB` adds `"--db"` and its absolute path before `"-s"`. After `rex.match.id`, include the applicable flags and values in the following order.
+
+1. A read-only launch or session adds `"--mode", "read-only"`. An explicit `--mode ask` or a switch from `auto` or `yolo` to `ask` adds `"--mode", "ask"` unless the session is read-only. A configured default of `ask` needs no extra arguments. Ada never replays `auto` or `yolo` flags.
+2. Ada preserves `--sandbox on` or `--sandbox require`, `--no-net` and `--no-plugins` when supplied on the command line.
+3. Ada includes only the numeric [task limits](tasks.md#limits-and-structured-results) you supplied on the command line, in the order `--max-steps`, `--max-tools`, `--token-budget`, `--timeout-ms`, `--budget-usd`. For example, `ada --read-only --max-tools 5` adds `"--mode", "read-only", "--max-tools", "5"`. The command omits schemas, prompts and the terminal token.
+
+Run `rex config check` and `rex config reload`. To verify the rule, send a message in Ada, then run `rex block call -b <block-id> program_resume_records` from another pane. Look for `trusted: true`.
 
 ## CI
 

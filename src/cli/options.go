@@ -77,7 +77,10 @@ func (o options) restoreSettings(k *ada.Kernel, id string) error {
 	if err := k.Store.ResumeSettings(id, &cfg); err != nil {
 		return err
 	}
-	cfg.PermissionMode = cmp.Or(o.mode, cfg.PermissionMode)
+	// A restore command can predate a session's switch to read-only.
+	if cfg.PermissionMode != "read-only" {
+		cfg.PermissionMode = cmp.Or(o.mode, cfg.PermissionMode)
+	}
 	cfg.Effort = cmp.Or(o.effort, cfg.Effort)
 	if o.fast {
 		cfg.Fast = new(true)

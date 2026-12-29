@@ -33,6 +33,83 @@ func TestReplHelpStylesAndAlignsCommands(t *testing.T) {
 	}
 }
 
+func TestLinePromptScroll(t *testing.T) {
+	for _, text := range []string{strings.Repeat("中", 35), strings.Repeat("abc", 20), strings.Repeat("🙂", 30)} {
+		buf := editBuffer()
+		buf.WriteString(text + "尾")
+		for _, width := range []int{30, 31, 40} {
+			buf.MoveToLineEnd()
+			row := promptLine(lineMarker, buf, width).text
+			if ansi.StringWidth(row) >= width || !strings.HasSuffix(row, "尾") {
+				t.Fatalf("prompt fills the last column or loses the end at width %d: %q", width, row)
+			}
+			buf.MoveBackward()
+			row = promptLine(lineMarker, buf, width).text
+			if ansi.StringWidth(row) >= width || !strings.HasSuffix(row, "尾\x1b[2D") {
+				t.Fatalf("missing text to the right of the cursor at width %d: %q", width, row)
+			}
+		}
+	}
+}
+
+func TestLinePromptResize(t *testing.T) {
+	const clearLine = "\x1b[2K"
+	const up = "\x1b[A" + clearLine
+	text := strings.Repeat("D", 50)
+	for _, tc := range []struct {
+		text        string
+		back, width int
+		want        string
+	}{
+		{text, 0, 80, "\r" + clearLine},
+		{text, 0, 30, "\r" + clearLine + up},
+		{text, 0, 39, "\r" + clearLine + up},
+		{text, 35, 31, "\r\x1b[1B" + clearLine + up},
+		{text, 22, 30, "\r" + clearLine + up},
+		{text + "12345678", 0, 30, "\r" + clearLine + up},
+		{strings.Repeat("中", 8), 0, 9, "\r" + clearLine + up + up},
+		{strings.Repeat("ab中", 18), 8, 17, "\r\x1b[1B" + clearLine + strings.Repeat(up, 4)},
+	} {
+		buf := editBuffer()
+		buf.WriteString(tc.text)
+		for range tc.back {
+			buf.MoveBackward()
+		}
+		row := promptLine(lineMarker, buf, 80)
+		if got := row.erase(tc.width); got != tc.want {
+			t.Errorf("erase %q at %d columns = %q, want %q", row.text, tc.width, got, tc.want)
+		}
+	}
+}
+
+func TestLineInputKeys(t *testing.T) {
+	for _, input := range []string{"测", "\x1b[D", "\x1bOF", "\x1b[3~", "\x1b[200~", "\x1b[201~"} {
+		for n := range len(input) {
+			if _, read := decodeKey(input[:n]); read != 0 {
+				t.Fatalf("consumed incomplete key %q", input[:n])
+			}
+		}
+		if key, n := decodeKey(input + "x"); key == 0 || n != len(input) {
+			t.Fatalf("decoded %q as %d in %d bytes", input, key, n)
+		}
+	}
+	if key, _ := decodeKey("\x1b[3~"); key != forwardDelete {
+		t.Errorf("Delete key = %d", key)
+	}
+	if _, n := decodeKey("\x1b[\x03"); n != 2 {
+		t.Errorf("incomplete escape swallowed Ctrl+C")
+	}
+	buf := editBuffer()
+	for _, r := range "中\ta\tb" {
+		editKey(buf, r)
+	}
+	buf.MoveBackward()
+	row := promptLine(lineMarker, buf, 30)
+	if row.text != lineMarker+"中    a       b\x1b[1D" || row.cursor != 16 || string(buf.Reset()) != "中\ta\tb" {
+		t.Errorf("tab stops or input separators changed: %+v", row)
+	}
+}
+
 func TestLineLabelPreservesGraphemes(t *testing.T) {
 	const title = "测👩‍💻e\u0301试\nnext line"
 	if got := lineLabel(title, 5); got != "测👩‍💻e\u0301" {
@@ -196,7 +273,7 @@ func TestLineShowsSessionModelAcrossCommands(t *testing.T) {
 	}
 	defer in.Close()
 	var reply, activity strings.Builder
-	if code := lineLoop(t.Context(), k, session.ID, options{noSave: true}, in, &reply, &activity); code != 0 || reply.String() != "Ready.\nReviewed.\n" {
+	if code := lineLoop(t.Context(), k, session.ID, options{noSave: true}, in, &reply, &activity, ""); code != 0 || reply.String() != "Ready.\nReviewed.\n" {
 		t.Fatalf("exit %d, reply %q, activity %q", code, reply.String(), activity.String())
 	}
 	if strings.Contains(activity.String(), "› ") {

@@ -141,6 +141,12 @@ func readSteering(k *ada.Kernel, id string, in io.Reader, stderr io.Writer) {
 func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, opt options, in *os.File, out, stderr io.Writer) int {
 	format, ephemeral := opt.output, opt.noSave
 	var err error
+	var r ada.Result
+	if format == "text" {
+		status := terminalStatus(stderr)
+		status.report("working")
+		defer func() { status.finish(r, err) }()
+	}
 	if id == "" {
 		id, err = newPromptSession(ctx, k, p)
 	}
@@ -173,7 +179,7 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, opt op
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
-		p.Question = cliQuestion(in, stderr, cancel)
+		p.Question = cliQuestion(in, stderr, cancel, nil)
 		client.interactiveQuestions = p.Question != nil
 	}
 	p.Emit = func(u ada.Update) {
@@ -193,7 +199,6 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, opt op
 		unsubscribe := k.SubscribeNotices(p.Emit)
 		defer unsubscribe()
 	}
-	var r ada.Result
 	if err == nil {
 		r, err = terminalPrompt(ctx, k, id, p)
 	}

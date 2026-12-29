@@ -126,7 +126,7 @@ func checkpoint(ctx context.Context, k *ada.Kernel, args []string, db string, ou
 			return err
 		}
 		message := "imported " + plain(id)
-		if command := sessionResumeCommand(k.CWD, db, id); command != "" {
+		if command := sessionResumeCommand(db, id); command != "" {
 			message += " — resume with: " + command
 		}
 		fmt.Fprintln(out, message)
@@ -134,36 +134,51 @@ func checkpoint(ctx context.Context, k *ada.Kernel, args []string, db string, ou
 	return nil
 }
 
-func sessionResumeCommand(cwd, db, id string) string {
-	if db == "" || db == ":memory:" || id == "" || strings.HasPrefix(id, "-") {
-		return ""
+func validResumeArg(value string) bool {
+	return utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl)
+}
+
+func sessionResumeArgs(db, id string) []string {
+	if db == "" || db == ":memory:" || id == "" || strings.HasPrefix(id, "-") || !validResumeArg(id) {
+		return nil
 	}
 	exe, err := os.Executable()
-	if err != nil {
+	if err != nil || !filepath.IsAbs(exe) || !validResumeArg(exe) {
+		return nil
+	}
+	args := []string{exe}
+	if db != ada.DefaultDB() || os.Getenv("ADA_DB") != "" {
+		// The store was opened relative to the launch directory. /resume can switch projects.
+		if !filepath.IsAbs(db) {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return nil
+			}
+			db = ada.HostWorkspacePath(cwd, db)
+		}
+		if !validResumeArg(db) {
+			return nil
+		}
+		args = append(args, "--db", db)
+	}
+	return append(args, "-s", id)
+}
+
+func sessionResumeCommand(db, id string) string {
+	args := sessionResumeArgs(db, id)
+	if len(args) == 0 {
 		return ""
 	}
-	command := quoteResumeArg(exe)
-	session := quoteResumeArg(id)
-	if command == "" || session == "" {
-		return ""
+	for i := 0; i < len(args); i += 2 {
+		args[i] = quoteResumeArg(args[i])
 	}
 	if runtime.GOOS == "windows" {
-		command = "& " + command
+		args[0] = "& " + args[0]
 	}
-	if db != ada.DefaultDB() || os.Getenv("ADA_DB") != "" {
-		path := quoteResumeArg(ada.HostWorkspacePath(cwd, db))
-		if path == "" {
-			return ""
-		}
-		command += " --db " + path
-	}
-	return command + " -s " + session
+	return strings.Join(args, " ")
 }
 
 func quoteResumeArg(value string) string {
-	if !utf8.ValidString(value) || strings.ContainsFunc(value, unicode.IsControl) {
-		return ""
-	}
 	replacement := "'\\''"
 	if runtime.GOOS == "windows" {
 		replacement = "''"

@@ -2532,10 +2532,14 @@ mock attached_terminal_approval <<'EOF'
 {"tool":"write","input":{"path":"terminal-note.txt","content":"fixture note"}}
 {"text":"Fixture reply."}
 EOF
-out=$(cd "$W" && XDG_CONFIG_HOME="$T/config-ask" ADA_MOCK_SCRIPT="$T/attached_terminal_approval.jsonl" timeout 24 python3 -I "$ROOT/tests/fixtures/attached_terminal_approval.py" "$ADA" 2>&1)
+out=$(cd "$W" && XDG_CONFIG_HOME="$T/config-ask" ADA_MOCK_SCRIPT="$T/attached_terminal_approval.jsonl" timeout 30 python3 -I "$ROOT/tests/fixtures/attached_terminal_approval.py" "$ADA" 2>&1); rc=$?
 check "one-shot and line REPL read approval decisions from the attached terminal" 'grep -qx "decisions-received-from-attached-terminal" <<<"$out"' "$out"
 check "JSON and stream-json requests never wait for terminal approval" 'grep -qx "structured-output-never-prompts" <<<"$out"' "$out"
 check "the default CLI reads lines even on a terminal" 'grep -qx "plain-cli-on-terminal" <<<"$out"' "$out"
+check "the CLI queues messages while streaming and keeps drafts separate from approvals and questions" 'grep -qx "queued-while-streaming" <<<"$out"' "$out"
+check "early input and tab-separated text cannot approve a pending write" 'grep -qx "approval-input-isolated" <<<"$out"' "$out"
+check "Rex restore commands preserve read-only sessions and task limits" 'grep -qx "resume-keeps-mode-and-limits" <<<"$out"' "$out"
+check "Ctrl+C interrupts usage and provider commands keep buffered input intact" '[[ $rc == 0 ]] && grep -qx "interrupt-local-command" <<<"$out"' "$out"
 
 # ---------------------------------------------------------------------------
 # MCP over streamable HTTP + OAuth (tests/fixtures/mcp_http.py). Self-contained:

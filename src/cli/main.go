@@ -15,8 +15,7 @@ import (
 )
 
 func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writer) (status int) {
-	// Keep the terminal's restore token out of child processes.
-	_ = os.Unsetenv("OSC7577_TOKEN")
+	resumeToken := takeResumeToken()
 	var checkedOutput *commandOutput
 	usageError := func(err error) int { fmt.Fprintln(stderr, "ada:", ada.Redact(err.Error())); return 2 }
 	finish := func(err error) int {
@@ -218,6 +217,11 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		if opt.command == "logout" && len(opt.args) != 0 {
 			dst = stderr
 		}
+		if opt.command == "login" && len(opt.args) != 0 && opt.args[0] != "help" {
+			report := terminalStatus(stderr)
+			report.blocked("auth")
+			defer func() { report.finish(ada.Result{IsError: status != 0}, ctx.Err()) }()
+		}
 		if err := subscriptionCommand(ctx, k.Config, opt, dst, loginInput{file: in}); err != nil {
 			if invalid, ok := errors.AsType[subscriptionArgumentError](err); ok {
 				fmt.Fprintln(stderr, invalid)
@@ -395,7 +399,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	}
 	stopInterrupt()
 	k.RefreshCatalogInBackground(nil)
-	return lineLoop(parent, k, id, opt, in, out, stderr)
+	return lineLoop(parent, k, id, opt, in, out, stderr, resumeToken)
 }
 
 func newPromptSession(ctx context.Context, k *ada.Kernel, p ada.Prompt) (string, error) {
