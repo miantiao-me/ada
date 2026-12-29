@@ -47,10 +47,10 @@ export function Install() {
   const base = useInstallBase()
   const prerelease = site.version.includes("-")
   const methods = [
+    ["Homebrew", "brew install ada"],
     ["Shell", `curl -fsSL ${base}/install.sh | sh`],
     ["PowerShell", `irm ${base}/install.ps1 | iex`],
     ["npm", `npm install -g ada${prerelease ? "@next" : ""}`],
-    ["Homebrew", "brew install ada"],
     ["mise", prerelease
       ? `mise use -g 'github:miantiao-me/ada[prerelease=true]@${site.version.slice(1)}'`
       : "mise use -g github:miantiao-me/ada@latest"],

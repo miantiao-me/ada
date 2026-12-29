@@ -6,6 +6,16 @@
 
 Pick one method for your [platform](platforms.md). Run `ada --version` to verify it and `ada update` to update a standalone binary or see the package manager command.
 
+### Homebrew
+
+macOS (Apple silicon) and Linux
+
+```sh
+brew install ada
+```
+
+Use `brew upgrade ada` to update or `brew uninstall ada` to remove it.
+
 ### Standalone binary
 
 macOS (Apple silicon) and Linux
@@ -34,16 +44,6 @@ npm install -g ada
 ```
 
 Update with `npm install -g ada@latest`. Pin v2 or later in CI, for example `npx --yes ada@2.0.0 --version`. Version 1.x is a separate build tool.
-
-### Homebrew
-
-macOS (Apple silicon) and Linux
-
-```sh
-brew install ada
-```
-
-Use `brew upgrade ada` to update or `brew uninstall ada` to remove it.
 
 ### mise
 

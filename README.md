@@ -4,6 +4,18 @@
 
 ## Install
 
+### Package managers
+
+[Homebrew](docs/getting-started.md#homebrew) for macOS (Apple silicon) and Linux
+
+```sh
+brew install ada
+```
+
+Use `npx ada` with Node.js 22+ or install via [npm](docs/getting-started.md#npm) or [mise](docs/getting-started.md#mise). Check your installation with `ada --version`.
+
+### Standalone binary
+
 macOS (Apple silicon) and Linux
 
 ```sh
@@ -15,10 +27,6 @@ Windows PowerShell
 ```powershell
 irm https://ada.agi.li/install.ps1 | iex
 ```
-
-### Package managers
-
-With [Homebrew](docs/getting-started.md#homebrew), run `brew install ada`. You can also use `npx ada` with Node.js 22+ or install via [npm](docs/getting-started.md#npm) or [mise](docs/getting-started.md#mise). Check your installation with `ada --version`.
 
 ## Run your first task
 
