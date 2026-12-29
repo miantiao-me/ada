@@ -260,7 +260,11 @@ func transcript(e Event) string {
 	case "user", "steer", "context":
 		return wire.Str(p["text"])
 	case "tool_result":
-		return wire.Str(p["content"])
+		text := wire.Str(p["content"])
+		if dir := wire.Str(p["output_directory"]); dir != "" {
+			text += batchDirectoryNote + dir
+		}
+		return text
 	case "agent_report":
 		return wire.Str(p["report"])
 	case "assistant":
@@ -289,8 +293,11 @@ func (k *Kernel) searchHistory(s Scope, args wire.Object) ToolResult {
 	if query == "" && id == "" {
 		return failure(errors.New("provide query or id"))
 	}
-	matches := []transcriptLine{}
-	for i := len(events) - 1; i >= 0 && len(matches) < 8; i-- {
+	const maxMatches = 8
+	budget := s.previewLimit()
+	var matches []transcriptLine
+	var positions [maxMatches]int
+	for i := len(events) - 1; i >= 0 && len(matches) < maxMatches; i-- {
 		e := events[i]
 		if id != "" && e.ID != id {
 			continue
@@ -303,16 +310,51 @@ func (k *Kernel) searchHistory(s Scope, args wire.Object) ToolResult {
 		if at < 0 {
 			continue
 		}
-		start := max(0, at-500)
 		if id != "" {
-			start = max(0, wire.Int(args["offset"]))
+			start := max(0, wire.Int(args["offset"]))
+			if start >= len(text) {
+				break
+			}
+			return historyPage(e, text, start, budget)
 		}
-		if start >= len(text) {
-			continue
-		}
-		matches = append(matches, transcriptLine{e.ID, e.Kind, strings.ToValidUTF8(text[start:min(len(text), start+3000)], "")})
+		positions[len(matches)] = at
+		matches = append(matches, transcriptLine{e.ID, e.Kind, text})
 	}
-	return ToolResult{Content: wire.JSON(matches)}
+	// Shrink excerpts around each hit, never the serialized JSON or its event IDs.
+	for size := min(3000, budget/max(1, len(matches))); len(matches) > 0; size /= 2 {
+		page := slices.Clone(matches)
+		for i, hit := range matches {
+			start := utf8Cut(hit.Text, max(0, positions[i]-min(500, size/4)))
+			end := utf8Cut(hit.Text, start+size)
+			page[i].Text = hit.Text[start:end]
+		}
+		data, _ := json.Marshal(page)
+		if len(data) <= budget {
+			return ToolResult{Content: string(data)}
+		}
+		if size <= 32 {
+			matches = matches[:len(matches)-1]
+			size = 64
+		}
+	}
+	return ToolResult{Content: "[]"}
+}
+
+func historyPage(e Event, text string, start, budget int) ToolResult {
+	// The offset counts original bytes. Escaping quotes or newlines can enlarge the JSON.
+	page := wire.Object{"id": e.ID, "role": e.Kind}
+	for size := budget - 128; ; size /= 2 {
+		end := start + utf8Cut(text[start:], size)
+		page["text"] = strings.ToValidUTF8(text[start:end], "")
+		if end < len(text) {
+			page["next_offset"] = end
+		}
+		// Escape '<' before framing so nested untrusted-data tags stay valid JSON.
+		content, _ := json.Marshal([]wire.Object{page})
+		if len(content) <= budget || size <= 8 {
+			return ToolResult{Content: string(content)}
+		}
+	}
 }
 
 func (k *Kernel) ExportSession(id, format string) (string, error) {
@@ -357,9 +399,10 @@ type cachedRead struct {
 	result ToolResult
 }
 
-func (s Scope) readFile(path, label string, args wire.Object) ToolResult {
+func (s Scope) readFile(ctx context.Context, path, label string, args wire.Object) ToolResult {
+	budget := s.previewLimit()
 	read := func() ToolResult {
-		return s.Config.env.readPath(s.Session.CWD, path, label, wire.Int(args["offset"]), wire.Int(args["limit"]))
+		return s.Config.env.readPage(ctx, s.Session.CWD, path, label, wire.Int(args["offset"]), wire.Int(args["limit"]), budget, s.redact)
 	}
 	if !s.Config.CacheReads || s.state == nil {
 		return read()
@@ -368,7 +411,7 @@ func (s Scope) readFile(path, label string, args wire.Object) ToolResult {
 	if err != nil || !info.Mode().IsRegular() {
 		return read()
 	}
-	key := wire.JSON([]any{path, args})
+	key := wire.JSON([]any{path, args, budget})
 	st := s.state
 	st.mu.Lock()
 	cached, ok := st.reads[key]

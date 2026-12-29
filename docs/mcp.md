@@ -31,6 +31,8 @@ Add local programs (`command`) or remote services (`url`) to `~/.config/ada/mcp.
 
 Run `ada mcp list`, then ask “Use tracker to list five open issues with links.” Ada connects on demand. Ask it to search again after tool changes.
 
+Tool discovery waits up to 10 seconds per server. If one server is slow, you can still use tools from other servers. Tool calls have a two-minute default timeout. Adjust both limits in [configuration](configuration.md#access-and-tools). A timeout can leave remote work running.
+
 Direct calls return text and supported images, or JSON for structured-only results. Audio and other binaries appear as descriptions. [Codemode](codemode.md) receives structured data when available and can return just the counts or fields you need.
 
 Check the server and URL before answering a form or opening a browser. Enter JSON matching the form or type `yes` after the browser step. Ada declines requests without an interactive client.

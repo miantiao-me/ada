@@ -18,18 +18,27 @@ Enter `/tools` to check what your [profile](tasks.md#profiles-and-workspaces) an
 
 Independent calls can run in parallel. Ada orders conflicting file operations, calls to the same MCP server and operations on one background handle. A read or search after a write sees the change.
 
+A foreground `bash` command has two minutes by default. Background commands run until they finish, you stop them or Ada exits. Set `timeout_ms` on either kind of command to limit it to 1–1800 seconds.
+
 ## Long output
 
-For direct results over about 30 KB, saved sessions keep the full output in `<data dir>/tool-output/<session>/` when possible. The model sees the start, end and path. Shell previews favor the end. Files expire after 14 idle days.
+Ada previews up to about 8 KiB of text per tool. Calls in one model response share 16 KiB, so four parallel calls get about 4 KiB each. Smaller model windows reduce both limits. Use the next `offset` from `read` or `start` from `web_fetch` to continue. Long lines may be clipped.
 
-Use `grep` or page through the file with `read`. Each read returns about 30 KB of whole lines and a continuation `offset`. Nested calls and `--no-save` shorten long text without saving a separate file. Codemode gets structured MCP data before preview truncation.
+For other long results, the preview includes the beginning and end. Shell previews favor the last lines and exit status. When possible, saved sessions keep the redacted output in `<data dir>/tool-output/<session>/` for 14 idle days. Use `read` or `grep` on the path in the preview. Large batches list the directory once and give a filename for each saved result. With `--no-save`, no output file is created.
+
+To read a long background agent report, pass the event ID from its preview to `history_search`. Use each `next_offset` as the next `offset` until the response omits it.
+
+[Codemode](codemode.md) can filter larger results before returning a preview. Its nested calls use separate limits and receive structured MCP data intact.
 
 ## Context
 
-Ada summarizes older messages and keeps recent turns and tool results. Enter `/compact retain decisions and open issues` to guide a summary, or lower [`compact_threshold`](configuration.md). Smaller context windows can trigger earlier summaries. Ask Ada to find exact wording with `history_search`.
+Repeated reads of the same page can refer back to an identical result. Ada keeps recent results in detail. When `history_search` is available, older long results can show just the beginning, end and an event ID. Ask Ada to look up the original by ID for exact wording.
+
+Enter `/compact retain decisions and open issues` to guide a summary, or lower [`compact_threshold`](configuration.md). Smaller context windows can trigger earlier summaries. After compaction, Ada can use `tool_search` to rediscover tools it no longer needs in the current context.
 
 ## When a task stops
 
+- When a tool times out, Ada reports the error to the model so it can continue. A [task deadline](tasks.md#limits-and-structured-results) stops the whole task. Check for changes before repeating a timed-out action.
 - If a reply keeps getting cut short, split the task. Ada tries to continue and discards incomplete calls.
 - For repeated tool errors, check the path and permissions, then run `ada -c`.
 - If provider retries fail, check [plan limits](providers.md#subscriptions) or [switch models](providers.md#switching-models).

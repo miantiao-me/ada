@@ -146,6 +146,10 @@ type Config struct {
 	protocols           map[string]*plugins.Provider
 	routers             map[string]*plugins.Extension
 
+	MCPDiscoveryTimeout int `json:"mcp_discovery_timeout_ms"`
+	MCPToolTimeout      int `json:"mcp_tool_timeout_ms"`
+	HostToolTimeout     int `json:"host_tool_timeout_ms"`
+
 	Routes            ModelRoutes             `json:"model_routes"`
 	Task              TaskOptions             `json:"task"`
 	CacheReads        bool                    `json:"cache_reads"`
@@ -493,6 +497,9 @@ func (c *Config) decodeDocument(data []byte, trusted bool, ruleBase string) erro
 	c.MaxSteps = configLimit(fields["max_steps"], c.MaxSteps, math.MaxUint32)
 	c.CompactThreshold = configLimit(fields["compact_threshold"], c.CompactThreshold, math.MaxInt64)
 	c.BashTimeout = configLimit(fields["bash_timeout_ms"], c.BashTimeout, math.MaxUint32)
+	c.MCPDiscoveryTimeout = configLimit(fields["mcp_discovery_timeout_ms"], c.MCPDiscoveryTimeout, math.MaxUint32)
+	c.MCPToolTimeout = configLimit(fields["mcp_tool_timeout_ms"], c.MCPToolTimeout, math.MaxUint32)
+	c.HostToolTimeout = configLimit(fields["host_tool_timeout_ms"], c.HostToolTimeout, math.MaxUint32)
 	c.CodemodeMemory = configLimit(fields["codemode_mem_mb"], c.CodemodeMemory, math.MaxUint32)
 	c.CodemodeTimeout = configLimit(fields["codemode_timeout_ms"], c.CodemodeTimeout, math.MaxUint32)
 	c.PluginMemory = configLimit(fields["plugin_mem_mb"], c.PluginMemory, math.MaxUint32)
@@ -653,7 +660,8 @@ func readConfig(cwd string, env environment) (Config, error) {
 		env:    env,
 		Titles: true, PromptCache: "5m", CompactThreshold: 400000, Model: DefaultModel, Effort: "high", PermissionMode: "auto", Sandbox: "off",
 		Network: true, MaxSteps: 200, MaxTokens: 0, BashTimeout: 120000, AutoUpdate: true,
-		PluginMemory: 128, CodemodeMemory: 64, CodemodeTimeout: 60000,
+		MCPDiscoveryTimeout: 10_000, MCPToolTimeout: 120_000, HostToolTimeout: 120_000,
+		PluginMemory: 128, CodemodeMemory: 64, CodemodeTimeout: 120_000,
 		SubagentDepth: 1, SubagentParallel: 6,
 	}
 	user := joinPathSpelling(env.configDir(), "config.json")

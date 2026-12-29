@@ -599,7 +599,10 @@ func TestRewindRestoresValidToolActivationsFromTheSelectedBranch(t *testing.T) {
 	}
 	start := save("user", wire.Object{"text": "Start the fixture."})
 	activated := save("tools_activated", wire.Object{"names": []any{"web_fetch", nil, 7, "", "web_search"}})
-	reply := save("assistant", wire.Object{"content": []wire.Block{{Type: "text", Text: "Loaded tools."}}})
+	reply := save("assistant", wire.Object{"content": []wire.Block{
+		{Type: "tool_use", ID: "fetch", Name: "web_fetch", Input: wire.Object{"url": "https://example.com"}},
+	}})
+	save("tool_result", wire.Object{"name": "web_fetch", "tool_use_id": "fetch", "content": "Example page."})
 	compacted := save("compaction", wire.Object{"summary": "Tools were discovered.", "keep_from": reply.ID})
 	more := save("tools_activated", wire.Object{"names": []string{"bash_kill"}})
 	for _, head := range []string{activated.ID, start.ID, compacted.ID, more.ID} {
@@ -615,7 +618,7 @@ func TestRewindRestoresValidToolActivationsFromTheSelectedBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	requests := strings.Split(strings.TrimSpace(string(data)), "\n")
-	want := [][]string{{"web_fetch", "web_search"}, {}, {"web_fetch", "web_search"}, {"web_fetch", "web_search", "bash_kill"}}
+	want := [][]string{{"web_fetch", "web_search"}, {}, {"web_fetch"}, {"web_fetch", "bash_kill"}}
 	if len(requests) != len(want) {
 		t.Fatalf("recorded %d requests, want %d", len(requests), len(want))
 	}

@@ -21,6 +21,7 @@ type mcpStdio struct {
 	command       *exec.Cmd
 	notifications mcpNotifications
 	closed        *atomic.Bool
+	stopStartup   func() bool
 }
 
 func startMCPStdio(command func() (*exec.Cmd, error), notifications mcpNotifications) (mcpStdio, error) {
@@ -34,7 +35,7 @@ func startMCPStdio(command func() (*exec.Cmd, error), notifications mcpNotificat
 	return mcpStdio{command: cmd, notifications: notifications, closed: new(atomic.Bool)}, nil
 }
 
-func (t mcpStdio) Connect(ctx context.Context) (mcp.Connection, error) {
+func (t *mcpStdio) Connect(ctx context.Context) (mcp.Connection, error) {
 	stdout, err := t.command.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -49,6 +50,14 @@ func (t mcpStdio) Connect(ctx context.Context) (mcp.Connection, error) {
 		_ = stdout.Close()
 		return nil, err
 	}
+	// Before the handshake completes this process has no other borrowers.
+	process, closed := t.command.Process, t.closed
+	abort := func() {
+		closed.Store(true)
+		_ = process.Kill()
+		_ = stdin.Close()
+	}
+	t.stopStartup = context.AfterFunc(ctx, abort)
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 32<<10), mcp.DefaultMaxLineLength+1)
 	input := &mcpProcessInput{WriteCloser: stdin, command: t.command}
@@ -58,7 +67,10 @@ func (t mcpStdio) Connect(ctx context.Context) (mcp.Connection, error) {
 		_ = input.Close()
 		return nil, err
 	}
-	return &mcpStdioConnection{Connection: conn, notifications: t.notifications, closed: t.closed}, nil
+	return &mcpStdioConnection{
+		Connection: conn, notifications: t.notifications, closed: closed,
+		writing: make(chan struct{}, 1), abort: abort,
+	}, nil
 }
 
 // The SDK stops its stream decoder on malformed JSON. Discard ordinary
@@ -147,6 +159,8 @@ type mcpStdioConnection struct {
 	mcp.Connection
 	notifications         mcpNotifications
 	closed                *atomic.Bool
+	writing               chan struct{}
+	abort                 func()
 	requestedSubscription atomic.Pointer[jsonrpc.ID]
 	subscriptionID        jsonrpc.ID
 }
@@ -180,12 +194,31 @@ func (c *mcpStdioConnection) acceptNotification(req *jsonrpc.Request) bool {
 }
 
 func (c *mcpStdioConnection) Write(ctx context.Context, msg jsonrpc.Message) error {
+	// A queued writer can time out without interrupting the active writer.
+	select {
+	case c.writing <- struct{}{}:
+		defer func() { <-c.writing }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.closed.Load() {
+		return mcp.ErrConnectionClosed
+	}
 	if req, ok := msg.(*jsonrpc.Request); ok && req.Method == mcpListen && req.IsCall() {
 		// Record the ID before writing so an immediate acknowledgement can match.
 		id := req.ID
 		c.requestedSubscription.Store(&id)
 	}
+	// The SDK cannot cancel a blocked pipe write or resume a partial frame.
+	stop := context.AfterFunc(ctx, c.abort)
 	err := c.Connection.Write(ctx, msg)
+	if !stop() {
+		c.closed.Store(true)
+		return ctx.Err()
+	}
 	if err != nil && ctx.Err() == nil {
 		c.closed.Store(true)
 	}

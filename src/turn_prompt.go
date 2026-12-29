@@ -143,7 +143,7 @@ func (k *Kernel) tools(ctx context.Context, s Scope) []wire.Tool {
 		if !s.toolAllowed("codemode") {
 			return nil
 		}
-		return []wire.Tool{s.describeTool(official().byName["codemode"].Tool)}
+		return []wire.Tool{k.describeTool(s, official().byName["codemode"].Tool)}
 	}
 	// Only the unfiltered root prefix is stable across permission changes.
 	// Dynamic user plugins and newly activated tools always use live definitions.
@@ -168,7 +168,7 @@ func (k *Kernel) tools(ctx context.Context, s Scope) []wire.Tool {
 		}
 		// The root tool schema stays stable when the permission mode changes.
 		if s.turnDepth() == 0 && s.AllowedTools == nil || s.toolAllowed(t.Name) {
-			tools = append(tools, s.describeTool(t))
+			tools = append(tools, k.describeTool(s, t))
 		}
 	}
 	if stable && len(active) == 0 {
@@ -204,7 +204,7 @@ func (k *Kernel) tools(ctx context.Context, s Scope) []wire.Tool {
 		tools = append(tools, eager[name])
 	}
 	for _, name := range slices.Sorted(maps.Keys(active)) {
-		if _, exists := eager[name]; !exists && active[name].Name != "" && s.toolAllowed(name) {
+		if _, exists := eager[name]; !exists && active[name].Name != "" && k.discoverable(*s.promptScope(), name) {
 			tools = append(tools, active[name])
 		}
 	}

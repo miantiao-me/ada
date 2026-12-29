@@ -307,3 +307,16 @@ func TestLogoutRemovesSavedItemsWithEmptyOrNonStringValues(t *testing.T) {
 		t.Fatalf("logout should leave the OpenAI entry intact, parse error: %v", err)
 	}
 }
+
+func TestAgentActivityKeepsRedirectedReplyContinuous(t *testing.T) {
+	var text, activity strings.Builder
+	c := lineClient{out: &text, activity: &activity}
+	for _, kind := range []string{"agent_start", "tool_call", "agent_end"} {
+		c.emit(ada.Update{Kind: "text", Text: "片段"})
+		c.emit(ada.Update{Kind: kind, Depth: 1, Agent: "worker", ToolName: "read"})
+	}
+	c.emit(ada.Update{Kind: "turn_end"})
+	if got := text.String(); got != "片段片段片段\n" {
+		t.Fatalf("redirected reply = %q", got)
+	}
+}

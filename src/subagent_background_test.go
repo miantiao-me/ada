@@ -238,7 +238,7 @@ ada.registerTool({name: "new_probe", description: "New plugin tool."}, async (_,
 	}
 	var before, after string
 	for _, request := range strings.Split(string(records), "\n") {
-		if strings.Contains(request, "You are an Ada sub-agent:") {
+		if strings.Contains(request, "You are an Ada sub-agent") {
 			if strings.Contains(request, "Result from the child's workspace.") {
 				after = request
 			} else if strings.Contains(request, "Old plugin prompt.") {

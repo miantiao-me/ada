@@ -1,6 +1,6 @@
 register(
   'agent',
-  'Delegate a task using a profile. Follow up with {to, task} or stop with {to, stop: true}. Parallel writers need disjoint files or worktree isolation.',
+  'Prefer fresh tasks with relevant files and goals. Fork only when parent history is needed. Use {to, task} or {to, stop: true} for follow-ups. Isolate parallel writers or use disjoint files.',
   {
     profile: 'string',
     task: 'string',

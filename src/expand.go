@@ -1,6 +1,7 @@
 package ada
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -149,34 +150,50 @@ func (env environment) resolveMention(cwd, raw string) (string, string, os.FileI
 func mentions(s Scope, prompt string) ([]wire.Block, string) {
 	var blocks []wire.Block
 	var notices []string
-	used, attached := 0, 0
+	note := func(raw, reason string) {
+		notices = append(notices, fmt.Sprintf("@%s not attached (%s)", raw, reason))
+	}
 	cwd := s.Session.CWD
 	attachmentCWD := cwd
 	if workspace := s.workspacePath(); filepath.IsAbs(workspace) {
 		attachmentCWD = workspace
 	}
 	env := s.Config.env
+	type resolvedMention struct {
+		fileMention
+		resolved string
+		info     os.FileInfo
+	}
+	var files []resolvedMention
+	plain := 0
 	for _, m := range parseMentions(prompt) {
 		raw, path, info := env.resolveMention(cwd, m.path)
 		if info == nil {
 			continue
 		}
-		note := func(reason string) {
-			notices = append(notices, fmt.Sprintf("@%s not attached (%s)", raw, reason))
-		}
-		if attached >= maxMentions {
-			note(fmt.Sprintf("at most %d files", maxMentions))
-			continue
-		}
-		if s.Config.env.protectedWorkspacePath(cwd, path) {
-			note("credential store")
+		if env.protectedWorkspacePath(cwd, path) {
+			note(raw, "credential store")
 			continue
 		}
 		call := permissionCall{tool: "read", arg: raw, cwd: cwd, path: path, env: env}
 		if rule := call.matchingRule(s.Config.Permissions.Deny, true); rule != "" {
-			note("denied by " + rule)
+			note(raw, "denied by "+rule)
 			continue
 		}
+		if len(files) < maxMentions && m.from == 0 && (info.IsDir() || info.Size() <= maxMediaFileBytes) {
+			plain++
+		}
+		m.path = raw
+		files = append(files, resolvedMention{m, path, info})
+	}
+	page := previewBytes(s.modelContext, plain)
+	used, attached := 0, 0
+	for _, m := range files {
+		if attached >= maxMentions {
+			note(m.path, fmt.Sprintf("at most %d files", maxMentions))
+			continue
+		}
+		path, info := m.resolved, m.info
 		name := localAttachmentPath(attachmentCWD, path)
 		size := info.Size()
 		if !info.IsDir() && size > maxMediaFileBytes {
@@ -184,17 +201,19 @@ func mentions(s Scope, prompt string) ([]wire.Block, string) {
 			attached++
 			continue
 		}
-		limit := 0
+		limit, budget := 0, maxToolOutput
 		if m.from > 0 {
 			limit = m.to - m.from + 1
+		} else {
+			budget = max(160, page-len(textAttachment("path", name, "", 0, 0).Text))
 		}
-		result := s.Config.env.readPath(cwd, path, path, m.from, limit)
+		result := env.readPage(context.Background(), cwd, path, path, m.from, limit, budget, s.redact)
 		if result.IsError {
 			if !info.IsDir() && !strings.HasPrefix(result.Content, "cannot read ") {
 				blocks = append(blocks, binaryAttachment(name, "", size))
 				attached++
 			} else {
-				note(firstLine(result.Content, 120))
+				note(m.path, firstLine(result.Content, 120))
 			}
 			continue
 		}
@@ -208,8 +227,12 @@ func mentions(s Scope, prompt string) ([]wire.Block, string) {
 			attached++
 			continue
 		}
+		result.Content = s.redact(result.Content)
+		if info.IsDir() && len(result.Content) > budget {
+			result.Content = truncateMiddle(result.Content, budget-48)
+		}
 		if used+len(result.Content) > maxAttachedText {
-			note("attachments are limited to 1 MB")
+			note(m.path, "attachments are limited to 1 MB")
 			continue
 		}
 		blocks = append(blocks, textAttachment("path", name, result.Content, m.from, m.to))

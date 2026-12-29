@@ -37,19 +37,26 @@ func (k *Kernel) profileToolNames(s Scope, allowed []string) []string {
 	return names
 }
 
-func forkResults(assistant Event, callID, task string) []Event {
+func forkResults(assistant Event, callID, header, task, extra string) []Event {
 	result := func(id, name, content string) Event {
 		return Event{Kind: "tool_result", Payload: json.RawMessage(wire.JSON(wire.Object{
 			"tool_use_id": id, "name": name, "content": content, "is_error": false,
 		}))}
 	}
-	events := []Event{result(callID, "agent", task)}
+	events := make([]Event, 1)
 	for _, block := range wire.Arr(wire.ParseExact(assistant.Payload)["content"]) {
 		call := wire.Obj(block)
-		if id := wire.Str(call["id"]); call["type"] == "tool_use" && id != callID {
+		if call["type"] != "tool_use" {
+			continue
+		}
+		id := wire.Str(call["id"])
+		if id != callID {
 			events = append(events, result(id, wire.Str(call["name"]), "(handled by the parent agent; not visible to you)"))
+		} else if len(task) > 512 && wire.Str(wire.Obj(call["input"])["task"]) == task {
+			task = "Use the task field of this agent call above."
 		}
 	}
+	events[0] = result(callID, "agent", header+" Your task:\n\n"+task+extra)
 	return events
 }
 
@@ -203,17 +210,17 @@ func (k *Kernel) agent(ctx context.Context, s Scope, b wire.Block) ToolResult {
 				return failure(err)
 			}
 			child.Head = assistant.ID
-			forkTask := fmt.Sprintf("You are now a forked sub-agent (%s) handling this call. Everything above is shared history; "+
-				"the parent continues without you and sees only your final message, which becomes this call's result. "+
-				"Step budget: %d steps. Your task:\n\n%s", profile, cfg.MaxSteps, task)
+			header := fmt.Sprintf("You are now a forked sub-agent (%s). Only your final message goes to the parent. "+
+				"Permissions: %s. Step budget: %d steps.", profile, cfg.PermissionMode, cfg.MaxSteps)
+			var extra string
 			if spec.Prompt != "" {
-				forkTask += "\n\nInstructions for this agent type:\n" + spec.Prompt
+				extra = "\n\nInstructions for this agent type:\n" + spec.Prompt
 			}
 			if reportInstruction != "" {
-				forkTask += "\n\n" + instructions
+				extra += "\n\n" + reportInstruction
 			}
 			fork = &s
-			initialEvents = forkResults(assistant, b.ID, forkTask)
+			initialEvents = forkResults(assistant, b.ID, header, task, extra)
 			instructions = ""
 		} else if names := k.profileToolNames(s, spec.Tools); len(names) > 0 {
 			initialEvents = []Event{{Kind: "tools_activated", Payload: json.RawMessage(wire.JSON(toolActivation{Names: names}))}}

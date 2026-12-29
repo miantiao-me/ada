@@ -192,6 +192,8 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 		}
 	}
 	s.Config, scope.Config, r.Model = cfg, cfg, cfg.Model
+	initialModel := modelSettings(cfg, cfg.Model)
+	s.modelContext = initialModel.Context
 	if p.claim == nil {
 		k.lifecycle(ctx, s, "turn_start", wire.Object{"model": cfg.Model, "depth": s.Depth})
 	}
@@ -247,15 +249,16 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 		k.announcePlugins(ctx, s)
 		r.Steps = 1
 		k.emitTurnStart(s, "", "")
-		messages := history(path)
+		searchHistory := s.canSearchHistory(initialModel)
+		messages := buildHistory(path, searchHistory, initialModel.Context)
 		if len(messages) == 0 {
 			s.Update(Update{Kind: "notice", Text: "nothing to compact yet"})
 			return r
 		}
 		plugins := s.withPluginSnapshot()
-		req := wire.Request{System: k.systemPrompt(plugins), Messages: s.addToolMessages(messages), Tools: k.tools(ctx, plugins),
+		req := wire.Request{System: k.basePrompt(plugins), Messages: s.addToolMessages(messages), Tools: k.tools(ctx, plugins),
 			Effort: cfg.Effort, Fast: cfg.FastMode(), Stream: true, PromptCache: cfg.PromptCache, Session: s.Session.ID, CacheKey: s.turnRootID()}
-		estimate := estimateContext(path, req)
+		estimate := estimateContext(path, req, searchHistory, initialModel.Context)
 		response, err := k.compact(ctx, scope, req, path, compactPlan{focus: args, estimate: estimate, manual: true}, &compaction)
 		if err != nil {
 			if cancelled(err) {
@@ -376,30 +379,53 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 			PromptCache: cfg.PromptCache, Session: s.Session.ID, CacheKey: s.turnRootID()}
 		refreshPrompt := func() {
 			plugins := s.withPluginSnapshot()
-			req.System, req.Tools = k.systemPrompt(plugins), k.tools(ctx, plugins)
-			if schema != nil {
-				req.System += "\nReturn only a JSON document matching this schema as your final answer (no Markdown): " + string(task.Schema)
+			req.System = k.systemPrompt(plugins)
+			req.Tools = nil
+			if !models.spec.NoTools {
+				req.Tools = k.tools(ctx, plugins)
 			}
 		}
-		loadHistory := func() error {
+		var prepared ModelSpec
+		prepareRequest := func() {
+			prepared = models.spec
+			searchHistory := s.canSearchHistory(prepared)
+			req.Messages = s.addToolMessages(buildHistory(path, searchHistory, prepared.Context))
+			refreshPrompt()
+			req.InputEstimate = estimateContext(path, req, searchHistory, prepared.Context)
+		}
+		refreshForModel := func() {
+			if prepared.Context != models.spec.Context || prepared.NoTools != models.spec.NoTools {
+				prepareRequest()
+			}
+		}
+		loadHistory := func(compacted bool) error {
 			events, err := k.Store.headPath(s.Session.ID, path)
 			if err != nil {
 				return err
 			}
 			// Live requests and resumed sessions reconcile the same stored branch.
 			path = events
+			if compacted {
+				k.restoreTools(s, path)
+			}
 			s.state.instructions.restore(path)
-			req.Messages = s.addToolMessages(history(path))
+			prepareRequest()
 			models.selectVision(ctx, k, req.Messages)
-			refreshPrompt()
-			req.InputEstimate = estimateContext(path, req)
-			return models.route(ctx, k, req)
+			if err := models.route(ctx, k, req); err != nil {
+				return err
+			}
+			refreshForModel()
+			return nil
 		}
 		compact := func(condense bool) (bool, error) {
 			plan := compactPlan{estimate: req.InputEstimate, condense: condense}
-			response, err := k.compact(ctx, scope, req, path, plan, &compaction)
+			summary := req
+			if schema != nil {
+				summary.System = k.basePrompt(s)
+			}
+			response, err := k.compact(ctx, scope, summary, path, plan, &compaction)
 			if err == nil {
-				return true, loadHistory()
+				return true, loadHistory(true)
 			}
 			if cancelled(err) {
 				r = failModel(response, err)
@@ -409,7 +435,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 			refreshPrompt()
 			return true, nil
 		}
-		if err := loadHistory(); err != nil {
+		if err := loadHistory(false); err != nil {
 			return finish, err
 		}
 		if req.InputEstimate >= compactLimit(s.Config, models.spec) {
@@ -424,6 +450,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 		attempt := modelStep{first: step == 0, structured: schema != nil}
 		res, err := schedule.sendModel(ctx, &models, &attempt, req)
 		for len(models.fallbacks) > 0 && !attempt.emitted && !s.replay && ctx.Err() == nil && transientFailure(err) && !overflow(err) && models.fallback(ctx, k, req) {
+			refreshForModel()
 			res, err = schedule.sendModel(ctx, &models, &attempt, req)
 		}
 		schedule.readyReport()
@@ -595,6 +622,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 	execute := func(ctx context.Context, calls []wire.Block) (kernel.Action, error) {
 		toolScope := s
 		toolScope.toolMessageID = replyID
+		toolScope.modelContext = models.spec.Context
 		scope.releaseReplyCommit()
 		yieldReport()
 		scope.releaseModelResponse()

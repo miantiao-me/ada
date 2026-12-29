@@ -117,7 +117,9 @@ func pollMCPTask(ctx context.Context, c *mcp.ClientSession, method, server, cwd 
 		case "input_required":
 			responses, err := fulfillMCPInputs(ctx, task.InputRequests, server, cwd)
 			if err != nil {
-				cancelMCPTask(ctx, c, id)
+				if !errors.Is(err, ctx.Err()) {
+					cancelMCPTask(ctx, c, id)
+				}
 				return nil, err
 			}
 			_, err = callMCPTask(ctx, c, "tasks/update", &taskParams{ID: id, InputResponses: &responses})
@@ -181,7 +183,8 @@ func fulfillMCPInputs(ctx context.Context, raw json.RawMessage, server, cwd stri
 }
 
 func cancelMCPTask(ctx context.Context, c *mcp.ClientSession, id string) {
-	cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	// Give the peer a chance to stop without holding up the cancelled turn.
+	cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
 	defer cancel()
 	_, _ = callMCPTask(cancelCtx, c, "tasks/cancel", &taskParams{ID: id})
 }

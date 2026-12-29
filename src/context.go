@@ -80,6 +80,10 @@ func decodeStoredBlocks(raw []byte) []wire.Block {
 }
 
 func eventTokens(e Event) int {
+	return projectedEventTokens(e, nil, toolPreviewBytes)
+}
+
+func projectedEventTokens(e Event, results map[string]int, reportLimit int) int {
 	var value any
 	if !decodeStoredEvent(e.Payload, &value) {
 		return tokensOf(len(e.Payload))
@@ -94,10 +98,13 @@ func eventTokens(e Event) int {
 		}
 		return 4 + blocksSize(decodeStoredBlocks([]byte(wire.JSON(payload["content"]))))
 	case "tool_result":
+		if size, ok := results[wire.Str(payload["tool_use_id"])]; ok && payload["nested"] != true {
+			return size
+		}
 		mediaCount := len(wire.Arr(payload["images"])) + len(wire.Arr(payload["attachments"]))
 		return 8 + tokensOf(len(wire.Str(payload["content"]))) + mediaCount*imageTokens
 	case "agent_report":
-		return 40 + tokensOf(len(wire.Str(payload["report"]))+len(wire.Str(payload["footer"])))
+		return tokensOf(len(agentReportBlock(payload, e.ID, reportLimit).Text))
 	case "tools_activated":
 		n := len(wire.Arr(payload["names"]))
 		return n * 200
@@ -105,22 +112,42 @@ func eventTokens(e Event) int {
 	return 0
 }
 
-func estimateContext(path []Event, req wire.Request) int {
-	if used, ok := anchoredContext(path); ok {
+func estimateContext(path []Event, req wire.Request, searchHistory bool, window int) int {
+	if used, ok := anchoredContext(path, req.Messages, searchHistory, window); ok {
 		return used
 	}
 	return tokensOf(len(req.System)+len(wire.EscapedJSON(req.Tools))) + contextSize(req.Messages)
 }
 
-func anchoredContext(path []Event) (int, bool) {
+func anchoredContext(path []Event, messages []wire.Message, searchHistory bool, window int) (int, bool) {
 	for i, e := range slices.Backward(path) {
 		if e.Kind == "compaction" {
 			break
 		}
 		if e.Kind == "assistant" && e.TokensIn > 0 {
+			// Match only the latest visible results. Older checkpoints can also
+			// include nested calls that have no corresponding model block.
+			var results map[string]int
+			for _, m := range slices.Backward(messages) {
+				if m.Role == "assistant" {
+					break
+				}
+				for _, block := range m.Content {
+					if block.Type == "tool_result" {
+						if results == nil {
+							results = make(map[string]int)
+						}
+						results[block.ToolID] = blocksSize([]wire.Block{block})
+					}
+				}
+			}
 			used := e.TokensIn + e.TokensOut
+			reportLimit := 0
 			for _, additional := range path[i+1:] {
-				used += eventTokens(additional)
+				if searchHistory && additional.Kind == "agent_report" && reportLimit == 0 {
+					reportLimit = reportPreviewBytes(path[i+1:], window)
+				}
+				used += projectedEventTokens(additional, results, reportLimit)
 			}
 			return used, true
 		}
@@ -134,15 +161,16 @@ type carriedFiles struct {
 }
 
 type compactionPayload struct {
-	Summary    string         `json:"summary"`
-	KeepFrom   string         `json:"keep_from"`
-	Replaced   int            `json:"replaced_tokens"`
-	Mode       string         `json:"mode"`
-	References []string       `json:"references,omitempty"`
-	Users      []string       `json:"user_messages"`
-	Files      carriedFiles   `json:"files"`
-	Usage      map[string]any `json:"usage"`
-	Messages   []wire.Message `json:"messages,omitempty"`
+	Summary        string         `json:"summary"`
+	KeepFrom       string         `json:"keep_from"`
+	Replaced       int            `json:"replaced_tokens"`
+	Mode           string         `json:"mode"`
+	References     []string       `json:"references,omitempty"`
+	ToolReferences []string       `json:"tool_references,omitempty"`
+	Users          []string       `json:"user_messages"`
+	Files          carriedFiles   `json:"files"`
+	Usage          map[string]any `json:"usage"`
+	Messages       []wire.Message `json:"messages,omitempty"`
 }
 
 func readCompaction(payload []byte) compactionPayload {
@@ -166,9 +194,10 @@ func readCompaction(payload []byte) compactionPayload {
 	}
 	files := wire.Obj(v["files"])
 	p := compactionPayload{
-		Summary:    wire.Str(v["summary"]),
-		KeepFrom:   wire.Str(v["keep_from"]),
-		References: stringsFrom(v["references"]), Users: stringsFrom(v["user_messages"]),
+		Summary:        wire.Str(v["summary"]),
+		KeepFrom:       wire.Str(v["keep_from"]),
+		ToolReferences: stringsFrom(v["tool_references"]),
+		References:     stringsFrom(v["references"]), Users: stringsFrom(v["user_messages"]),
 		Files: carriedFiles{Read: stringsFrom(files["read"]), Modified: stringsFrom(files["modified"])},
 	}
 	if items := wire.Arr(v["messages"]); len(items) != 0 {
@@ -178,6 +207,20 @@ func readCompaction(payload []byte) compactionPayload {
 		}
 	}
 	return p
+}
+
+// Age results only at user turns so tool steps keep the same request prefix.
+func recentHistoryStart(events []Event) int {
+	turns := 0
+	for i, e := range slices.Backward(events) {
+		if e.Kind == "user" {
+			turns++
+			if turns == 2 {
+				return i
+			}
+		}
+	}
+	return 0
 }
 
 func visibleContext(path []Event) (start, previous int, summary compactionPayload) {
@@ -403,7 +446,8 @@ func (k *Kernel) compact(ctx context.Context, s *Scope, req wire.Request, path [
 
 func carryContext(previous compactionPayload, path []Event, start, end, skip int, cwd string) compactionPayload {
 	carry := compactionPayload{
-		References: append([]string{}, previous.References...), Users: append([]string{}, previous.Users...),
+		ToolReferences: slices.Clone(previous.ToolReferences),
+		References:     append([]string{}, previous.References...), Users: append([]string{}, previous.Users...),
 		Files: carriedFiles{Read: []string{}, Modified: []string{}},
 	}
 	touch := func(paths []string, name string) []string {
@@ -462,6 +506,9 @@ func carryContext(previous compactionPayload, path []Event, start, end, skip int
 			}
 			carry.Users = append(carry.Users, text)
 		case "tool_result", "inner_tool_call":
+			if event.Kind == "tool_result" && event.ID != "" && v["nested"] != true && len(wire.Str(v["content"])) > 1024 {
+				carry.ToolReferences = append(carry.ToolReferences, wire.Str(v["name"])+"="+event.ID)
+			}
 			for _, f := range wire.Arr(v["files"]) {
 				file := wire.Obj(f)
 				p := wire.Str(file["rel"])
@@ -488,6 +535,7 @@ func carryContext(previous compactionPayload, path []Event, start, end, skip int
 	}
 	carry.Files.Read = slices.DeleteFunc(carry.Files.Read, func(path string) bool { return slices.Contains(carry.Files.Modified, path) })
 	carry.References = carry.References[max(0, len(carry.References)-8):]
+	carry.ToolReferences = carry.ToolReferences[max(0, len(carry.ToolReferences)-4):]
 	carry.Users = carry.Users[max(0, len(carry.Users)-8):]
 	carry.Files.Modified = carry.Files.Modified[max(0, len(carry.Files.Modified)-60):]
 	carry.Files.Read = carry.Files.Read[max(0, len(carry.Files.Read)-60):]

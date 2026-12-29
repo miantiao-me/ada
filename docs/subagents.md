@@ -8,7 +8,7 @@ Delegate independent questions in parallel. Each child has its own context and r
 ada --profile coding -p "Ask a research agent to compare proposals in notes/. Draft a recommendation in decision.md."
 ```
 
-Specify the question, files and expected evidence. A fresh agent gets the task and profile instructions. A fork also receives the parent conversation. For longer jobs, use [background execution](#background-and-worktrees).
+Give the agent a question, relevant file paths or line numbers, and the evidence you need. Built-in profiles start fresh with the task and profile instructions. Use `context: "fork"` when the agent needs the parent conversation. For longer jobs, use [background execution](#background-and-worktrees).
 
 Check `/agents` and ask Ada to follow up by ID. A running child receives guidance at the next model step. A finished child can resume its conversation. Children use `agent_message` to ask the parent questions or report progress. Replies never grant tool access.
 

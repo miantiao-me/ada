@@ -255,9 +255,9 @@ func (r *rpc) sendUsage(sid string, window int) {
 	if err != nil {
 		return
 	}
-	used, ok := anchoredContext(path)
+	used, ok := anchoredContext(path, nil, true, window)
 	if !ok {
-		used = contextSize(history(path))
+		used = contextSize(buildHistory(path, true, window))
 	}
 	r.update(sid, wire.Object{"sessionUpdate": "usage_update", "used": used, "size": window,
 		"cost": wire.Object{"amount": store.sessionCost(sid), "currency": "USD"}})

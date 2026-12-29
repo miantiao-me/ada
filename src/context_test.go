@@ -19,6 +19,107 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
+func TestRepeatedReadsAgeOnlyInModelHistory(t *testing.T) {
+	const read = `{"tool":"read","input":{"path":"notes.txt"}}` + "\n"
+	const done = `{"text":"Done."}` + "\n"
+	k, dir := mockKernel(t, read+read+done+done+read+read+done, func(c *Config) { c.Titles = false })
+	file := filepath.Join(dir, "notes.txt")
+	writeConfigFixture(t, file, strings.Repeat("head\n", 160)+"MIDDLE\n"+strings.Repeat("end\n", 160))
+	session, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(text string) []Event {
+		t.Helper()
+		if r, err := k.Prompt(t.Context(), session.ID, Prompt{Text: text, Mode: "yolo"}); err != nil || r.Text != "Done." {
+			t.Fatalf("turn %q: %+v, %v", text, r, err)
+		}
+		path, err := k.Store.Events(session.ID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	results := func(path []Event, search bool) []string {
+		var pages []string
+		for _, m := range buildHistory(path, search, 0) {
+			for _, b := range m.Content {
+				if b.Type == "tool_result" {
+					pages = append(pages, b.Content)
+				}
+			}
+		}
+		return pages
+	}
+	first := run("Inspect the file twice.")
+	id := first[slices.IndexFunc(first, func(e Event) bool { return e.Kind == "tool_result" })].ID
+	pages := results(first, true)
+	if len(pages) != 2 || !strings.Contains(pages[0], "MIDDLE") || !strings.Contains(pages[1], "history_search id="+id) || len(pages[1]) >= 256 {
+		t.Fatal("expected a single page and a reference to it")
+	}
+	last := slices.IndexFunc(first, func(e Event) bool { return e.Kind == "tool_result" && e.ID != id })
+	step := first[:last+1]
+	anchor := step[last-1]
+	estimate := estimateContext(step, wire.Request{Messages: history(step)}, true, 0)
+	if anchor.Kind != "assistant" || estimate != anchor.TokensIn+anchor.TokensOut+8+tokensOf(len(pages[1])) {
+		t.Fatalf("estimate %d charged for a page instead of a reference", estimate)
+	}
+	if !slices.Equal(results(run("Explain."), true), pages) {
+		t.Fatal("the previous turn lost detail")
+	}
+	path := run("Read again.")
+	got := results(path, true)
+	if len(got) != 4 || !strings.Contains(got[0], "history_search id="+id) || strings.Contains(got[0], "MIDDLE") ||
+		!strings.HasPrefix(got[0], taintOpen) || !strings.Contains(got[0], taintClose) || got[2] != pages[0] || len(got[3]) >= 256 {
+		t.Fatal("a read must not refer to an abbreviated page")
+	}
+	if limited := results(path, false); limited[0] != pages[0] || strings.Contains(strings.Join(limited, ""), "history_search") {
+		t.Fatal("limited scope was given an unusable reference")
+	}
+	for _, e := range path {
+		if e.Kind == "tool_result" && transcript(e) != pages[0] {
+			t.Fatal("history optimization changed a stored result")
+		}
+	}
+	page := k.searchHistory(Scope{Config: k.Config, Session: session}, wire.Object{"id": id})
+	if !strings.Contains(page.Content, "MIDDLE") {
+		t.Fatal("cannot recover the original page by id")
+	}
+	changed := slices.Clone(first)
+	changed[last].Payload = json.RawMessage(strings.Replace(string(first[last].Payload), "MIDDLE", "EDITED", 1))
+	if !strings.Contains(results(changed, true)[1], "EDITED") {
+		t.Fatal("an updated page was reduced to a stale reference")
+	}
+}
+
+func TestCompactionReleasesUnusedToolsAndKeepsResultIDs(t *testing.T) {
+	const fixture = `{"tool":"tool_search","input":{"query":"web_fetch"}}
+{"tool":"read","input":{"path":"notes.txt"}}
+{"tool":"read","input":{"path":"notes.txt","limit":1}}
+{"error":"context_length_exceeded","status":400}
+{"text":"Summary of earlier work."}
+{"tool":"tool_search","input":{"query":"web_fetch"}}
+{"text":"Done."}`
+	k, dir := mockKernel(t, fixture, func(c *Config) { c.Titles = false; c.Model = "anthropic/claude-opus-5-5" })
+	writeConfigFixture(t, filepath.Join(dir, "notes.txt"), strings.Repeat("Evidence.\n", 200))
+	_, requests := runProfile(t, k, dir, "coding")
+	active := func(request wire.Object) bool {
+		for _, m := range wire.Arr(request["messages"]) {
+			if wire.Obj(m)["role"] == "system" && strings.Contains(wire.JSON(m), "web_fetch") {
+				return true
+			}
+		}
+		return false
+	}
+	n := len(requests)
+	if n < 6 || !active(requests[1]) || active(requests[n-2]) || !active(requests[n-1]) {
+		t.Fatalf("expected discovery, release on compaction and rediscovery in %d requests", n)
+	}
+	if !strings.Contains(wire.JSON(requests[n-2]["messages"]), "history_search by id): read=") {
+		t.Fatal("missing reference to the summarized result")
+	}
+}
+
 func TestCompactionUsesTurnEffortAfterOutputCutoff(t *testing.T) {
 	const fixture = `{"thinking":"Reviewing the sample.","stop_reason":"max_tokens"}
 {"error":"context_length_exceeded","status":400}
@@ -1081,5 +1182,99 @@ func TestCompactionRetryUsesCurrentWorkspaceInstructions(t *testing.T) {
 				t.Errorf("retry max_tokens = %d, want 40000 from the existing provider count", maxTokens)
 			}
 		})
+	}
+}
+
+func TestChildProgressDoesNotReplaceToolResults(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"task":"Inspect."}}
+{"agent":"general","tool":"agent_message","input":{"message":"In progress."}}
+{"agent":"general","text":"Final evidence."}
+{"text":"Done."}`, func(c *Config) { c.Titles = false })
+	_, requests := runProfile(t, k, dir, "coding")
+	messages := wire.JSON(requests[len(requests)-1]["messages"])
+	if !strings.Contains(messages, "Final evidence.") || !strings.Contains(messages, "In progress.") || strings.Contains(messages, "no result was recorded") {
+		t.Fatalf("parent received %s", messages)
+	}
+}
+
+func TestReportBatchSharesSmallWindow(t *testing.T) {
+	k, dir := mockKernel(t, `{"text":"Done."}`, func(c *Config) {
+		c.Titles = false
+		c.Model = "fixture/tiny"
+		c.Providers = map[string]Provider{"fixture": {API: "anthropic-messages", BaseURL: "http://127.0.0.1:9", Models: map[string]ModelSpec{"tiny": {Context: 8192}}}}
+	})
+	k.llm.record = filepath.Join(dir, "requests.jsonl")
+	session, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if _, err := k.Store.Append(t.Context(), session.ID, "agent_report", wire.Object{"agent": "general", "report": strings.Repeat("文本", 1900), "description": strings.Repeat("长描述", 300)}, 0, 0, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := k.Prompt(t.Context(), session.ID, Prompt{Text: "Review results."}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(k.llm.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total, count int
+	for _, m := range wire.Arr(wire.Parse(strings.TrimSpace(string(data)))["messages"]) {
+		for _, b := range wire.Arr(wire.Obj(m)["content"]) {
+			text := wire.Str(wire.Obj(b)["text"])
+			if strings.HasPrefix(text, "<agent-report ") {
+				if !strings.Contains(text, "history_search id=") || !strings.Contains(text, "文本") {
+					t.Fatal("missing report preview or reference")
+				}
+				count++
+				total += len(text)
+			}
+		}
+	}
+	if count != 4 || total > 4<<10 {
+		t.Fatalf("%d reports used %d bytes", count, total)
+	}
+}
+
+func TestUnavailableHistoryKeepsOriginalEvidence(t *testing.T) {
+	for _, noTools := range []bool{false, true} {
+		k, dir := mockKernel(t, `{"tool":"read","input":{"path":"notes.txt"}}
+{"text":"Done."}
+{"text":"Done."}
+{"text":"Done."}`, func(c *Config) {
+			c.Titles = false
+			if noTools {
+				c.Providers = map[string]Provider{"fixture": {API: "anthropic-messages", BaseURL: "http://127.0.0.1:9", Models: map[string]ModelSpec{"text": {NoTools: true, Context: 64000}}}}
+			} else {
+				c.Permissions.Deny = []string{"history_search"}
+			}
+		})
+		writeConfigFixture(t, filepath.Join(dir, "notes.txt"), strings.Repeat("data\n", 100)+"EVIDENCE\n"+strings.Repeat("data\n", 100))
+		session, _ := runProfile(t, k, dir, "coding")
+		report := strings.Repeat("start ", 1200) + "REPORT_MIDDLE" + strings.Repeat(" end", 1200)
+		if _, err := k.Store.Append(t.Context(), session.ID, "agent_report", wire.Object{"agent": "general", "report": report}, 0, 0, true); err != nil {
+			t.Fatal(err)
+		}
+		p := Prompt{Text: "Review."}
+		if noTools {
+			p.Model = "fixture/text"
+		}
+		for range 2 {
+			if _, err := k.Prompt(t.Context(), session.ID, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		data, err := os.ReadFile(k.llm.record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		last := wire.Parse(lines[len(lines)-1])
+		messages := wire.JSON(last["messages"])
+		if !strings.Contains(messages, "EVIDENCE") || !strings.Contains(messages, "REPORT_MIDDLE") || strings.Contains(messages, "history_search id=") || strings.Contains(toolDescription(last, "tool_search"), "history_search") {
+			t.Errorf("noTools=%v: lost original result or advertised unavailable lookup", noTools)
+		}
 	}
 }

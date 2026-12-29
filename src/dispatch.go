@@ -3,7 +3,9 @@ package ada
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -144,6 +146,7 @@ func (e *toolEvents) step(idle <-chan struct{}) bool {
 }
 
 func (k *Kernel) executeCalls(ctx context.Context, s Scope, calls []wire.Block, invalid map[string]string, failures map[string]int, yield func()) (int, backgroundStart, error) {
+	s.toolBatchSize = len(calls)
 	slots := make([]callSlot, len(calls))
 	batch := kernel.NewBatch(len(calls), func(i, j int) bool { return slots[i].access.conflicts(slots[j].access) })
 	var claims *kernel.Claims[toolAccess]
@@ -237,8 +240,21 @@ func (k *Kernel) executeCalls(ctx context.Context, s Scope, calls []wire.Block, 
 	}
 	s.turnWork.work(1)
 	stuck := 0
+	directoryShown := false
 	for i, b := range calls {
 		output := slots[i].output
+		// Live events stand alone. The model receives the whole batch in call order.
+		if path := output.batchFile; path != "" {
+			text := wire.Str(output.payload["content"]) + "\n[ada] " + filepath.Base(path)
+			if !directoryShown {
+				text += batchDirectoryNote + filepath.Dir(path)
+				directoryShown = true
+			} else {
+				// A history lookup can return this event without the rest of the batch.
+				output.payload["output_directory"] = filepath.Dir(path)
+			}
+			output.payload["content"] = text
+		}
 		if slots[i].dispatched {
 			key := b.Name + "\x00" + wire.JSON(wire.NormalizeJSONNumbers(b.ToolInput(), true))
 			if output.result.IsError {
@@ -303,6 +319,9 @@ func (k *Kernel) executeTool(ctx context.Context, s Scope, b *wire.Block, input 
 	admitted := false
 	s.toolAdmitted = func() { admitted = true }
 	result, blocked := k.beforeTool(ctx, s, b, input)
+	if err := ctx.Err(); err != nil {
+		return failure(err)
+	}
 	s.toolCall = *b
 	if !s.replay {
 		if !strings.HasPrefix(b.Name, "mcp__") && k.toolInputSchema(s, b.Name) == nil {
@@ -377,14 +396,20 @@ func (k *Kernel) finishTool(ctx context.Context, s Scope, b wire.Block, result T
 }
 
 type finishedTool struct {
-	result  ToolResult
-	payload wire.Object
+	batchFile string
+	result    ToolResult
+	payload   wire.Object
 }
 
 func (k *Kernel) prepareToolResult(s Scope, b wire.Block, result ToolResult) finishedTool {
 	result.Content = s.redact(result.Content)
+	var batchFile string
 	if !s.replay && !result.structured {
-		result.spill(s.Config.env, s.Session.ID, b.ID, b.Name, !k.Store.ephemeral && !s.nested)
+		if s.nested {
+			result.Content = truncateMiddle(result.Content, maxToolOutput)
+		} else {
+			batchFile = result.spill(s, b.ID, b.Name, !k.Store.ephemeral)
+		}
 	}
 	payload := wire.Object{"name": b.Name, "is_error": result.IsError}
 	if s.nested {
@@ -412,10 +437,14 @@ func (k *Kernel) prepareToolResult(s Scope, b wire.Block, result ToolResult) fin
 	if result.usage != nil {
 		payload["usage"] = result.usage
 	}
-	return finishedTool{result: result, payload: payload}
+	return finishedTool{result: result, payload: payload, batchFile: batchFile}
 }
 
 func (tool finishedTool) emit(s Scope, b wire.Block) {
+	if tool.batchFile != "" {
+		tool.payload = maps.Clone(tool.payload)
+		tool.payload["content"] = wire.Str(tool.payload["content"]) + "\n[ada] " + tool.batchFile
+	}
 	s.Update(Update{Kind: "tool_result", ToolID: b.ID, ToolName: b.Name,
 		Text: wire.Str(tool.payload["content"]), IsError: tool.result.IsError, Raw: wire.JSON(tool.payload)})
 }

@@ -102,20 +102,25 @@ func (j *shellJob) stop() bool {
 	return true
 }
 
+var errShellTimeout = errors.New("shell timeout")
+
 func (k *Kernel) bash(ctx context.Context, s Scope, command string, extra []string, ms int, background bool) ToolResult {
 	var shellCtx context.Context
 	var cancel context.CancelFunc
+	if err := ctx.Err(); err != nil {
+		return failure(err)
+	}
+	parent := ctx
 	if background {
-		shellCtx, cancel = context.WithCancel(k.ctx)
-	} else {
-		if ms <= 0 {
-			ms = s.Config.BashTimeout
-		}
-		if ms <= 0 {
-			ms = 120000
-		}
+		parent = k.ctx
+	} else if ms <= 0 {
+		ms = cmp.Or(s.Config.BashTimeout, 120000)
+	}
+	if ms > 0 {
 		ms = min(ms, 1_800_000)
-		shellCtx, cancel = context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
+		shellCtx, cancel = context.WithTimeoutCause(parent, time.Duration(ms)*time.Millisecond, errShellTimeout)
+	} else {
+		shellCtx, cancel = context.WithCancel(parent)
 	}
 
 	cfg := s.Config
@@ -181,7 +186,7 @@ func (k *Kernel) bash(ctx context.Context, s Scope, command string, extra []stri
 		defer cleanup()
 		started := time.Now()
 		err := wait(&output)
-		return shellResult(output.String(), shellCtx.Err(), shellExitCode(err), ms, int(time.Since(started).Milliseconds()))
+		return shellResult(output.String(), context.Cause(shellCtx), shellExitCode(err), ms, int(time.Since(started).Milliseconds()))
 	}
 	owner := s.turnRootID()
 	if owner == "" {
@@ -204,7 +209,9 @@ func (k *Kernel) bash(ctx context.Context, s Scope, command string, extra []stri
 		defer job.buf.mu.Unlock()
 		job.code = shellExitCode(err)
 		job.status = "exited"
-		if job.killed {
+		if context.Cause(shellCtx) == errShellTimeout {
+			job.status = "timed out"
+		} else if job.killed {
 			job.status = "killed"
 		}
 	}()
@@ -284,10 +291,12 @@ func shellExitCode(err error) int {
 }
 
 func shellResult(out string, cause error, code, timeout, elapsed int) ToolResult {
-	switch cause {
-	case context.DeadlineExceeded:
+	switch {
+	case cause == errShellTimeout:
 		return ToolResult{Content: fmt.Sprintf("%s\n[timed out after %d ms; process group killed]", out, timeout), IsError: true}
-	case context.Canceled:
+	case cause == context.DeadlineExceeded:
+		return ToolResult{Content: out + "\n[parent deadline exceeded; process group killed]", IsError: true}
+	case cause != nil:
 		return ToolResult{Content: out + "\n[cancelled]", IsError: true}
 	}
 	if out != "" && !strings.HasSuffix(out, "\n") {
@@ -360,6 +369,9 @@ func (k *Kernel) background(ctx context.Context, s Scope, name string, input wir
 		fmt.Fprintf(&out, "[%s is running]", id)
 	case "killed":
 		fmt.Fprintf(&out, "[%s was killed]", id)
+	case "timed out":
+		fmt.Fprintf(&out, "[%s timed out]", id)
+		return ToolResult{Content: out.String(), IsError: true}
 	default:
 		fmt.Fprintf(&out, "[%s exited with code %d]", id, code)
 	}

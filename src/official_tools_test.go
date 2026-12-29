@@ -41,6 +41,73 @@ func advertised(request wire.Object) []string {
 	return names
 }
 
+func toolDescription(request wire.Object, name string) string {
+	for _, item := range wire.Arr(request["tools"]) {
+		if tool := wire.Obj(item); tool["name"] == name {
+			return wire.Str(tool["description"])
+		}
+	}
+	return ""
+}
+
+func TestDiscoveryMatchesTaskScope(t *testing.T) {
+	for _, tc := range []struct {
+		profile    string
+		network    bool
+		want, omit []string
+	}{
+		{"coding", true, []string{"history_search", "web_search", "web_fetch", "wait_for"}, []string{"agent_message"}},
+		{"research", true, []string{"history_search", "web_search", "web_fetch"}, []string{"agent_message", "wait_for"}},
+		{"explore", true, []string{"web_search", "web_fetch"}, []string{"history_search", "wait_for", "agent_message"}},
+		{"general", false, []string{"history_search", "wait_for"}, []string{"web_search", "web_fetch", "agent_message"}},
+	} {
+		t.Run(tc.profile, func(t *testing.T) {
+			k, dir := mockKernel(t, `{"tool":"tool_search","input":{"query":"历史 网页 等待 agent_message"}}
+{"text":"Done."}`, func(c *Config) { c.Network, c.Titles = tc.network, false })
+			_, requests := runProfile(t, k, dir, tc.profile)
+			hint := toolDescription(requests[0], "tool_search")
+			messages := wire.JSON(requests[1]["messages"])
+			for _, name := range append(tc.want, tc.omit...) {
+				want := slices.Contains(tc.want, name)
+				if strings.Contains(hint, name) != want || strings.Contains(messages, "- "+name+":") != want {
+					t.Errorf("expected %s visibility %t in %q and %s", name, want, hint, messages)
+				}
+			}
+			if strings.Contains(hint, "plugin") || strings.Contains(hint, "MCP") {
+				t.Errorf("unexpected external sources: %s", hint)
+			}
+		})
+	}
+}
+
+func TestChildContactDiscovery(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"profile":"general","task":"Inspect."}}
+{"agent":"general","text":"done"}
+{"tool":"agent","input":{"profile":"research","task":"Cite sources."}}
+{"agent":"research","text":"done"}
+{"text":"Done."}`, func(c *Config) { c.Titles = false })
+	_, requests := runProfile(t, k, dir, "coding")
+	for i, req := range requests {
+		got := wire.JSON(req["system"]) + toolDescription(req, "tool_search")
+		if strings.Contains(got, "agent_message") != (i == 1) || i == 1 && strings.Contains(got, "wait_for") {
+			t.Errorf("request %d: %s", i, got)
+		}
+	}
+}
+
+func TestCodeOnlyHidesDirectInteractions(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"codemode","input":{"code":"const found = await codemode.search('',25); for(const name of ['ask_user','wait_for','agent_message']) { if (found.some(t=>t.name===name)) return 'advertised'; try { await codemode.describe(name); return 'described' } catch {} } return found.map(t=>t.name)"}}
+{"text":"Done."}`, func(c *Config) {
+		c.Titles = false
+		c.Plugins = map[string]PluginConfig{"builtin.codemode": {Options: wire.Object{"only": true}}}
+	})
+	_, requests := runProfile(t, k, dir, "coding")
+	hint := toolDescription(requests[0], "codemode")
+	if !strings.Contains(hint, "history_search") || strings.Contains(hint, "wait_for") || !strings.Contains(wire.JSON(requests[1]["messages"]), "history_search") {
+		t.Fatalf("unexpected Codemode discovery: %s %v", hint, requests[1]["messages"])
+	}
+}
+
 func TestTinyRejectsUnadvertisedTools(t *testing.T) {
 	k, dir := mockKernel(t, `{"tool":"write","input":{"path":"blocked","content":"bad"}}
 {"text":"Done."}
@@ -193,5 +260,19 @@ func TestOfficialToolPresentation(t *testing.T) {
 		if got := ToolPreview(wire.Block{Name: tc.name, Input: tc.input}); got != tc.preview || rpcToolKind(tc.name) != tc.kind {
 			t.Errorf("%s preview %q, kind %s", tc.name, got, rpcToolKind(tc.name))
 		}
+	}
+}
+
+func TestDisabledToolHints(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"tool_search","input":{"query":"网页"}}
+{"text":"Done."}`, func(c *Config) {
+		c.Titles = false
+		c.Permissions.Deny = []string{"edit", "web_search", "web_fetch(domain:example.org)"}
+	})
+	_, requests := runProfile(t, k, dir, "coding")
+	hint := toolDescription(requests[0], "tool_search")
+	result := wire.JSON(requests[1]["messages"])
+	if strings.Contains(hint, "web_search") || strings.Contains(result, "- web_search:") || !strings.Contains(result, "- web_fetch:") || strings.Contains(wire.JSON(requests[0]["system"]), "edit/write") {
+		t.Fatalf("unexpected discovery: %s, %s", hint, result)
 	}
 }

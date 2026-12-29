@@ -10,6 +10,34 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
+func TestMentionPreviewsShareModelWindowAndRespectLines(t *testing.T) {
+	k, dir := mockKernel(t, "")
+	for _, name := range []string{"a", "b", "c", "d"} {
+		writeConfigFixture(t, filepath.Join(dir, name), strings.Repeat("一行文字\n", 1000))
+	}
+	s := Scope{Config: k.Config, Session: Session{CWD: dir}, modelContext: 16384}
+	files, notes := mentions(s, "@a @b @c @d @a @a:301-600")
+	if len(files) != 5 || notes != "" {
+		t.Fatalf("got %d attachments, %q", len(files), notes)
+	}
+	total := 0
+	for _, f := range files[:4] {
+		total += len(f.Text)
+		if !strings.Contains(f.Text, "continue with offset=") || !strings.Contains(f.Text, taintClose) {
+			t.Fatal("missing continuation or trust boundary")
+		}
+	}
+	if total < 7<<10 || total > 8<<10 || strings.Count(files[4].Text, "一行文字") != 300 {
+		t.Fatalf("unexpected page budget (%d) or clipped explicit range", total)
+	}
+	s.Config.Permissions.Deny = []string{"read(b)", "read(c)"}
+	single, _ := mentions(s, "@a")
+	mixed, _ := mentions(s, "@unknown @a @b @c @missing")
+	if len(mixed) != 1 || mixed[0].Text != single[0].Text {
+		t.Fatal("skipped mentions consumed the preview budget")
+	}
+}
+
 func TestResumedSessionUsesLaunchRulesForMentionsAndTools(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -348,5 +376,22 @@ func TestFileMentionsAttachNamesWithLiteralQuotes(t *testing.T) {
 		if len(blocks) != 1 || notice != "" || !strings.Contains(blocks[0].Text, "Saved fixture.") {
 			t.Errorf("%q did not attach %q: %+v (%s)", mention, name, blocks, notice)
 		}
+	}
+}
+
+func TestMentionAndReadRedactionBeforeClipping(t *testing.T) {
+	k, dir := mockKernel(t, "")
+	const token = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"
+	path := filepath.Join(dir, "notes")
+	writeConfigFixture(t, path, "first "+token+"\n"+strings.Repeat(".", 815)+token+"\n")
+	s := Scope{Config: k.Config, Session: Session{CWD: dir}, toolBatchSize: 16}
+	blocks, _ := mentions(s, "@notes")
+	if len(blocks) != 1 || strings.Contains(blocks[0].Text, "sk-ant-api03") || !strings.Contains(blocks[0].Text, "[REDACTED:sk-ant]") {
+		t.Error("file mention included a credential")
+	}
+	r := s.readFile(t.Context(), path, "notes", wire.Object{"offset": 2})
+	out := k.prepareToolResult(s, wire.Block{Name: "read", ID: "read"}, r)
+	if text := wire.Str(out.payload["content"]); strings.Contains(text, "sk-ant-api03") || !strings.Contains(text, "[REDACTED:sk-ant]") {
+		t.Error("clipped read was not redacted")
 	}
 }

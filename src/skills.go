@@ -69,7 +69,7 @@ func (s *SkillOptions) decodeConfig(data json.RawMessage) error {
 
 type Skill struct {
 	Name, Description, Path string
-	source                  string
+	source, digest          string
 }
 
 type skillIssue struct{ path, message string }
@@ -90,7 +90,7 @@ func (env environment) writeSkillPrompt(out *strings.Builder, cwd string, skills
 	if len(skills) == 0 {
 		return
 	}
-	out.WriteString("\n\n<skills>\nSkills are folders of instructions for specific kinds of tasks. When the task matches a skill's description, read its SKILL.md before you start and follow it. Paths in a skill are relative to its folder.\n")
+	out.WriteString("\n\n<skills>\nFor a matching skill, call read({path, skill: name}). Follow the next <skill> block within current permissions. Resolve paths relative to its folder.\n")
 	home := env.home()
 	for _, skill := range skills {
 		fmt.Fprintf(out, "- %s: %s (%s)\n", skill.Name, skill.Description, shortSkillPath(skill.Path, cwd, home))
@@ -305,7 +305,7 @@ func discoverSkills(cwd string, c Config, emit func(Update)) skillDiscovery {
 				report(p, "needs a name of [a-z0-9_-] and a description")
 				continue
 			}
-			found[name] = Skill{Name: name, Description: firstLine(desc, 1024), Path: p, source: source}
+			found[name] = Skill{Name: name, Description: firstLine(desc, 1024), Path: p, source: source, digest: snapshotHash(data)}
 		}
 	}
 	d.skills = make([]Skill, 0, len(found))
@@ -363,6 +363,36 @@ func unreadableSkill(path, target string, err error, hint string) skillIssue {
 	return skillIssue{path, message + " (" + FileErrorReason(err).Error() + "; " + hint + ")"}
 }
 
+func (s Scope) loadSkill(name, path string) ToolResult {
+	for _, skill := range s.skills() {
+		if skill.Name != name {
+			continue
+		}
+		source, err := s.Config.env.resolvePath(s.Session.CWD, skill.source)
+		if err != nil || source != path {
+			break
+		}
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			break
+		}
+		// A file replaced after discovery must not become instructions.
+		data, err := readFileLimited(path, promptMarkdownLimit)
+		if err != nil || snapshotHash(data) != skill.digest {
+			return toolRejected("Skill changed or could not be read. Reload skills before using it.")
+		}
+		text := s.redact(skill.instructions(data))
+		d := &s.state.instructions
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.seen[path] != text {
+			d.queue(directoryInstruction{"skill", path, text})
+		}
+		return ToolResult{Content: "Loaded skill " + name + "."}
+	}
+	return toolRejected("Use the name and SKILL.md path of a listed skill.")
+}
+
 func (s Skill) render(task string) string {
 	instruction := "\n\nUse this skill now."
 	if task != "" {
@@ -377,13 +407,8 @@ func (s Skill) render(task string) string {
 	if err != nil {
 		return instruction
 	}
-	_, body, err := frontmatter(string(data))
-	if err != nil {
-		body = string(data)
-	}
-	dir := filepath.Dir(s.Path)
 	var out strings.Builder
-	fmt.Fprintf(&out, "<skill name=\"%s\" dir=\"%s\">\n%s\n</skill>", s.Name, dir, body)
+	out.WriteString(s.instructions(data))
 	var files []string
 	// Keep the files collected before a directory could not be read.
 	_ = listSkillFiles(filepath.Dir(source), "", 0, &files)
@@ -399,6 +424,14 @@ func (s Skill) render(task string) string {
 	}
 	out.WriteString(instruction)
 	return out.String()
+}
+
+func (s Skill) instructions(data []byte) string {
+	_, body, err := frontmatter(string(data))
+	if err != nil {
+		body = string(data)
+	}
+	return fmt.Sprintf("<skill name=\"%s\" dir=\"%s\">\n%s\n</skill>", s.Name, filepath.Dir(s.Path), body)
 }
 
 func listSkillFiles(dir, relative string, depth int, files *[]string) error {

@@ -232,3 +232,41 @@ func TestShellControlResultsAndRepeatedActivations(t *testing.T) {
 		t.Fatalf("shell stops: %+v, want %+v, saw framed shell output: %t", stops, wantStops, sawOutput)
 	}
 }
+
+func TestShellToolDeadlines(t *testing.T) {
+	k, dir := mockKernel(t, "")
+	session, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Scope{Session: session, Config: k.Config, state: &scopeState{tools: map[string]wire.Tool{}}}
+	s.Config.PermissionMode = "yolo"
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	got := k.bash(ctx, s, "sleep 3", nil, 5000, false)
+	if !got.IsError || !strings.Contains(got.Content, "deadline") || strings.Contains(got.Content, "5000") {
+		t.Errorf("parent deadline: %+v", got)
+	}
+
+	s.Config.BashTimeout = 1000
+	for i, input := range []wire.Object{
+		{"command": "sleep 2; echo late", "run_in_background": true, "timeout_ms": 1000},
+		{"command": "sleep 1.3; echo survived", "run_in_background": true},
+	} {
+		got = k.dispatch(t.Context(), s, wire.Block{Name: "bash", Input: input})
+		if got.IsError {
+			t.Fatalf("start %d: %s", i, got.Content)
+		}
+	}
+	wait, stop := context.WithTimeout(t.Context(), 4*time.Second)
+	defer stop()
+	poll := func(id string) ToolResult {
+		return k.background(wait, s, "bash_output", wire.Object{"id": id, "wait": true})
+	}
+	if got = poll("sh_1"); !strings.Contains(got.Content, "timed out") || strings.Contains(got.Content, "late") {
+		t.Errorf("explicit background deadline: %+v", got)
+	}
+	if got = poll("sh_2"); got.IsError || !strings.Contains(got.Content, "survived") {
+		t.Errorf("background with no timeout: %+v", got)
+	}
+}

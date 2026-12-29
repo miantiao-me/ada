@@ -16,7 +16,7 @@ def run(binary, mode, explicit):
         config.mkdir()
         (config / "config.json").write_text(json.dumps({
             "titles": False, "permission_mode": mode, "sandbox": "off",
-            "permissions": {"ask": ["read_mcp_resource"] if explicit else []},
+            "permissions": {"ask": ["read_mcp_resource"] if explicit else [], "deny": ["mcp__fixture__whoami"]},
         }))
         (config / "mcp.json").write_text(json.dumps({"servers": {"fixture": {
             "command": sys.executable,
@@ -26,7 +26,7 @@ def run(binary, mode, explicit):
         arguments = {"msg": "fixture-" + "y" * 180}
         mock = root / "mock.jsonl"
         mock.write_text("\n".join(map(json.dumps, (
-            {"tool": "tool_search", "input": {"query": "echo"}},
+            {"tool": "tool_search", "input": {"query": "echo whoami"}},
             {"tool": "list_mcp_resources", "input": {"server": "fixture"}},
             {"tool": "read_mcp_resource", "input": {"server": "fixture", "uri": "mem://fixtures"}},
             {"tool": "mcp__fixture__echo", "input": arguments},
@@ -66,9 +66,11 @@ def run(binary, mode, explicit):
             results = [block["content"]["text"] for u in tool_updates for block in u.get("content", ())
                        if block.get("content", {}).get("type") == "text"]
             assert any("mcp__fixture__echo: Echo a message back" in result for result in results), results
+            assert all("mcp__fixture__whoami" not in result for result in results), results
             assert any("mem://fixtures" in result for result in results), results
             assert any("Resource from fixtures" in result for result in results), results
             if mode == "read-only":
+                assert any("mcp__fixture__echo:" in r and "metadata only" in r for r in results), results
                 assert "permission denied: the session is read-only" in results, results
             print(f"ACP MCP metadata {mode}, explicit={explicit} passed")
         finally:

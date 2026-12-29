@@ -38,7 +38,7 @@ type MCPConnection struct {
 	idle             *time.Timer
 	pool             *MCP
 	key              string
-	dial             sync.Mutex
+	dial             chan struct{}
 	session          atomic.Pointer[mcp.ClientSession]
 	stdioClosed      *atomic.Bool
 	discovery        atomic.Pointer[mcp.InitializeResult]
@@ -158,7 +158,7 @@ func (m *MCP) Borrow(key string) (*MCPConnection, error) {
 	}
 	c := m.connections[key]
 	if c == nil {
-		c = &MCPConnection{pool: m, key: key, log: mcpLog{Handler: slog.DiscardHandler}}
+		c = &MCPConnection{pool: m, key: key, dial: make(chan struct{}, 1), log: mcpLog{Handler: slog.DiscardHandler}}
 		m.connections[key] = c
 	}
 	if c.idle != nil {
@@ -186,8 +186,12 @@ type mcpConnectConfig struct {
 }
 
 func (conn *MCPConnection) connect(ctx context.Context, config mcpConnectConfig, expired *mcp.ClientSession) (*mcp.ClientSession, error) {
-	conn.dial.Lock()
-	defer conn.dial.Unlock()
+	select {
+	case conn.dial <- struct{}{}:
+		defer func() { <-conn.dial }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -287,15 +291,24 @@ func (conn *MCPConnection) connect(ctx context.Context, config mcpConnectConfig,
 		if err != nil {
 			return nil, err
 		}
-		transport = stdio
+		transport = &stdio
+	}
+	handshake := func(probe *initialMCPDiscovery, opts *mcp.ClientSessionOptions) (*mcp.ClientSession, error) {
+		s, err := client.Connect(context.WithValue(ctx, initialDiscoveryKey{}, probe), transport, opts)
+		if stdio.stopStartup != nil {
+			if !stdio.stopStartup() && s != nil {
+				_ = s.Close()
+				return nil, ctx.Err()
+			}
+		}
+		return s, err
 	}
 	probe := &initialMCPDiscovery{name: name, http: c.URL != ""}
-	s, err := client.Connect(context.WithValue(ctx, initialDiscoveryKey{}, probe), transport, nil)
+	s, err := handshake(probe, nil)
 	if err != nil && probe.restartLegacy && ctx.Err() == nil {
 		stdio, err = startMCPStdio(config.command, notifications)
 		if err == nil {
-			legacy := context.WithValue(ctx, initialDiscoveryKey{}, &initialMCPDiscovery{name: name})
-			s, err = client.Connect(legacy, stdio, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+			s, err = handshake(&initialMCPDiscovery{name: name}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
 		}
 	}
 	if err != nil {

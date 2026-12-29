@@ -23,7 +23,7 @@ Restart Ada. Commands run in the session directory under the [sandbox](security.
 | `stop` | Before Ada finishes a turn | Ask Ada to address a failed check |
 | `notification` | When approval is needed or a turn ends, including cancellation | Show a desktop alert |
 
-Use `"matcher": "^(write|edit)$"` to limit a tool hook to file changes. Read `ADA_TOOL_NAME` and, when available, `ADA_FILE`. `timeout_ms` defaults to 60000.
+Use `"matcher": "^(write|edit)$"` to limit a tool hook to file changes. Read `ADA_TOOL_NAME` and, when available, `ADA_FILE`. `timeout_ms` defaults to 60000. If a `before_tool` command times out, Ada blocks that tool call and reports the timeout to the model.
 
 ## Trust
 

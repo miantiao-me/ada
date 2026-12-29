@@ -21,5 +21,5 @@ Use `coding` or `research`. Other direct calls are rejected. Profiles without `c
 ## Limits and visibility
 
 - Each script runs in a fresh [MoeJS environment](plugins.md#user-plugins). Use tools for file and network access. Permissions, hooks and logging apply to nested calls.
-- The script, discovery requests and nested calls each count toward `max_tools`. Defaults are 64 MB and 60 seconds including tool waits. Adjust `codemode_mem_mb` and `codemode_timeout_ms` if needed.
+- The script, discovery requests and nested calls each count toward `max_tools`. Defaults are 64 MB and 120 seconds including tool waits. Adjust `codemode_mem_mb` and `codemode_timeout_ms` if needed.
 - The model receives the return value, console output and errors. Your editor and session history can still show intermediate calls.

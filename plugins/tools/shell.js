@@ -10,7 +10,7 @@ register(
     op: 'process.start',
     command,
     write_paths,
-    timeout_ms: range(timeout_ms, config.timeout, 1000, 1800000),
+    timeout_ms: run_in_background === true && timeout_ms == null ? 0 : range(timeout_ms, config.timeout, 1000, 1800000),
     run_in_background: run_in_background === true
   })
 )
@@ -36,6 +36,6 @@ register(
 function describe(tool, { timeout }) {
   tool.input_schema.properties.timeout_ms = {
     type: 'integer',
-    description: 'ms (default ' + timeout + ', max 1800000)'
+    description: 'ms (default ' + timeout + ', max 1800000). Background runs have no default deadline.'
   }
 }

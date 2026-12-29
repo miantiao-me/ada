@@ -721,13 +721,13 @@ func (c *lineClient) agentActivity(u ada.Update) {
 	pad := strings.Repeat("  ", min(u.Depth, 4))
 	switch u.Kind {
 	case "agent_start":
-		c.endLine()
+		c.beforeActivity()
 		fmt.Fprintf(c.activity, "%s%s %s %s\n", pad, c.style("◆", "\x1b[35m"), c.style(u.Agent, terminalBold), c.style(lineLabel(u.Text, 100)+" · "+u.SessionID, terminalDim))
 	case "tool_call":
-		c.endLine()
-		fmt.Fprintln(c.activity, pad+c.style(fmt.Sprintf("  %s: %s %s", u.Agent, u.ToolName, lineLabel(u.Text, 100)), terminalDim))
+		c.beforeActivity()
+		fmt.Fprintln(c.activity, pad+c.style(fmt.Sprintf("  %s: %s %s", u.Agent, lineLabel(u.ToolName, 100), lineLabel(u.Text, 100)), terminalDim))
 	case "agent_end":
-		c.endLine()
+		c.beforeActivity()
 		text := fmt.Sprintf("  %s done: %s · %s tokens · $%s", u.Agent, plain(u.Text), ada.HumanTokens(u.TokensIn+u.TokensOut), ada.FormatDecimal(u.Cost, 2))
 		fmt.Fprintln(c.activity, pad+c.style(text, terminalDim))
 	case "agent_status", "notice":

@@ -3,6 +3,7 @@ package ada
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/miantiao-me/ada/src/wire"
 )
@@ -79,7 +81,7 @@ func TestWebFetchHTMLContent(t *testing.T) {
 		{name: "first title", mediaType: "text/html", body: titles, want: "Title: First\n\nBody", exclude: "Duplicate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result := renderFetch("https://example.com/page", tc.mediaType, []byte(tc.body), false, wire.Object{"raw": tc.raw})
+			result := Scope{}.renderFetch("https://example.com/page", tc.mediaType, []byte(tc.body), false, wire.Object{"raw": tc.raw})
 			if result.IsError || !strings.Contains(result.Content, tc.want) || strings.Contains(result.Content, tc.exclude) {
 				t.Fatalf("want %q without %q, got %q", tc.want, tc.exclude, result.Content)
 			}
@@ -90,21 +92,45 @@ func TestWebFetchHTMLContent(t *testing.T) {
 func TestWebFetchPaginationUsesDeclaredArguments(t *testing.T) {
 	const address = "https://example.com/page"
 	body := []byte(strings.Repeat("Sample text\n", 500))
-	want := renderFetch(address, "text/plain", body, false, nil).Content
+	s := Scope{}
+	want := s.renderFetch(address, "text/plain", body, false, nil).Content
 	for _, input := range []wire.Object{
 		{"max_chars": "invalid"},
 		{"max_chars": json.Number("1e400")},
 		{"start": json.Number("9223372036854775808")},
 		{"offset": json.Number("20")},
 	} {
-		result := renderFetch(address, "text/plain", body, false, input)
+		result := s.renderFetch(address, "text/plain", body, false, input)
 		if result.IsError || result.Content != want {
 			t.Errorf("pagination with %v changed the unpaged response", input)
 		}
 	}
-	result := renderFetch(address, "text/plain", body, false, wire.Object{"start": 120, "max_chars": 200})
-	if !strings.HasSuffix(result.Content, "[characters 120-1120 of 6000; call web_fetch again with start to read on]") {
+	result := s.renderFetch(address, "text/plain", body, false, wire.Object{"start": 120, "max_chars": 200})
+	if !strings.HasSuffix(result.Content, "[bytes 120-1120 of 6000, next start=1120]") {
 		t.Error("pagination did not enforce the 1000-character minimum")
+	}
+}
+
+func TestWebFetchPagesResumeAtUTF8Boundaries(t *testing.T) {
+	s := Scope{toolBatchSize: 8}
+	const url = "https://example.com/text"
+	body := strings.Repeat("中文📖", 560)
+	var joined strings.Builder
+	for start := 0; start < len(body); {
+		result := s.renderFetch(url, "text/plain", []byte(body), false, wire.Object{"start": start})
+		_, content, ok := strings.Cut(result.Content, "\n\n")
+		part, footer, _ := strings.Cut(content, "\n\n[bytes ")
+		if !ok || len(part) == 0 || !utf8.ValidString(part) || len(result.Content) > 2<<10 {
+			t.Fatalf("invalid page at %d: %q", start, result.Content)
+		}
+		joined.WriteString(part)
+		start += len(part)
+		if start < len(body) && !strings.HasSuffix(footer, fmt.Sprintf("next start=%d]", start)) {
+			t.Fatalf("wrong continuation at %d: %s", start, footer)
+		}
+	}
+	if joined.String() != body {
+		t.Error("pages did not reproduce the original text")
 	}
 }
 
@@ -159,7 +185,7 @@ func TestWebFetchHTTPResponseBoundaries(t *testing.T) {
 		isError    bool
 	}{
 		{"/error", "HTTP 429 from " + server.URL + "/error: # Try again later", 0, true},
-		{"/malformed", "URL: " + server.URL + "/malformed\n\n���(-end.\n\n[characters 9-24 of 24]", 8, false},
+		{"/malformed", "URL: " + server.URL + "/malformed\n\n���(-end.\n\n[bytes 9-24 of 24]", 8, false},
 		{"/choices", "URL: " + server.URL + "/target\n\nReached the target.", 0, false},
 		{"/not-modified", "URL: " + server.URL + "/target\n\nReached the target.", 0, false},
 		{"/no-location", "URL: " + server.URL + "/no-location\n\n", 0, false},
@@ -342,5 +368,39 @@ func TestSearchPluginRequests(t *testing.T) {
 				t.Fatalf("%v, %v", hits, err)
 			}
 		})
+	}
+}
+
+func TestWebFetchPreviewKeepsContinuation(t *testing.T) {
+	k, _ := mockKernel(t, "")
+	for _, nested := range []bool{false, true} {
+		s := Scope{Config: k.Config, nested: nested, toolBatchSize: 8}
+		address := "https://example.com/" + strings.Repeat("x", 3000)
+		body := strings.Repeat("网页📖", 5000)
+		r := s.renderFetch(address, "text/plain", []byte(body), false, nil)
+		out := k.prepareToolResult(s, wire.Block{Name: "web_fetch", ID: "fetch"}, r)
+		text := TaintBody(wire.Str(out.payload["content"]))
+		_, content, ok := strings.Cut(text, "\n\n")
+		part, footer, _ := strings.Cut(content, "\n\n[bytes ")
+		if !ok || len(part) < 512 || !strings.HasPrefix(body, part) || !strings.Contains(footer, fmt.Sprintf("next start=%d]", len(part))) {
+			t.Errorf("nested=%v: %d visible bytes, footer %.80s", nested, len(part), footer)
+		}
+	}
+}
+
+func TestWebFetchRedactsAcrossPages(t *testing.T) {
+	k, _ := mockKernel(t, "")
+	s := Scope{Config: k.Config}
+	body := strings.Repeat(".", 986) + "sk-ant-api03-abcdefghijklmnopqrstuvwxyz" + " end"
+	var joined strings.Builder
+	for _, start := range []int{0, 1000} {
+		r := s.renderFetch("https://example.com", "text/plain", []byte(body), false, wire.Object{"start": start, "max_chars": 1000})
+		out := k.prepareToolResult(s, wire.Block{Name: "web_fetch", ID: "web"}, r)
+		_, content, _ := strings.Cut(TaintBody(wire.Str(out.payload["content"])), "\n\n")
+		part, _, _ := strings.Cut(content, "\n\n[bytes ")
+		joined.WriteString(part)
+	}
+	if joined.String() != s.redact(body) {
+		t.Error("web preview split a credential before redaction")
 	}
 }

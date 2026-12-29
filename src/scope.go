@@ -28,6 +28,8 @@ type Scope struct {
 	toolMessageID       string
 	toolStarted         func()
 	toolAdmitted        func()
+	toolBatchSize       int
+	modelContext        int
 	toolPreflight       *toolPreflight
 	turnEvents          *toolEvents
 	turnWork            *turnWork

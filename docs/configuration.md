@@ -56,8 +56,11 @@ Choose how long a setting should last.
 | `sandbox` | [OS isolation](security.md) with `off`, `on` or `require` | `off` |
 | `network` | Network access for tools, MCP and plugins | `true` |
 | `write_roots` | Additional writable directories | |
-| `bash_timeout_ms` | Shell timeout | `120000` |
-| `codemode_mem_mb`, `codemode_timeout_ms` | [Codemode](codemode.md) memory and time limits | `64`, `60000` |
+| `bash_timeout_ms` | Default timeout for foreground shell commands | `120000` |
+| `mcp_discovery_timeout_ms` | Time to discover tools per [MCP server](mcp.md#calling-tools) | `10000` |
+| `mcp_tool_timeout_ms` | Time per MCP tool call | `120000` |
+| `host_tool_timeout_ms` | Time per tool call handled by an [ACP client](integrations.md#acp) | `120000` |
+| `codemode_mem_mb`, `codemode_timeout_ms` | [Codemode](codemode.md) memory and time limits | `64`, `120000` |
 | `plugin_mem_mb` | Memory per plugin | `128` |
 | `plugins` | [Options, hosts and credentials](plugins.md#settings) | |
 | `subagents` | `true`, `false` or `"explicit"` for requested delegation only | `true` |

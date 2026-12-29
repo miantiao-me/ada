@@ -1506,3 +1506,28 @@ func TestRPCReadOnlyHostModes(t *testing.T) {
 		r.deactivate(s.ID, session)
 	}
 }
+
+func TestHostToolDeadline(t *testing.T) {
+	k, dir := mockKernel(t, "")
+	if err := k.Config.ApplyOptions([]byte(`{"host_tool_timeout_ms":100}`)); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	r := rpc{k: k, out: json.NewEncoder(&out)}
+	if err := r.initHost(wire.Object{"tools": []any{wire.Object{"name": "fixture", "inputSchema": wire.Object{"type": "object"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	scope := Scope{Config: k.Config, Session: Session{CWD: dir}, host: r.host}
+	scope.Config.PermissionMode = "yolo"
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	got := k.dispatch(ctx, scope, wire.Block{Name: "fixture", Input: wire.Object{}})
+	if !got.IsError || !strings.Contains(got.Content, "timed out") || ctx.Err() != nil {
+		t.Fatalf("tool result: %+v, task: %v", got, ctx.Err())
+	}
+	var call, stop wire.Object
+	dec := json.NewDecoder(&out)
+	if dec.Decode(&call) != nil || dec.Decode(&stop) != nil || call["method"] != "_ada/tool" || stop["method"] != "$/cancel_request" || wire.Obj(stop["params"])["requestId"] != call["id"] || len(r.toolReplies) != 0 {
+		t.Fatalf("call %v, cancel %v, pending %d", call, stop, len(r.toolReplies))
+	}
+}

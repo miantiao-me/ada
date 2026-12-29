@@ -1,6 +1,7 @@
 package ada
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,13 +11,81 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
+// An argument-specific rule can only be evaluated at the actual call.
+func (s Scope) canOfferTool(name string) bool {
+	if !s.toolAllowed(name) {
+		return false
+	}
+	for _, raw := range s.Config.Permissions.Deny {
+		if rule, ok := parsePermissionRule(raw); ok && (rule.pattern == "" || rule.pattern == "*") && rule.matchesTool(name) {
+			return false
+		}
+	}
+	return true
+}
+
+// Discovery skips operations that cannot run in this context. Individual
+// calls still go through the normal argument and permission checks.
+func (k *Kernel) discoverable(s Scope, name string) bool {
+	if !s.canOfferTool(name) {
+		return false
+	}
+	if official().byName[name].Access.Writes || strings.HasPrefix(name, "mcp__") || s.host != nil && s.host.defs[name].Name != "" {
+		return s.permissionMode() != "read-only"
+	}
+	switch name {
+	case "web_search", "web_fetch":
+		return s.Config.Network
+	case "agent_message":
+		return !s.nested && s.Session.ParentSession != ""
+	case "wait_for":
+		return !s.nested && s.Depth == 0 && !s.reportTurn && s.Session.ID != "" && !k.Store.ephemeral
+	case "ask_user":
+		return !s.nested && !s.reportTurn
+	case "agent":
+		return s.offersAgent()
+	case "codemode", "tool_search":
+		return !s.nested
+	}
+	return true
+}
+
+func (k *Kernel) discoveryHints(s Scope) wire.Object {
+	hints := wire.Object{}
+	for _, tool := range official().deferred {
+		if k.discoverable(s, tool.Name) {
+			hints[tool.Name] = true
+		}
+	}
+	for _, p := range s.plugins() {
+		for name, tool := range p.Tools() {
+			if (tool.Deferred || s.nested) && s.canOfferTool(name) {
+				hints["plugin"] = true
+				break
+			}
+		}
+	}
+	if k.mcpConfig != nil {
+		for _, server := range k.scopeMCPServers(s) {
+			if server.Config.URL != "" && !s.Config.Network {
+				continue
+			}
+			if s.mayDiscoverMCP(server.name) || hints["list_mcp_resources"] == true || hints["read_mcp_resource"] == true {
+				hints["mcp"] = true
+				break
+			}
+		}
+	}
+	return hints
+}
+
 func (k *Kernel) searchTools(ctx context.Context, s Scope, input wire.Object) ToolResult {
 	s = s.withPluginSnapshot()
 	name := wire.Str(input["query"])
 	query := ASCIILower(name)
 	code := s.toolOrigin() == "codemode"
 	describe := code && input["describe"] == true
-	if describe && !s.toolAllowed(name) {
+	if describe && !k.discoverable(s, name) {
 		return unavailableTool(name, s.Session.Agent)
 	}
 	available := append([]wire.Tool{}, official().deferred...)
@@ -32,7 +101,10 @@ func (k *Kernel) searchTools(ctx context.Context, s Scope, input wire.Object) To
 	if len(servers) == 0 {
 		available = slices.DeleteFunc(available, func(t wire.Tool) bool { return isMCPResourceTool(t.Name) })
 	}
-	if describe {
+	if _, builtin := official().byName[query]; builtin {
+		// A local tool lookup need not wait for remote catalogs.
+		servers = nil
+	} else if describe {
 		server, _, _ := splitMCPName(name)
 		servers = slices.DeleteFunc(slices.Clone(servers), func(m mcpServer) bool { return m.name != server })
 	}
@@ -45,8 +117,15 @@ func (k *Kernel) searchTools(ctx context.Context, s Scope, input wire.Object) To
 			}
 		}
 	}
+	// Direct search can inspect MCP metadata even when the session cannot call the tool.
+	metadataOnly := func(name string) bool {
+		return !code && s.permissionMode() == "read-only" && strings.HasPrefix(name, "mcp__")
+	}
 	available = slices.DeleteFunc(available, func(t wire.Tool) bool {
-		return !s.toolAllowed(t.Name) || code && (t.Name == "codemode" || t.Name == "tool_search" || t.Name == "agent" && !s.offersAgent())
+		if metadataOnly(t.Name) {
+			return !s.canOfferTool(t.Name)
+		}
+		return !k.discoverable(s, t.Name)
 	})
 	if describe {
 		if len(unavailable) > 0 && len(tools) == 0 {
@@ -54,7 +133,7 @@ func (k *Kernel) searchTools(ctx context.Context, s Scope, input wire.Object) To
 		}
 		for _, t := range available {
 			if t.Name == name {
-				t = s.describeTool(t)
+				t = k.describeTool(s, t)
 				return ToolResult{Content: wire.JSON(t), structured: true}
 			}
 		}
@@ -86,24 +165,40 @@ func (k *Kernel) searchTools(ctx context.Context, s Scope, input wire.Object) To
 		matches := make([]wire.Object, 0, len(hits))
 		for _, i := range hits {
 			t := available[i]
+			if t.Name == "agent" {
+				t = k.describeTool(s, t)
+			}
 			matches = append(matches, wire.Object{"name": t.Name, "description": firstLine(t.Description, 160)})
 		}
 		return ToolResult{Content: wire.JSON(matches), structured: true}
 	}
 	if len(hits) == 0 {
-		result.WriteString("No matching tools.")
+		if _, builtin := official().byName[query]; builtin && !k.discoverable(s, query) {
+			result.WriteString("That tool is unavailable in this task.")
+		} else if query == "memory" && s.canOfferTool("history_search") {
+			result.WriteString("No matching tools. For earlier messages in this branch, try history_search.")
+		} else {
+			result.WriteString("No matching tools. Try a tool name or a shorter keyword.")
+		}
 		return ToolResult{Content: result.String()}
 	}
 	var selected []wire.Tool
 	for _, index := range hits {
 		t := available[index]
+		if metadataOnly(t.Name) {
+			fmt.Fprintf(&result, "- %s: %s (metadata only in read-only mode)\n", t.Name, firstLine(t.Description, 160))
+			continue
+		}
 		selected = append(selected, t)
 		fmt.Fprintf(&result, "- %s: %s\n", t.Name, firstLine(t.Description, 160))
+	}
+	if len(selected) == 0 {
+		return ToolResult{Content: result.String()}
 	}
 	if err := k.activateTools(ctx, s, selected); err != nil {
 		return failure(err)
 	}
-	result.WriteString("These tools are now loaded and callable on your next turn.")
+	result.WriteString("Activated tools are available on the next model request.")
 	return ToolResult{Content: result.String()}
 }
 
@@ -169,6 +264,35 @@ func storedToolActivations(raw []byte) []string {
 	return names
 }
 
+// Definitions discovered before the cut stay only for calls in the retained
+// transcript. A child's initial profile tools precede its first prompt.
+func carriedTools(path []Event, start, previous int) []string {
+	if start == 0 {
+		return nil
+	}
+	used := make(map[string]bool)
+	for _, event := range path[start:max(start, previous)] {
+		if event.Kind == "assistant" {
+			for _, item := range wire.Arr(wire.ParseExact(event.Payload)["content"]) {
+				if call := wire.Obj(item); call["type"] == "tool_use" {
+					used[wire.Str(call["name"])] = true
+				}
+			}
+		}
+	}
+	var names []string
+	for i, event := range path[:start] {
+		if event.Kind == "tools_activated" {
+			for _, name := range storedToolActivations(event.Payload) {
+				if i == 0 || used[name] {
+					names = append(names, name)
+				}
+			}
+		}
+	}
+	return names
+}
+
 func (k *Kernel) restoreTools(s Scope, events []Event) {
 	if !slices.ContainsFunc(events, func(e Event) bool { return e.Kind == "tools_activated" }) {
 		return
@@ -180,19 +304,35 @@ func (k *Kernel) restoreTools(s Scope, events []Event) {
 			registered[t.Name] = t
 		}
 	}
+	start, previous, summary := visibleContext(events)
+	var names []string
+	if previous >= 0 {
+		names = carriedTools(events, start, previous)
+		for _, message := range summary.Messages {
+			names = append(names, message.ToolAdditions...)
+		}
+		k.mu.Lock()
+		if len(k.shellIDs(cmp.Or(s.turnRootID(), s.Session.ID))) > 0 {
+			names = append(names, "bash_kill", "bash_output")
+		}
+		k.mu.Unlock()
+	}
+	for _, event := range events[start:] {
+		if event.Kind == "tools_activated" {
+			names = append(names, storedToolActivations(event.Payload)...)
+		}
+	}
 	s.state.mu.Lock()
 	defer s.state.mu.Unlock()
-	for _, event := range events {
-		if event.Kind != "tools_activated" {
+	clear(s.state.tools)
+	s.state.toolOrder = nil
+	for _, name := range names {
+		if _, ok := s.state.tools[name]; ok {
 			continue
 		}
-		for _, name := range storedToolActivations(event.Payload) {
-			if _, ok := s.state.tools[name]; !ok {
-				s.state.toolOrder = append(s.state.toolOrder, name)
-			}
-			t := registered[name]
-			t.Deferred = t.Name != ""
-			s.state.tools[name] = t
-		}
+		s.state.toolOrder = append(s.state.toolOrder, name)
+		t := registered[name]
+		t.Deferred = t.Name != ""
+		s.state.tools[name] = t
 	}
 }

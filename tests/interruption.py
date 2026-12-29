@@ -72,6 +72,8 @@ def exercise(binary, root, complete):
     output = run("acp", stdin="".join(json.dumps(m) + "\n" for m in messages)).stdout
     frame = next(msg for msg in map(json.loads, output.splitlines()) if msg.get("id") == 2)
     assert frame["result"]["_meta"]["interrupted"], frame
+    record = root / "requests.jsonl"
+    env["ADA_MOCK_RECORD"] = str(record)
     for attempt in range(2):
         resumed = run("-s", sid, "-p", "continue", "--output-format", "json")
         assert ("previous turn was interrupted" in resumed.stderr) == (attempt == 0)
@@ -82,6 +84,13 @@ def exercise(binary, root, complete):
     assert reports[0]["status"] == ("end_turn" if complete else "interrupted"), reports
     if complete:
         assert reports[0]["report"] == answer
+        rows = record.read_text().splitlines()
+        assert len(rows) == 2
+        for row in rows:
+            blocks = [b["text"] for m in json.loads(row)["messages"] for b in m["content"]
+                      if b.get("text", "").startswith("<agent-report ")]
+            assert len(blocks) == 1 and 4 * 1024 < len(blocks[0].encode()) <= 8 * 1024
+            assert "child answer" in blocks[0] and "history_search id=" in blocks[0]
     assert len(history["children"]) == 1
     assert not live()
     assert not list((root / "ada.db.runs").glob("run_*"))

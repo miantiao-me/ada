@@ -569,11 +569,17 @@ func runHook(ctx context.Context, s Scope, h ShellHook, event, toolName string, 
 	cmd.WaitDelay = time.Second
 	err = cmd.Run()
 	text := Redact(strings.Trim(stdout.buf.String(), " \t\r\n"))
+	if ctx.Err() == context.Canceled {
+		return nil, "", ctx.Err()
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		if event == "before_tool" {
+			return wire.Object{"deny": "before_tool hook timed out"}, "", nil
+		}
+		return nil, "", fmt.Errorf("timed out: %s", firstLine(Redact(h.Command), 80))
+	}
 	if err != nil {
 		label := firstLine(Redact(h.Command), 80)
-		if ctx.Err() != nil {
-			return nil, "", fmt.Errorf("timed out: %s", label)
-		}
 		exit, ok := errors.AsType[*exec.ExitError](err)
 		if !ok {
 			return nil, "", startError(err)

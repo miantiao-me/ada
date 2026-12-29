@@ -23,6 +23,8 @@ func (k *Kernel) loadActivatedMCPTools(ctx context.Context, s Scope, active map[
 	if len(servers) == 0 {
 		return
 	}
+	ctx, cancel := withToolTimeout(ctx, "MCP discovery", s.Config.MCPDiscoveryTimeout)
+	defer cancel()
 	for _, server := range k.scopeMCPServers(s) {
 		name := server.name
 		if !servers[name] {
@@ -46,6 +48,9 @@ func (k *Kernel) loadActivatedMCPTools(ctx context.Context, s Scope, active map[
 // Skip connections when every allowed tool pattern excludes this server.
 // Glob matches are still checked against the full names after discovery.
 func (s Scope) mayDiscoverMCP(server string) bool {
+	if s.nested && s.permissionMode() == "read-only" {
+		return false
+	}
 	prefix := "mcp__" + server + "__"
 	permits := func(patterns []string) bool {
 		return patterns == nil || slices.ContainsFunc(patterns, func(pattern string) bool {
@@ -119,8 +124,10 @@ func (k *Kernel) mcpToolCatalog(ctx context.Context, s Scope, server mcpServer) 
 	if err := k.checkMCPProcessDirectory(s, server); err != nil {
 		return plane.Catalog{}, err
 	}
+	ctx, cancel := withToolTimeout(ctx, "MCP discovery", s.Config.MCPDiscoveryTimeout)
+	defer cancel()
 	if err := k.mcp.WaitForToolChanges(ctx, mcpConnectionKey(s, server)); err != nil {
-		return plane.Catalog{}, nil
+		return plane.Catalog{}, context.Cause(ctx)
 	}
 	key := server.catalogKey(s.Config.env, s.Session.CWD)
 	tools, err := k.Store.MCPTools(key)
@@ -129,6 +136,9 @@ func (k *Kernel) mcpToolCatalog(ctx context.Context, s Scope, server mcpServer) 
 	}
 	catalog, err := k.refreshMCPTools(ctx, s, server)
 	if err != nil {
+		if ctx.Err() != nil {
+			err = context.Cause(ctx)
+		}
 		// A failed refresh can still use descriptions cached for this authorization context.
 		catalog.Tools, _ = k.Store.mcpTools(server.catalogKey(s.Config.env, s.Session.CWD), true)
 	}
@@ -182,13 +192,18 @@ func (k *Kernel) callMCP(ctx context.Context, s Scope, b wire.Block) ToolResult 
 	if !found {
 		return failure(fmt.Errorf("unknown tool %q", b.Name))
 	}
+	ctx, cancel := withToolTimeout(ctx, "MCP tool", s.Config.MCPToolTimeout)
+	defer cancel()
 	c, err := k.connectMCPServer(ctx, s, server)
 	if err != nil {
+		if ctx.Err() != nil {
+			return failure(context.Cause(ctx))
+		}
 		return failure(err)
 	}
 	defer c.connection.Release()
 	params := &mcp.CallToolParams{Name: toolName, Arguments: b.Input}
-	call := k.mcpToolCaller(ctx, c, toolName)
+	call := k.mcpToolCaller(ctx, c, toolName, s.Config.MCPDiscoveryTimeout)
 	if s.Question != nil {
 		ctx = plane.WithElicitation(ctx, s.elicit)
 		defer c.connection.EnableElicitation(ctx, s.elicit)()
@@ -196,6 +211,9 @@ func (k *Kernel) callMCP(ctx context.Context, s Scope, b wire.Block) ToolResult 
 	r, err := call(ctx, params)
 	redact := s.Config.env.mcpRedactor(name, c.source)
 	if err != nil {
+		if ctx.Err() != nil {
+			return failure(context.Cause(ctx))
+		}
 		msg := redact(mcpCLIError(err).Error())
 		status := strings.ToLower(msg)
 		if strings.Contains(status, "unauthorized") {
@@ -220,7 +238,7 @@ func (k *Kernel) callMCP(ctx context.Context, s Scope, b wire.Block) ToolResult 
 	return result
 }
 
-func (k *Kernel) mcpToolCaller(ctx context.Context, c *mcpBinding, tool string) func(context.Context, *mcp.CallToolParams) (*mcp.CallToolResult, error) {
+func (k *Kernel) mcpToolCaller(ctx context.Context, c *mcpBinding, tool string, discoveryMS int) func(context.Context, *mcp.CallToolParams) (*mcp.CallToolResult, error) {
 	init := c.InitializeResult()
 	if c.source.Config.URL == "" || init == nil || init.ProtocolVersion < "2026-07-28" {
 		return c.CallTool
@@ -231,8 +249,13 @@ func (k *Kernel) mcpToolCaller(ctx context.Context, c *mcpBinding, tool string) 
 		if !plane.IsHeaderMismatch(err) {
 			return result, err
 		}
-		catalog, listErr := plane.ListCatalog(ctx, c.ClientSession, true)
+		listCtx, cancel := withToolTimeout(ctx, "MCP discovery", discoveryMS)
+		defer cancel()
+		catalog, listErr := plane.ListCatalog(listCtx, c.ClientSession, true)
 		if listErr != nil {
+			if listCtx.Err() != nil {
+				return result, context.Cause(listCtx)
+			}
 			return result, err
 		}
 		for _, item := range catalog.Tools {

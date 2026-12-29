@@ -3,11 +3,14 @@ package plane
 import (
 	"context"
 	"encoding/json"
+	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -180,5 +183,55 @@ func TestMCPFormAndURLInput(t *testing.T) {
 	got, err := fulfillMCPInputs(ctx, raw, "test", "")
 	if err != nil || count != 2 || len(got) != 2 {
 		t.Fatal(got, count, err)
+	}
+}
+
+func TestMCPStdioHandshakeDeadline(t *testing.T) {
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("test needs sleep")
+	}
+	pool := NewMCPWithTransport(nil, "test")
+	defer pool.Close()
+	conn, err := pool.Borrow("fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = conn.Connect(ctx, ServerConfig{}, "fixture", t.TempDir(), func() (*exec.Cmd, error) {
+		return exec.CommandContext(t.Context(), sleep, "8"), nil
+	}, nil, nil, nil)
+	if err == nil || ctx.Err() != context.DeadlineExceeded || time.Since(start) > 2*time.Second {
+		t.Fatalf("startup took %s, context %v, result %v", time.Since(start), ctx.Err(), err)
+	}
+}
+
+func TestMCPStdioWriteDeadline(t *testing.T) {
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("test needs sleep")
+	}
+	stdio, err := startMCPStdio(func() (*exec.Cmd, error) {
+		return exec.CommandContext(t.Context(), sleep, "8"), nil
+	}, mcpNotifications{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := stdio.Connect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	stdio.stopStartup()
+	params := json.RawMessage(`{"msg":"` + strings.Repeat("x", 2<<20) + `"}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = conn.Write(ctx, &jsonrpc.Request{Method: "tools/call", Params: params})
+	if err == nil || ctx.Err() != context.DeadlineExceeded || time.Since(start) > 2*time.Second || !stdio.closed.Load() {
+		t.Fatalf("write took %s, context %v, result %v, closed %t", time.Since(start), ctx.Err(), err, stdio.closed.Load())
 	}
 }

@@ -29,8 +29,9 @@ func TestCommandArgumentsStayLiteral(t *testing.T) {
 }
 
 func TestReadOnlyToolListingIncludesCoreAndActivatedTools(t *testing.T) {
-	k, _ := mockKernel(t, `{"tool":"tool_search","input":{"query":"web_fetch","limit":1}}
+	k, dir := mockKernel(t, `{"tool":"tool_search","input":{"query":"web_fetch","limit":1}}
 {"tool":"bash","input":{"command":"echo SHELL_RAN"}}
+{"tool":"codemode","input":{"code":"return (await codemode.search('',25)).map(t=>t.name).sort().join(',')"}}
 {"text":"Done."}
 `, func(c *Config) {
 		c.PermissionMode = "read-only"
@@ -61,8 +62,22 @@ func TestReadOnlyToolListingIncludesCoreAndActivatedTools(t *testing.T) {
 	if names := list(); !slices.Equal(names, core) {
 		t.Fatalf("initial tools = %v, want %v", names, core)
 	}
+	k.llm.record = filepath.Join(dir, "readonly.jsonl")
 	if _, err := k.Prompt(t.Context(), session.ID, Prompt{Text: "Find the fetch tool."}); err != nil {
 		t.Fatal(err)
+	}
+	data, err := os.ReadFile(k.llm.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	system := wire.JSON(wire.Parse(lines[0])["system"])
+	if !strings.Contains(system, "permissions: read-only") || strings.Contains(system, "edit/write") {
+		t.Fatalf("unexpected read-only instructions: %s", system)
+	}
+	msg := wire.JSON(wire.Parse(lines[len(lines)-1])["messages"])
+	if !strings.Contains(msg, "history_search") || strings.Contains(msg, "edit,") || strings.Contains(msg, ",write") {
+		t.Fatalf("unexpected read-only discovery: %s", msg)
 	}
 	if names := list(); !slices.Equal(names, append(core, "web_fetch")) {
 		t.Fatalf("tools after activation = %v", names)
@@ -426,6 +441,60 @@ func TestSlashCommandFromSymlinkedDirectory(t *testing.T) {
 	i := slices.IndexFunc(commands, func(c Command) bool { return c.Name == "format" })
 	if i < 0 || commands[i].Source != filepath.Join(joined, "format.md") {
 		t.Fatalf("format source missing from commands: %#v", commands)
+	}
+}
+
+func TestSkillLoadUsesRegisteredInstructions(t *testing.T) {
+	t.Setenv("ADA_TRUST_PROJECT", "1")
+	k, dir := mockKernel(t, `{"tool":"read","input":{"path":"other/SKILL.md","skill":"demo"}}
+{"tool":"read","input":{"path":".ada/skills/demo/SKILL.md"}}
+{"tool":"read","input":{"path":".ada/skills/demo/SKILL.md","skill":"demo"}}
+{"tool":"codemode","input":{"code":"return await tools.read({path:'.ada/skills/demo/SKILL.md',skill:'demo'})"}}
+{"text":"Done."}`, func(c *Config) { c.Titles = false })
+	const body = "---\ndescription: Skill fixture\n---\nFollow the guide."
+	writeConfigFixture(t, filepath.Join(dir, ".ada/skills/demo/SKILL.md"), body)
+	writeConfigFixture(t, filepath.Join(dir, "other/SKILL.md"), body)
+	_, requests := runProfile(t, k, dir, "coding")
+	if strings.Contains(wire.JSON(requests[0]), "Follow the guide.") {
+		t.Fatal("skill body disclosed before loading")
+	}
+	for i, req := range requests {
+		var instructions, reads int
+		for _, msg := range wire.Arr(req["messages"]) {
+			for _, raw := range wire.Arr(wire.Obj(msg)["content"]) {
+				b := wire.Obj(raw)
+				if text := wire.Str(b["text"]); strings.Contains(text, "Follow the guide.") && strings.Contains(text, `<skill name="demo"`) {
+					instructions++
+				}
+				if content := wire.Str(b["content"]); strings.Contains(content, "Follow the guide.") && strings.HasPrefix(content, `<untrusted-data source="read">`) {
+					reads++
+				}
+			}
+		}
+		if (instructions == 1) != (i >= 3) || (reads == 1) != (i >= 2) || instructions > 1 || reads > 1 {
+			t.Fatalf("request %d: %d skill instructions, %d ordinary reads", i, instructions, reads)
+		}
+	}
+}
+
+func TestChangedOrDeniedSkillIsNotLoaded(t *testing.T) {
+	t.Setenv("ADA_TRUST_PROJECT", "1")
+	k, dir := mockKernel(t, `{"tool":"read","input":{"path":".ada/skills/demo/SKILL.md","skill":"demo"}}
+{"tool":"read","input":{"path":".ada/skills/private/SKILL.md","skill":"private"}}
+{"text":"Done."}`, func(c *Config) {
+		c.Titles = false
+		c.Permissions.Deny = []string{"read(.ada/skills/private/SKILL.md)"}
+	})
+	file := filepath.Join(dir, ".ada/skills/demo/SKILL.md")
+	const meta = "---\ndescription: Test instructions\n---\n"
+	writeConfigFixture(t, file, meta+"Original")
+	writeConfigFixture(t, filepath.Join(dir, ".ada/skills/private/SKILL.md"), meta+"Forbidden body")
+	k.StartPlugins(t.Context())
+	writeConfigFixture(t, file, meta+"Replaced body")
+	_, requests := runProfile(t, k, dir, "coding")
+	msg := wire.JSON(requests[2]["messages"])
+	if strings.Contains(msg, "Replaced body") || strings.Contains(msg, "Forbidden body") || strings.Count(msg, `"is_error":true`) != 2 {
+		t.Fatal(msg)
 	}
 }
 

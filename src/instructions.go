@@ -23,9 +23,17 @@ type directoryInstruction struct {
 
 // A tool in the same batch cannot assume that the model has seen another tool's discoveries.
 type directoryInstructions struct {
-	mu            sync.Mutex
-	seen, pending map[string]string
-	bytes         int
+	mu      sync.Mutex
+	seen    map[string]string
+	pending map[string]directoryInstruction
+	bytes   int
+}
+
+func (d *directoryInstructions) queue(v directoryInstruction) {
+	if d.pending == nil {
+		d.pending = make(map[string]directoryInstruction)
+	}
+	d.pending[v.Path] = v
 }
 
 func (d *directoryInstructions) restore(path []Event) {
@@ -38,14 +46,16 @@ func (d *directoryInstructions) restore(path []Event) {
 			continue
 		}
 		var v directoryInstruction
-		if !decodeStoredEvent(e.Payload, &v) || v.Source != "agents-md" {
+		if !decodeStoredEvent(e.Payload, &v) || v.Source != "agents-md" && v.Source != "skill" {
 			continue
 		}
 		if d.seen == nil {
 			d.seen = make(map[string]string)
 		}
 		d.seen[v.Path] = v.Text
-		d.bytes += max(0, len(v.Text)-len(instructionText(v.Path, "")))
+		if v.Source == "agents-md" {
+			d.bytes += max(0, len(v.Text)-len(instructionText(v.Path, "")))
+		}
 	}
 }
 
@@ -109,18 +119,15 @@ func (s Scope) discoverInstructions(target string) (bool, string) {
 		if d.seen[name] == instructionText(name, body) {
 			continue
 		}
-		size := d.bytes - len(d.pending[name]) + len(body)
+		size := d.bytes - len(d.pending[name].Text) + len(body)
 		if size > directoryBudget {
 			if warning == "" {
 				warning = fmt.Sprintf("Could not load %q within the 128 KiB directory instruction budget. Compact the conversation or shorten the instructions before editing.", name)
 			}
 			continue
 		}
-		if d.pending == nil {
-			d.pending = make(map[string]string)
-		}
 		d.bytes = size
-		d.pending[name] = body
+		d.queue(directoryInstruction{"agents-md", name, body})
 		found = true
 	}
 	return found, warning
@@ -131,7 +138,11 @@ func (k *Kernel) flushInstructions(ctx context.Context, s Scope) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, name := range slices.Sorted(maps.Keys(d.pending)) {
-		if _, err := k.Store.Append(ctx, s.Session.ID, "context", directoryInstruction{"agents-md", name, instructionText(name, d.pending[name])}, 0, 0, false); err != nil {
+		v := d.pending[name]
+		if v.Source == "agents-md" {
+			v.Text = instructionText(name, v.Text)
+		}
+		if _, err := k.Store.Append(ctx, s.Session.ID, "context", v, 0, 0, false); err != nil {
 			return err
 		}
 	}

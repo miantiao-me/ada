@@ -223,16 +223,41 @@ func (k *Kernel) forgetReportsLocked(reports []queuedAgentReport) {
 	}
 }
 
-func agentReportBlock(report wire.Object) wire.Block {
+func reportPreviewBytes(events []Event, window int) int {
+	count := 0
+	for _, e := range events {
+		if e.Kind == "assistant" {
+			break
+		}
+		if e.Kind == "agent_report" {
+			count++
+		}
+	}
+	return max(160, previewBytes(window, count))
+}
+
+func agentReportBlock(report wire.Object, eventID string, budget int) wire.Block {
 	attribute := func(key string) string { return html.EscapeString(wire.Str(report[key])) }
 	id := attribute("agent_id")
 	if id == "" {
 		id = attribute("child")
 	}
 	agent := attribute("agent")
-	text := fmt.Sprintf("<agent-report id=\"%s\" agent=\"%s\" status=\"%s\" description=\"%s\">\n%s\n%s\n</agent-report>",
-		id, agent, attribute("status"), attribute("description"),
-		taint("agent:"+agent, wire.Str(report["report"])), wire.Str(report["footer"]))
+	description := attribute("description")
+	if n := utf8Cut(description, budget/5); budget > 0 && n < len(description) {
+		description = description[:n] + "…"
+	}
+	header := fmt.Sprintf("<agent-report id=\"%s\" agent=\"%s\" status=\"%s\" description=\"%s\">\n",
+		id, agent, attribute("status"), description)
+	body, footer := wire.Str(report["report"]), wire.Str(report["footer"])
+	// Only shorten evidence the model can retrieve from this branch.
+	limit := max(128, budget-len(header)-len(footer)-96)
+	if budget > 0 && eventID != "" && len(body) > limit {
+		hint := "\n[ada] Full report: history_search id=" + eventID
+		body = truncateMiddle(body, max(64, limit-len(hint)-48))
+		footer += hint
+	}
+	text := header + taint("agent:"+agent, body) + "\n" + footer + "\n</agent-report>"
 	return wire.Block{Type: "text", Text: text}
 }
 

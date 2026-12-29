@@ -232,12 +232,12 @@ func (k *Kernel) webFetch(ctx context.Context, s Scope, input wire.Object) ToolR
 			return failure(fmt.Errorf("fetching %s failed: %w", address, err))
 		}
 		if resp.StatusCode < 300 || resp.StatusCode >= 400 {
-			return readWebResponse(resp, address, input)
+			return s.readWebResponse(resp, address, input)
 		}
 		resp.Body.Close()
 		location, _ := wire.LastHTTPHeader(resp.Header, "Location")
 		if location == "" {
-			return renderFetch(address, webContentType(resp.Header), nil, false, input)
+			return s.renderFetch(address, webContentType(resp.Header), nil, false, input)
 		}
 		if hops >= webRedirectLimit {
 			return failure(fmt.Errorf("too many redirects (last: %s)", address))
@@ -257,7 +257,7 @@ func (k *Kernel) webFetch(ctx context.Context, s Scope, input wire.Object) ToolR
 	}
 }
 
-func readWebResponse(resp *http.Response, finalURL string, input wire.Object) ToolResult {
+func (s Scope) readWebResponse(resp *http.Response, finalURL string, input wire.Object) ToolResult {
 	defer func() { resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, webBodyLimit+1))
 	if err != nil {
@@ -278,7 +278,7 @@ func readWebResponse(resp *http.Response, finalURL string, input wire.Object) To
 		}
 		return failure(fmt.Errorf("HTTP %d from %s%s", resp.StatusCode, finalURL, snippet))
 	}
-	return renderFetch(finalURL, webContentType(resp.Header), data, truncated, input)
+	return s.renderFetch(finalURL, webContentType(resp.Header), data, truncated, input)
 }
 
 func webContentType(header http.Header) string {
@@ -286,7 +286,7 @@ func webContentType(header http.Header) string {
 	return ASCIILower(mediaTypeEssence(value))
 }
 
-func renderFetch(finalURL, contentType string, data []byte, truncated bool, input wire.Object) ToolResult {
+func (s Scope) renderFetch(finalURL, contentType string, data []byte, truncated bool, input wire.Object) ToolResult {
 	header := "URL: " + finalURL + "\n"
 	kind := attachmentType(data)
 	switch kind {
@@ -340,11 +340,24 @@ func renderFetch(finalURL, contentType string, data []byte, truncated bool, inpu
 		}
 		text = valid.String()
 	}
+	// Page the redacted text so credentials cannot straddle two previews.
+	header, text = s.redact(header), s.redact(text)
 	start := int(min(max(wire.IntOr(input["start"], 0), 0), int64(len(text))))
 	for start < len(text) && !utf8.RuneStart(text[start]) {
 		start++
 	}
 	limit := int(min(max(wire.IntOr(input["max_chars"], 40000), 1000), 200000))
+	// Keep room for the body and continuation even with long URLs or HTML titles.
+	budget := s.previewLimit()
+	const cutoff = "\n[the response was larger than 10 MB and was cut off]"
+	available := budget - 64
+	if truncated {
+		available -= len(cutoff)
+	}
+	if cap := min(budget/3, available/2); len(header) > cap {
+		header = header[:utf8Cut(header, cap-4)] + "…\n"
+	}
+	limit = min(limit, available-len(header))
 	end := min(start+limit, len(text))
 	for end < len(text) && !utf8.RuneStart(text[end]) {
 		end--
@@ -352,14 +365,14 @@ func renderFetch(finalURL, contentType string, data []byte, truncated bool, inpu
 	var out strings.Builder
 	out.WriteString(header + "\n" + text[start:end])
 	if end < len(text) || start > 0 {
-		fmt.Fprintf(&out, "\n\n[characters %d-%d of %d", start, end, len(text))
+		fmt.Fprintf(&out, "\n\n[bytes %d-%d of %d", start, end, len(text))
 		if end < len(text) {
-			out.WriteString("; call web_fetch again with start to read on")
+			fmt.Fprintf(&out, ", next start=%d", end)
 		}
 		out.WriteByte(']')
 	}
 	if truncated {
-		out.WriteString("\n[the response was larger than 10 MB and was cut off]")
+		out.WriteString(cutoff)
 	}
 	return ToolResult{Content: out.String()}
 }

@@ -641,3 +641,14 @@ func TestNonObjectProviderSettingKeepsFirstLayerShape(t *testing.T) {
 		t.Fatalf("later provider object replaced first layer shape: %+v, %v", cfg.Providers, err)
 	}
 }
+
+func TestToolTimeoutDefaults(t *testing.T) {
+	dir := t.TempDir()
+	c, err := LoadConfigWithEnvironment(dir, []string{"HOME=" + dir, "USERPROFILE=" + dir, "ADA_OFFLINE=1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MCPDiscoveryTimeout != 10000 || c.MCPToolTimeout != 120000 || c.HostToolTimeout != 120000 || c.BashTimeout != 120000 || c.CodemodeTimeout != 120000 {
+		t.Fatalf("unexpected timeouts: discovery %d, MCP %d, host %d, bash %d, Codemode %d", c.MCPDiscoveryTimeout, c.MCPToolTimeout, c.HostToolTimeout, c.BashTimeout, c.CodemodeTimeout)
+	}
+}

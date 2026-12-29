@@ -1,4 +1,4 @@
-const file = { replay: 'safe', kind: 'read', preview: 'path', files: 'read', policy: 'read' }
+const file = { replay: 'safe', kind: 'read', preview: 'path', files: 'read', policy: 'read', context: 'skills' }
 const write = { writes: true, kind: 'edit', preview: 'path', files: 'write', summary: true }
 
 register(
@@ -7,7 +7,7 @@ register(
   { path: 'string', offset: 'integer', limit: 'integer' },
   ['path'],
   file,
-  ({ path, offset, limit }) => ({ op: 'fs.read', path, offset, limit })
+  ({ path, offset, limit, skill }) => ({ op: 'fs.read', path, offset, limit, skill })
 )
 register(
   'write',
@@ -31,6 +31,10 @@ register(
     replace_all
   })
 )
+
+function describe(tool) {
+  tool.input_schema.properties.skill = { type: 'string', description: 'Load a listed skill by name at its SKILL.md path.' }
+}
 
 function edit({ before, path, old_string: old, new_string: replacement, replace_all }) {
   if (!old) return { error: 'old_string must not be empty (use write to create files)' }

@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
+	"unicode/utf8"
 
 	"github.com/miantiao-me/ada/src/wire"
 )
@@ -133,6 +135,10 @@ func toolRejected(reason string) ToolResult {
 	return ToolResult{Content: reason, IsError: true, rejected: true}
 }
 
+func withToolTimeout(ctx context.Context, operation string, ms int) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(ctx, time.Duration(ms)*time.Millisecond, fmt.Errorf("%s timed out after %d ms", operation, ms))
+}
+
 func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult {
 	a := b.Input
 	pluginScope := s.withPluginSnapshot()
@@ -143,6 +149,8 @@ func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult
 		if err := k.authorize(ctx, s, b.Name, wire.JSON(a), "", "", true); err != nil {
 			return failure(err)
 		}
+		ctx, cancel := withToolTimeout(ctx, "host tool", s.Config.HostToolTimeout)
+		defer cancel()
 		return s.host.call(ctx, s.Session.ID, b)
 	}
 	if plugin := k.plugin(pluginScope, b.Name); plugin != nil {
@@ -184,7 +192,15 @@ func (k *Kernel) hostOperation(ctx context.Context, s Scope, b wire.Block, op st
 			return failure(err)
 		}
 		_, warning := s.discoverInstructions(path.resolved)
-		result := s.readFile(path.resolved, p, a)
+		var result ToolResult
+		if name := wire.Str(a["skill"]); name != "" {
+			if s.currentPlugin != nil || s.state == nil || a["offset"] != nil || a["limit"] != nil {
+				return toolRejected("Load a skill with read using only path and skill.")
+			}
+			result = s.loadSkill(name, path.resolved)
+		} else {
+			result = s.readFile(ctx, path.resolved, p, a)
+		}
 		if warning != "" {
 			result.note = strings.TrimSpace(result.note + "\n" + warning)
 		}
@@ -625,6 +641,10 @@ func FileErrorReason(err error) error {
 }
 
 func (env environment) readPath(cwd, path, label string, offset, limit int) ToolResult {
+	return env.readPage(context.Background(), cwd, path, label, offset, limit, maxToolOutput, env.redact)
+}
+
+func (env environment) readPage(ctx context.Context, cwd, path, label string, offset, limit, budget int, redact func(string) string) ToolResult {
 	info, err := os.Stat(path)
 	if err != nil {
 		return fileError("read", label, err)
@@ -636,6 +656,9 @@ func (env environment) readPath(cwd, path, label string, offset, limit int) Tool
 		}
 		names := make([]string, 0, len(items))
 		for _, e := range items {
+			if err := ctx.Err(); err != nil {
+				return failure(err)
+			}
 			entry := filepath.Join(path, e.Name())
 			if env.protectedWorkspacePath(cwd, entry) {
 				continue
@@ -674,16 +697,17 @@ func (env environment) readPath(cwd, path, label string, offset, limit int) Tool
 	if result, handled := readMedia(r, info.Size(), label); handled {
 		return result
 	}
-	text, err := readText(r, offset, limit)
+	text, err := readText(ctx, r, offset, limit, budget, redact)
 	if err != nil {
 		return fileError("read", label, err)
 	}
 	return ToolResult{Content: text}
 }
 
-func readText(r io.Reader, offset, limit int) (string, error) {
-	const lineLimit = 2000
-	const readBudget = maxToolOutput - 1024
+func readText(ctx context.Context, r io.Reader, offset, limit, budget int, redact func(string) string) (string, error) {
+	// Leave room for line numbers and the next offset, including on a one-line page.
+	readBudget := min(maxToolOutput-1024, budget-96)
+	lineLimit := min(2000, max(utf8.UTFMax, readBudget-32))
 	offset = max(offset, 1)
 	if limit <= 0 {
 		limit = 2000
@@ -699,11 +723,12 @@ func readText(r io.Reader, offset, limit int) (string, error) {
 		line = bytes.TrimRight(line, "\r")
 		more := ""
 		if len(line) > lineLimit {
-			n := lineLimit
-			for n > 0 && line[n]&0xc0 == 0x80 {
-				n--
+			// A credential clipped first may no longer match the output redactor.
+			safe := redact(string(line))
+			line = []byte(safe)
+			if len(line) > lineLimit {
+				line, more = line[:utf8Cut(safe, lineLimit)], "… [line truncated]"
 			}
-			line, more = line[:n], "… [line truncated]"
 		}
 		if shown > 0 && out.Len()+len(line)+32 > readBudget {
 			outputDone = true
@@ -718,6 +743,9 @@ func readText(r io.Reader, offset, limit int) (string, error) {
 	newline := []byte{'\n'}
 	unterminated := false
 	for size := mediaProbeBytes; ; size = len(chunk) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		n, err := io.ReadFull(r, chunk[:size])
 		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 			return "", err
@@ -746,6 +774,11 @@ func readText(r io.Reader, offset, limit int) (string, error) {
 		}
 		if err != nil {
 			break
+		}
+		// Count the remaining lines only when the final chunk is already in hand.
+		if outputDone && (total >= offset+shown || unterminated) {
+			fmt.Fprintf(&out, "[showing lines %d-%d; continue with offset=%d]\n", offset, offset+shown-1, offset+shown)
+			return out.String(), nil
 		}
 	}
 	if unterminated {

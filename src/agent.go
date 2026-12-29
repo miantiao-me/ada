@@ -43,10 +43,12 @@ func effectiveContent(blocks []wire.Block) []wire.Block {
 }
 
 type historyBuilder struct {
-	messages  []wire.Message
-	pending   []string
-	additions []string
-	announced map[string]bool
+	messages      []wire.Message
+	pending       []pendingCall
+	searchHistory bool
+	reads         map[string]visibleRead
+	additions     []string
+	announced     map[string]bool
 }
 
 func (b *historyBuilder) flushPending() {
@@ -54,8 +56,8 @@ func (b *historyBuilder) flushPending() {
 		return
 	}
 	blocks := make([]wire.Block, 0, len(b.pending))
-	for _, id := range b.pending {
-		blocks = append(blocks, wire.Block{Type: "tool_result", ToolID: id, IsError: true,
+	for _, call := range b.pending {
+		blocks = append(blocks, wire.Block{Type: "tool_result", ToolID: call.id, IsError: true,
 			Content: "no result was recorded for this call (interrupted). The outcome is unknown. Verify side effects before retrying."})
 	}
 	b.pending = nil
@@ -87,25 +89,69 @@ func (b *historyBuilder) assistant(source string, blocks []wire.Block) {
 	b.messages = appendAssistant(b.messages, source, blocks)
 	for _, block := range blocks {
 		if block.Type == "tool_use" {
-			b.pending = append(b.pending, block.ID)
+			call := pendingCall{id: block.ID}
+			if block.Name == "read" && wire.Str(block.Input["path"]) != "" {
+				call.readKey = wire.JSON(block.Input)
+			}
+			b.pending = append(b.pending, call)
 		}
 	}
 }
 
-func (b *historyBuilder) toolResult(block wire.Block) {
-	index := slices.Index(b.pending, block.ToolID)
+type pendingCall struct {
+	id, readKey string
+}
+
+type visibleRead struct {
+	content, eventID string
+	older            bool
+}
+
+func (b *historyBuilder) toolResult(block wire.Block, eventID string, older bool) {
+	index := slices.IndexFunc(b.pending, func(call pendingCall) bool { return call.id == block.ToolID })
 	if index < 0 {
 		return
 	}
+	call := b.pending[index]
 	b.pending = slices.Delete(b.pending, index, index+1)
+	if eventID != "" && len(block.Images)+len(block.Attachments) == 0 {
+		block.Content = b.previewResult(call.readKey, block, eventID, older && b.searchHistory)
+	}
 	b.messages = appendUser(b.messages, block)
+}
+
+func (b *historyBuilder) previewResult(key string, block wire.Block, eventID string, older bool) string {
+	text := block.Content
+	if key != "" {
+		prev := b.reads[key]
+		switch {
+		case block.IsError || len(text) < 512 || !strings.HasSuffix(text, taintClose):
+			delete(b.reads, key)
+		case prev.older == older && prev.content == text:
+			note := "Same page as the earlier read of this range."
+			if b.searchHistory {
+				note += " history_search id=" + prev.eventID
+			}
+			return taint("read", note)
+		default:
+			b.reads[key] = visibleRead{text, eventID, older}
+		}
+	}
+	if older {
+		// Keep data inside its original frame and preserve saved paths and status notes.
+		open, body, close := splitTaint(text)
+		if close != "" && len(body) > 1024 {
+			return open + truncateMiddle(body, 448) + close + "\n[ada] history_search id=" + eventID
+		}
+	}
+	return text
 }
 
 func (b *historyBuilder) user(blocks []wire.Block) {
 	var prompt []wire.Block
 	for _, block := range blocks {
 		if block.Type == "tool_result" {
-			b.toolResult(block)
+			b.toolResult(block, "", false)
 		} else {
 			prompt = append(prompt, block)
 		}
@@ -117,7 +163,19 @@ func (b *historyBuilder) user(blocks []wire.Block) {
 }
 
 func history(path []Event) []wire.Message {
-	b := historyBuilder{messages: []wire.Message{}, announced: map[string]bool{}}
+	return buildHistory(path, true, 0)
+}
+
+func (s Scope) canUseTools(model ModelSpec) bool {
+	return !model.NoTools && (!s.codeOnly() || s.canOfferTool("codemode"))
+}
+
+func (s Scope) canSearchHistory(model ModelSpec) bool {
+	return s.canUseTools(model) && s.canOfferTool("history_search")
+}
+
+func buildHistory(path []Event, searchHistory bool, window int) []wire.Message {
+	b := historyBuilder{messages: []wire.Message{}, announced: map[string]bool{}, searchHistory: searchHistory, reads: map[string]visibleRead{}}
 	start, previous, summary := visibleContext(path)
 	if previous >= 0 {
 		if len(summary.Messages) != 0 {
@@ -137,25 +195,26 @@ func history(path []Event) []wire.Message {
 				}
 			}
 		} else {
-			if len(summary.References) > 0 {
+			if searchHistory && len(summary.References) > 0 {
 				summary.Summary += "\nOriginal user events (history_search by id): " + strings.Join(summary.References, ", ")
 			}
-			b.user([]wire.Block{compactedSummary(summary.Summary, summary.Users, summary.Files.Modified, summary.Files.Read)})
-			for _, e := range path[:start] {
-				if e.Kind == "tools_activated" {
-					b.additions = append(b.additions, storedToolActivations(e.Payload)...)
-				}
+			if searchHistory && len(summary.ToolReferences) > 0 {
+				summary.Summary += "\nTool results (history_search by id): " + strings.Join(summary.ToolReferences, ", ")
 			}
+			b.user([]wire.Block{compactedSummary(summary.Summary, summary.Users, summary.Files.Modified, summary.Files.Read)})
+			b.additions = carriedTools(path, start, previous)
 		}
 	}
-	// On recovery the claim precedes the missing results in storage. Put
-	// those results with their original calls before exposing the new prompt.
+	// Recovery claims and child progress can arrive before the pending results.
+	// Keep the results next to their calls before adding any intervening text.
 	var deferred []wire.Block
-	for _, e := range path[start:] {
+	reportLimit := 0
+	recent := recentHistoryStart(path[start:])
+	for i, e := range path[start:] {
 		switch e.Kind {
 		case "tool_result":
 			if result, ok := decodeStoredToolResult(e.Payload); ok && !result.Nested {
-				b.toolResult(result.message())
+				b.toolResult(result.message(), e.ID, i < recent)
 				if len(b.pending) == 0 && len(deferred) > 0 {
 					b.user(deferred)
 					deferred = nil
@@ -181,6 +240,7 @@ func history(path []Event) []wire.Message {
 				b.user(promptBlocks(v))
 			}
 		case "assistant":
+			reportLimit = 0
 			if len(deferred) > 0 {
 				b.user(deferred)
 				deferred = nil
@@ -191,7 +251,15 @@ func history(path []Event) []wire.Message {
 			source := wire.Str(v["src"])
 			b.assistant(source, decodeStoredBlocks([]byte(wire.JSON(v["content"]))))
 		case "agent_report":
-			b.user([]wire.Block{agentReportBlock(v)})
+			if searchHistory && reportLimit == 0 {
+				reportLimit = reportPreviewBytes(path[start+i:], window)
+			}
+			report := agentReportBlock(v, e.ID, reportLimit)
+			if len(b.pending) > 0 {
+				deferred = append(deferred, report)
+			} else {
+				b.user([]wire.Block{report})
+			}
 		}
 	}
 	b.user(deferred)
@@ -201,24 +269,32 @@ func history(path []Event) []wire.Message {
 }
 
 func (k *Kernel) systemPrompt(scope Scope) string {
+	text := k.basePrompt(scope)
+	if scope.Depth == 0 && !scope.reportTurn && scope.task != nil && len(scope.task.options.Schema) != 0 {
+		text += "\nYour final answer must contain only JSON matching this schema.\n" + string(scope.task.options.Schema)
+	}
+	return text
+}
+
+func (k *Kernel) basePrompt(scope Scope) string {
 	s := scope.promptScope()
 	depth := s.turnDepth()
 	var b strings.Builder
 	if depth == 0 && s.minimalPrompt && len(s.AllowedTools) == 0 {
 		return cmp.Or(s.Instructions, "You are Ada.")
 	}
+	mode := s.permissionMode()
+	canUseTools := s.canUseTools(modelSettings(s.Config, s.Config.Model))
 	if depth > 0 {
 		b.WriteString(instructions.Delegate)
-	} else if s.toolAllowed("write") && s.toolAllowed("edit") {
+	} else if canUseTools && mode != "read-only" && s.canOfferTool("write") && s.canOfferTool("edit") {
 		b.WriteString(instructions.Workspace)
 	} else {
 		b.WriteString(instructions.Assistant)
 	}
 	b.WriteString("\n\n" + taintPolicy)
-	if s.codeOnly() && s.toolAllowed("codemode") {
+	if canUseTools && s.codeOnly() {
 		b.WriteString("\n\n" + instructions.Code)
-	} else if s.toolAllowed("bash") && s.toolAllowed("tool_search") && s.toolAllowed("codemode") {
-		b.WriteString("\n\n" + instructions.Combined)
 	}
 
 	start := time.Now()
@@ -238,8 +314,8 @@ func (k *Kernel) systemPrompt(scope Scope) string {
 	}
 	fmt.Fprintf(&b, "\n\n<env>\ncwd: %s\nplatform: %s\ndate: %s\nsandbox: %s, network %s\n",
 		s.workspacePath(), platform, start.UTC().Format(time.DateOnly), sandbox, network)
-	if depth > 0 {
-		fmt.Fprintf(&b, "permissions: %s", s.permissionMode())
+	if depth > 0 || mode == "read-only" {
+		fmt.Fprintf(&b, "permissions: %s", mode)
 		if s.readOnlyShell() {
 			b.WriteString(" (shell commands run in an OS sandbox with no write access)")
 		}
@@ -272,7 +348,9 @@ func (k *Kernel) systemPrompt(scope Scope) string {
 		}
 	}
 	scope = scope.withPluginSnapshot()
-	s.Config.env.writeSkillPrompt(&b, s.workspacePath(), scope.skills())
+	if canUseTools && s.canOfferTool("read") {
+		s.Config.env.writeSkillPrompt(&b, s.workspacePath(), scope.skills())
+	}
 	if set := scope.pluginSnapshot; set != nil {
 		set.appendPrompts(&b)
 	}
@@ -282,7 +360,7 @@ func (k *Kernel) systemPrompt(scope Scope) string {
 	return b.String()
 }
 
-type promptInstructions struct{ Workspace, Delegate, Assistant, Code, Combined string }
+type promptInstructions struct{ Workspace, Delegate, Assistant, Code string }
 
 var builtinProfiles, instructions = func() ([]AgentProfile, promptInstructions) {
 	var cfg struct {

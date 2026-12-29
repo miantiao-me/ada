@@ -19,6 +19,25 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
+func TestDelegationKeepsOneCopyOfLongTask(t *testing.T) {
+	task := strings.Repeat("Check the sample. ", 40) + "Look for evidence."
+	for _, mode := range []string{"fresh", "fork"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := wire.JSON(wire.Object{"tool": "agent", "input": wire.Object{"task": task, "context": mode}}) + "\n" + `{"agent":"general","text":"Child done."}
+{"text":"Done."}`
+			k, dir := mockKernel(t, fixture, func(c *Config) { c.Titles = false; c.Model = "anthropic/claude-opus-5-5" })
+			_, requests := runProfile(t, k, dir, "coding")
+			if len(requests) != 3 {
+				t.Fatalf("got %d model calls", len(requests))
+			}
+			messages := wire.JSON(requests[1]["messages"])
+			if strings.Count(messages, task) != 1 || strings.Contains(messages, "Check the workspace.") != (mode == "fork") {
+				t.Fatalf("unexpected inherited context in %s", mode)
+			}
+		})
+	}
+}
+
 func TestTerminalAgentsListsTheEntireSession(t *testing.T) {
 	k, dir := mockKernel(t, "")
 	root := Session{ID: "s_root_fixture", CWD: dir}
@@ -692,6 +711,7 @@ ada.on("user_prompt", ({agent}) => agent === "auditor" ? {block:"unexpected fork
 	if !strings.HasPrefix(own, "You are now a forked sub-agent (auditor)") ||
 		!strings.Contains(own, "Your task:\n\n/compact") ||
 		!strings.Contains(own, "Instructions for this agent type:\nAgent-specific instruction.") ||
+		strings.Count(own, "Agent-specific instruction.") != 1 ||
 		!strings.Contains(own, "matching this JSON Schema:\ntrue") ||
 		wire.Obj(last[1])["content"] != "(handled by the parent agent; not visible to you)" {
 		t.Fatalf("fork task and sibling result = %v", last)

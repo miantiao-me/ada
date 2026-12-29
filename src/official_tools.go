@@ -90,7 +90,7 @@ func (s Scope) codeOnly() bool {
 	return s.Config.Plugins["builtin.codemode"].Options["only"] == true
 }
 
-func (s Scope) describeTool(t wire.Tool) wire.Tool {
+func (k *Kernel) describeTool(s Scope, t wire.Tool) wire.Tool {
 	args := wire.Object{"name": t.Name}
 	entry := official().byName[t.Name]
 	switch entry.Access.Context {
@@ -103,8 +103,19 @@ func (s Scope) describeTool(t wire.Tool) wire.Tool {
 		args["explicit"], args["profiles"] = s.Config.Subagents == "explicit", profiles
 	case "timeout":
 		args["timeout"] = s.Config.BashTimeout
+	case "skills":
+		if len(s.skills()) == 0 {
+			return t
+		}
+	case "discovery":
+		args["hints"] = k.discoveryHints(*s.promptScope())
 	case "isolate":
-		args["discovery"] = s.toolAllowed("tool_search")
+		args["discovery"] = s.canOfferTool("tool_search")
+		if s.codeOnly() && args["discovery"] == true {
+			inner := *s.promptScope()
+			inner.nested = true
+			args["hints"] = k.discoveryHints(inner)
+		}
 		args["memory"], args["duration"] = s.Config.CodemodeMemory, shortDuration(s.Config.CodemodeTimeout)
 	default:
 		return t

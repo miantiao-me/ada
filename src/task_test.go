@@ -169,7 +169,7 @@ func TestReadCacheTracksFileIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range 2 {
-			if r := scope.readFile(path, "data.txt", nil); !strings.Contains(r.Content, text) {
+			if r := scope.readFile(t.Context(), path, "data.txt", nil); !strings.Contains(r.Content, text) {
 				t.Fatal(r)
 			}
 		}
@@ -263,6 +263,7 @@ func TestTaskTreeLimits(t *testing.T) {
 func TestTaskChildTokenLimit(t *testing.T) {
 	k, dir := mockKernel(t, `{"tool":"agent","input":{"task":"Read something"}}
 {"agent":"general","tool":"read","input":{"path":"large.txt"}}
+{"agent":"general","tool":"read","input":{"path":"large.txt","offset":55}}
 {"agent":"general","tool":"write","input":{"path":"unexpected","content":"bad"}}
 {"agent":"general","text":"finished"}
 {"text":"finished"}`)
@@ -277,6 +278,46 @@ func TestTaskChildTokenLimit(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "unexpected")); !os.IsNotExist(err) {
 		t.Fatal("child exceeded token budget", err)
+	}
+}
+
+func TestTaskSchemaSurvivesModelHooks(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"task":"inspect"}}
+{"agent":"general","text":"done"}
+{"text":"{}"}
+{"text":"{}"}`, func(c *Config) { c.Titles = false })
+	plugin := filepath.Join(dir, "model.js")
+	writeConfigFixture(t, plugin, `ada.on("before_model", () => ({}))`)
+	k.PluginPaths = []string{plugin}
+	k.llm.record = filepath.Join(dir, "requests.jsonl")
+	session, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const schema = `{"type":"object","title":"RootReport"}`
+	for _, profile := range []string{"coding", "tiny"} {
+		r, err := k.Prompt(t.Context(), session.ID, Prompt{Text: "Inspect.", Mode: "yolo", Task: TaskOptions{Profile: profile, Schema: json.RawMessage(schema)}})
+		if err != nil || r.Text != "{}" {
+			t.Fatal(r, err)
+		}
+	}
+	data, err := os.ReadFile(k.llm.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected four model requests, got %d", len(lines))
+	}
+	for i, line := range lines {
+		system := wire.JSON(wire.Parse(line)["system"])
+		want := 1
+		if i == 1 {
+			want = 0 // The child has its own report format.
+		}
+		if strings.Count(system, "RootReport") != want {
+			t.Errorf("request %d: %s", i, system)
+		}
 	}
 }
 
@@ -475,6 +516,13 @@ func TestCompactionCarriesUserCorrectionsAndIDs(t *testing.T) {
 	if strings.Join(next.Users, ",") != "first,corrected" || strings.Join(next.References, ",") != "original,change" {
 		t.Fatal(next)
 	}
+	path := []Event{{Kind: "compaction", Payload: json.RawMessage(wire.JSON(next))}}
+	for _, available := range []bool{true, false} {
+		text := buildHistory(path, available, 0)[0].Content[0].Text
+		if !strings.Contains(text, "corrected") || strings.Contains(text, "history_search by id") != available {
+			t.Fatal(text)
+		}
+	}
 }
 
 func TestWaitSurvivesUndeliveredInput(t *testing.T) {
@@ -521,5 +569,46 @@ func TestReadOnlyHostLimitsLiveMode(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "limited.txt")); !os.IsNotExist(err) {
 		t.Fatal("a live mode relaxed the host's read-only policy")
+	}
+}
+
+func TestFallbackRefreshesToolInstructions(t *testing.T) {
+	k, dir := mockKernel(t, `{"status":503,"error":"busy"}
+{"text":"Done."}`, func(c *Config) {
+		c.Model, c.Titles = "fixture/main", false
+		c.Routes.Fallback = []string{"fixture/text"}
+		c.Providers = map[string]Provider{"fixture": {API: "anthropic-messages", BaseURL: "http://127.0.0.1:9", Models: map[string]ModelSpec{"main": {Context: 64000}, "text": {NoTools: true, Context: 8192}}}}
+	})
+	_, requests := runProfile(t, k, dir, "coding")
+	if len(requests) != 2 || !strings.Contains(wire.JSON(requests[0]["system"]), "edit/write") || strings.Contains(wire.JSON(requests[1]["system"]), "edit/write") || len(advertised(requests[1])) != 0 {
+		t.Fatal("fallback retained tool instructions for a model without tools")
+	}
+}
+
+func TestCompactionOmitsFinalAnswerSchema(t *testing.T) {
+	k, dir := mockKernel(t, `{"text":"Summary."}
+{"text":"{}"}`, func(c *Config) { c.Titles = false; c.CompactThreshold = 11000; c.Model = "anthropic/claude-opus-5-5" })
+	k.llm.record = filepath.Join(dir, "requests.jsonl")
+	session, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = k.Store.Append(t.Context(), session.ID, "user", wire.Object{"text": "Earlier."}, 0, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = k.Store.Append(t.Context(), session.ID, "assistant", wire.Object{"content": []wire.Block{{Type: "text", Text: "Done."}}}, 11000, 20, false); err != nil {
+		t.Fatal(err)
+	}
+	_, err = k.Prompt(t.Context(), session.ID, Prompt{Text: "Review.", Task: TaskOptions{Schema: json.RawMessage(`{"type":"object","title":"FinalOnly"}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(k.llm.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 || strings.Contains(lines[0], "FinalOnly") || strings.Count(lines[1], "FinalOnly") != 1 {
+		t.Fatal("schema should only constrain the final answer")
 	}
 }

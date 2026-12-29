@@ -657,3 +657,20 @@ func TestStopHookFeedbackMergesWithThePreviousUserMessage(t *testing.T) {
 	}
 	t.Fatal("turn did not record the stop hook feedback")
 }
+
+func TestBeforeToolDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell")
+	}
+	k, dir := mockKernel(t, `{"tool":"write","input":{"path":"blocked","content":"unexpected"}}
+{"text":"Done."}`, func(c *Config) {
+		c.Hooks = ShellHooks{"before_tool": {{Command: "sleep 3; exit 2", Timeout: 150}}}
+	})
+	_, requests := runProfile(t, k, dir, "coding")
+	if _, err := os.Stat(filepath.Join(dir, "blocked")); !os.IsNotExist(err) {
+		t.Fatal("tool ran after its policy hook timed out", err)
+	}
+	if !strings.Contains(wire.JSON(requests[len(requests)-1]["messages"]), "timed out") {
+		t.Fatal("model did not receive the timeout reason")
+	}
+}

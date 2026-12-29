@@ -7,10 +7,11 @@ register(
   ({ code }) => ({ op: 'js.evaluate', code })
 )
 
-function describe(tool, { memory, duration, discovery }) {
+function describe(tool, { memory, duration, discovery, hints }) {
   if (discovery)
     tool.description +=
-      ' Use await codemode.search(query, limit) for names and descriptions, then await codemode.describe(name) for input_schema. Search includes MCP and plugin tools. Both count as calls.'
+      ' Use await codemode.search(query, limit) for names and descriptions, then await codemode.describe(name) for input_schema. Both count as calls.'
+  if (hints) tool.description += discoveryHints(hints)
 
   tool.description +=
     ' No fs/net access. Limit ' +

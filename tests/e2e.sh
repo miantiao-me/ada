@@ -1609,11 +1609,13 @@ W="$T/wctx"; mkdir -p "$W/.ada"
 cat > "$W/.ada/config.json" <<'EOF'
 {"titles": false, "providers": {"fx": {"api": "anthropic-messages", "base_url": "http://127.0.0.1:9", "models": {"tiny": {"context": 12000, "max_output": 4000}}}}}
 EOF
-mock cw <<'EOF'
-{"tool":"bash","input":{"command":"seq 1 6000"}}
-{"text":"SUMMARY: listed numbers."}
-{"text":"Done in a small window."}
-EOF
+# A long assistant turn exceeds the window even with a bounded shell preview.
+python3 - <<'PY' | mock cw
+import json
+print(json.dumps({"text": "Counting. " * 2600, "tool": "bash", "input": {"command": "seq 1 6000"}}))
+print('{"text":"SUMMARY: listed numbers."}')
+print('{"text":"Done in a small window."}')
+PY
 SCRIPT=cw; out=$(run "$W" --yolo -m fx/tiny -p "count to six thousand" 2>&1); rc=$?
 python3 - "$T/cw.rec" <<'EOF' && ok "compaction follows the model's context window (condensed transcript)" || bad "window compaction" "$out"
 import json, sys
@@ -1771,7 +1773,7 @@ import json, sys, os, re
 r = [json.loads(l) for l in open(sys.argv[1])]
 result = next(b for b in r[1]["messages"][-1]["content"] if b["type"] == "tool_result")
 res = result["content"]
-assert len(res) < 20000, len(res)
+assert 7 * 1024 < len(res.encode()) <= 8 * 1024, len(res.encode())
 assert "\n1\n" in res and "30000\n[exit code 0]" in res and "lines (" in res and "not shown" in res, res[-400:]
 path = res.split("The full output is saved at ")[1].split(";")[0]
 assert path.startswith(sys.argv[2]) and os.path.exists(path), path
@@ -3535,21 +3537,24 @@ w=pathlib.Path(sys.argv[1])
 EOF
 mock fread <<'EOF'
 {"tools":[{"name":"read","input":{"path":"short.txt","offset":2,"limit":1}},{"name":"read","input":{"path":"long.txt","offset":2}},{"name":"read","input":{"path":"long.txt","limit":1}},{"name":"read","input":{"path":"empty.txt"}},{"name":"read","input":{}},{"name":"read","input":{"path":"short.txt","offset":9223372036854775808,"limit":1}},{"name":"read","input":{"path":"carriage.txt"}}]}
+{"tool":"read","input":{"path":"carriage.txt","offset":2}}
 {"text":"Read."}
 EOF
 SCRIPT=fread; out=$(run "$W" --yolo -p "read file ranges" 2>&1)
 python3 - "$T/fread.rec" <<'EOF' && ok "read paginates beyond 12 MiB and clips long lines" || bad "streaming reads" "$out"
 import json,sys
-req=json.loads(open(sys.argv[1]).read().splitlines()[1])
+req=json.loads(open(sys.argv[1]).read().splitlines()[-1])
 rs=[b for m in req["messages"] for b in m["content"] if b["type"]=="tool_result"]
 def text(i):
     return rs[i]["content"].split("\n",1)[1].rsplit("\n</untrusted-data>",1)[0]
 assert text(0)=="     2\tsecond\n[showing lines 2-2 of 3; continue with offset=3]\n"
 assert text(1)=="     2\tlast line\n"
+assert sum(len(b["content"].encode()) for b in rs[:7]) <= 16 * 1024
 assert text(2)=="     1\t"+"x"*2000+"… [line truncated]\n[showing lines 1-1 of 2; continue with offset=2]\n"
 assert text(3)=="[empty file]\n" and text(4)=="path is required"
 assert text(5)=="     1\tfirst\n[showing lines 1-1 of 3; continue with offset=2]\n"
-assert text(6)=="     1\t"+"x"*1999+"\r… [line truncated]\n     2\t"+"y"*1999+"\n"
+assert text(6)=="     1\t"+"x"*1999+"\r… [line truncated]\n[showing lines 1-1 of 2; continue with offset=2]\n"
+assert text(7)=="     2\t"+"y"*1999+"\n"
 EOF
 
 section "Harness · rewind restores files"
@@ -4071,8 +4076,8 @@ import json,sys
 m=json.loads(open(sys.argv[1]).read().splitlines()[1])["messages"][-1]
 res=[b for b in m["content"] if b["type"]=="tool_result"]
 assert any(x["type"]=="image" for x in res[1]["content"]), res[1]
-assert "characters 0-1000 of 100000; call web_fetch again with start" in res[3]["content"], res[3]["content"][-200:]
-assert "characters 1000-2000 of 100000" in res[4]["content"], res[4]["content"][-200:]
+assert "bytes 0-1000 of 100000, next start=1000" in res[3]["content"], res[3]["content"][-200:]
+assert "bytes 1000-2000 of 100000, next start=2000" in res[4]["content"], res[4]["content"][-200:]
 assert "<title>Fixture Page</title>" in res[5]["content"], res[5]
 assert any(x["type"]=="document" for x in res[6]["content"]), res[6]
 EOF
