@@ -35,7 +35,7 @@ func TestWindowsVolumeRelativeFileLookup(t *testing.T) {
 	volume := filepath.VolumeName(cwd)
 	env := environment(nil)
 	for _, path := range []string{strings.TrimPrefix(note, volume), volume + "Note.txt"} {
-		resolved, err := env.resolveFileToolPath(cwd, path, "read")
+		resolved, err := env.resolveFileToolPath(cwd, path, "fs.read")
 		if err != nil {
 			t.Fatalf("resolve %q: %v", path, err)
 		}

@@ -582,7 +582,7 @@ func builtinTool(name string) bool {
 }
 
 func isMCPResourceTool(name string) bool {
-	return name == "list_mcp_resources" || name == "read_mcp_resource"
+	return official().byName[name].Group == "mcp"
 }
 
 func (k *Kernel) plugin(s Scope, name string) *plane.Isolate {

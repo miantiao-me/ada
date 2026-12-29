@@ -20,6 +20,7 @@ import (
 type Registered struct {
 	Tool     wire.Tool
 	Deferred bool
+	Files    string
 	fn       moejs.Value
 }
 
@@ -462,12 +463,22 @@ func (v *Isolate) InitPlugin(name, source string, config PluginConfig, secretNam
 			if schema == nil {
 				schema = wire.Object{"type": "object", "properties": wire.Object{}}
 			}
+			// Only scheduling hints cross this boundary. Permissions and replay stay host-owned.
+			files := wire.Str(wire.Obj(spec["access"])["files"])
+			switch files {
+			case "", "read", "write", "workspace":
+			default:
+				return undefined, errors.New("registerTool: access.files must be read, write or workspace")
+			}
 			v.metadata.Lock()
 			defer v.metadata.Unlock()
 			if _, exists := v.tools[name]; exists || config.ReserveTool != nil && !config.ReserveTool(name) {
 				return undefined, fmt.Errorf("tool %q is already registered", name)
 			}
-			v.tools[name] = Registered{wire.Tool{Name: name, Description: wire.Str(spec["description"]), Schema: schema}, spec["deferred"] == true, callback}
+			v.tools[name] = Registered{
+				Tool:     wire.Tool{Name: name, Description: wire.Str(spec["description"]), Schema: schema},
+				Deferred: spec["deferred"] == true, Files: files, fn: callback,
+			}
 		case "hook":
 			name := wire.Str(spec["hook"])
 			switch name {

@@ -128,11 +128,11 @@ func planOperation(b wire.Block, timeout int) (string, wire.Object, error) {
 	return op, args, nil
 }
 
-func applyEdit(before []byte, label, old, replacement string, all bool) ([]byte, string, error) {
+func (t toolRegistration) applyEdit(before []byte, label, old, replacement string, all bool) ([]byte, string, error) {
 	if !utf8.Valid(before) {
 		return nil, "", errors.New("cannot edit a non-UTF-8 file")
 	}
-	raw, err := official().byName["edit"].module.Call("fs.transform", wire.JSON(wire.Object{
+	raw, err := t.module.Call("fs.transform", wire.JSON(wire.Object{
 		"before": string(before), "path": label, "old_string": old, "new_string": replacement, "replace_all": all,
 	}))
 	if err != nil {

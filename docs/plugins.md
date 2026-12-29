@@ -50,6 +50,8 @@ ada.registerCommand({ name: "brief", prompt: "Summarize $1 in three bullets." })
 
 Use `--no-plugins` to skip external scripts. `/reload` stops old timers and model calls, then reloads scripts. Existing sub-agents can finish.
 
+If a tool reads or writes the file in `input.path`, declare `access: { files: "read" }` or `access: { files: "write" }` in `ada.registerTool`. Ada orders conflicting calls in the same batch. Use `files: "workspace"` for a tool that reads across the workspace. These hints only affect scheduling. Each nested tool call still needs permission.
+
 Plugins and [Codemode](codemode.md) run on MoeJS. Use `try`/`finally` for cleanup and pass large IDs as strings. Numbers beyond `Number.MAX_SAFE_INTEGER` can lose digits and `JSON.rawJSON` is unavailable. Error messages and stack locations follow MoeJS.
 
 ## Settings

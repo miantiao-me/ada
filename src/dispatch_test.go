@@ -733,6 +733,44 @@ func TestToolBatchUsesThePathsRewrittenByHooks(t *testing.T) {
 	}
 }
 
+func TestPluginFileAccessOrdersNestedCalls(t *testing.T) {
+	k, dir := mockKernel(t, `{"tools":[{"name":"inspect_file","input":{"path":"shared.txt"}},{"name":"write","input":{"path":"shared.txt","content":"second"}},{"name":"inspect_file","input":{"path":"shared.txt"}}]}
+{"text":"done"}
+`)
+	plugin := filepath.Join(dir, "inspect.js")
+	writeConfigFixture(t, plugin, `
+ada.registerTool({name:"inspect_file", access:{files:"read"}}, async ({path}, {session_id}) => {
+  await new Promise(resolve => setTimeout(resolve, 50));
+  return ada.tools.call("read", {path}, {session_id});
+});
+`)
+	k.PluginPaths = []string{plugin}
+	writeConfigFixture(t, filepath.Join(dir, "shared.txt"), "first")
+	session, err := k.NewSession("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := k.Prompt(t.Context(), session.ID, Prompt{Text: "Read and update", Mode: "yolo"}); err != nil || result.Stop != "end_turn" {
+		t.Fatalf("turn: %v, %v", result, err)
+	}
+	events, err := k.Store.Events(session.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads []string
+	for _, event := range events {
+		if event.Kind == "tool_result" {
+			value := wire.Parse(string(event.Payload))
+			if value["name"] == "inspect_file" {
+				reads = append(reads, wire.Str(value["content"]))
+			}
+		}
+	}
+	if len(reads) != 2 || !strings.Contains(reads[0], "first") || !strings.Contains(reads[1], "second") {
+		t.Fatalf("plugin reads = %q", reads)
+	}
+}
+
 func TestPluginToolCanReleaseAWaitingWriteInTheSameBatch(t *testing.T) {
 	k, dir := mockKernel(t, `{"tools":[{"name":"write","input":{"path":"shared.txt","content":"updated"}},{"name":"release_write","input":{}},{"name":"read","input":{"path":"shared.txt"}}]}
 {"text":"done"}

@@ -115,7 +115,7 @@ func TestUserPluginCannotBypassProfileByOmittingSession(t *testing.T) {
 		c.Plugins = map[string]PluginConfig{"fixture": {Enabled: new(true)}}
 	})
 	writeConfigFixture(t, filepath.Join(dir, ".ada", "plugins", "fixture.js"), `
-ada.registerTool({name:"probe"},async () => { await Promise.resolve(); return ada.tools.call("read",{path:"model.jsonl"}); });
+ada.registerTool({name:"probe",access:{files:"read",policy:"read"}},async () => { await Promise.resolve(); return ada.tools.call("read",{path:"model.jsonl"}); });
 `)
 	_, requests := runProfile(t, k, dir, "tiny")
 	if len(requests) != 2 || !slices.Equal(advertised(requests[0]), []string{"probe"}) || !strings.Contains(wire.JSON(requests[1]["messages"]), "not available") {

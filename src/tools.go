@@ -173,9 +173,9 @@ func (k *Kernel) hostOperation(ctx context.Context, s Scope, b wire.Block, op st
 		if p == "" && op == "fs.read" {
 			return failure(errors.New("path is required"))
 		}
-		path, err := s.Config.env.resolveFileToolPath(s.Session.CWD, p, b.Name)
+		path, err := s.Config.env.resolveFileToolPath(s.Session.CWD, p, op)
 		if op != "fs.read" {
-			return k.changeFile(ctx, s, b, path, err)
+			return k.changeFile(ctx, s, b, op, path, err)
 		}
 		if err != nil {
 			return failure(err)
@@ -283,13 +283,13 @@ type fileToolPath struct {
 	recorded string
 }
 
-func (env environment) resolveFileToolPath(cwd, label, tool string) (fileToolPath, error) {
+func (env environment) resolveFileToolPath(cwd, label, op string) (fileToolPath, error) {
 	path, err := env.resolvePath(cwd, label)
 	if err == nil {
 		return fileToolPath{resolved: path, recorded: path}, nil
 	}
 	if link, ok := errors.AsType[danglingSymlinkError](err); ok {
-		if tool != "write" {
+		if op != "fs.write" {
 			return fileToolPath{}, FileError("read", label, os.ErrNotExist)
 		}
 		if link.hasChild {
@@ -307,14 +307,14 @@ func (env environment) resolveFileToolPath(cwd, label, tool string) (fileToolPat
 		// Ada records a dangling alias even when the write creates its target.
 		return fileToolPath{resolved: path, recorded: alias}, nil
 	}
-	if tool == "write" {
+	if op == "fs.write" {
 		if errors.Is(err, syscall.ENOTDIR) {
 			return fileToolPath{}, fileParentError(label, err)
 		}
 		return fileToolPath{}, FileError("write", label, err)
 	}
 	// Ada's macOS read stat reports an invalid path component as missing.
-	if tool == "read" && runtime.GOOS == "darwin" && errors.Is(err, syscall.ENOTDIR) {
+	if op == "fs.read" && runtime.GOOS == "darwin" && errors.Is(err, syscall.ENOTDIR) {
 		err = os.ErrNotExist
 	}
 	return fileToolPath{}, FileError("read", label, err)
@@ -373,10 +373,10 @@ func (env environment) fileApprovalPath(cwd, label string) string {
 	return path
 }
 
-func (k *Kernel) changeFile(ctx context.Context, s Scope, b wire.Block, file fileToolPath, pathErr error) ToolResult {
+func (k *Kernel) changeFile(ctx context.Context, s Scope, b wire.Block, op string, file fileToolPath, pathErr error) ToolResult {
 	a := b.Input
 	label := wire.Str(a["path"])
-	editing := b.Name == "edit"
+	editing := op == "fs.transform"
 	path := file.resolved
 	if pathErr != nil {
 		path = s.Config.env.fileApprovalPath(s.Session.CWD, label)
@@ -407,7 +407,7 @@ func (k *Kernel) changeFile(ctx context.Context, s Scope, b wire.Block, file fil
 		case fileErr != nil:
 			prepareErr = fileErr
 		case editing:
-			after, message, prepareErr = applyEdit(before, label, wire.Str(a["old_string"]), wire.Str(a["new_string"]), a["replace_all"] == true)
+			after, message, prepareErr = official().byName[b.Name].applyEdit(before, label, wire.Str(a["old_string"]), wire.Str(a["new_string"]), a["replace_all"] == true)
 		}
 	}
 
@@ -464,7 +464,7 @@ func (k *Kernel) changeFile(ctx context.Context, s Scope, b wire.Block, file fil
 	if err := ctx.Err(); err != nil {
 		return failure(err)
 	}
-	if current, err := s.Config.env.resolveFileToolPath(s.Session.CWD, label, b.Name); err != nil || current != file {
+	if current, err := s.Config.env.resolveFileToolPath(s.Session.CWD, label, op); err != nil || current != file {
 		return failure(errors.New("target changed before update"))
 	}
 	current, err := os.Stat(path)

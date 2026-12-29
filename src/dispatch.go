@@ -44,36 +44,46 @@ func (a toolAccess) touches(other toolAccess) bool {
 }
 
 func (k *Kernel) accessOf(s Scope, b wire.Block) toolAccess {
-	access := toolAccess{}
-	if k.plugin(s, b.Name) != nil {
-		return access
+	if plugin := k.plugin(s, b.Name); plugin != nil {
+		tool, _ := plugin.Tool(b.Name)
+		return s.fileAccess(b, tool.Files)
 	}
 	meta, known := official().byName[b.Name]
 	if !known {
 		if server, _, ok := splitMCPName(b.Name); ok {
-			access.key = "mcp:" + server
+			return toolAccess{key: "mcp:" + server}
 		}
-		return access
+		return toolAccess{}
 	}
 	spec := meta.Access
-	switch spec.Files {
+	access := s.fileAccess(b, spec.Files)
+	if spec.Key != "" {
+		if id := wire.Str(b.Input[spec.Field]); id != "" {
+			access.key = spec.Key + ":" + id
+		}
+	}
+	return access
+}
+
+func (s Scope) fileAccess(b wire.Block, files string) toolAccess {
+	var access toolAccess
+	switch files {
 	case "read", "write":
 		access.files = accessRead
-		if spec.Files == "write" {
+		if files == "write" {
 			access.files = accessWrite
 		}
-		file, _ := s.Config.env.resolveFileToolPath(s.Session.CWD, wire.Str(b.Input["path"]), b.Name)
+		label := wire.Str(b.Input["path"])
+		if label == "" {
+			return access
+		}
+		file, _ := s.Config.env.resolveFileToolPath(s.Session.CWD, label, "fs."+files)
 		access.path = file.resolved
 		if access.path != "" {
 			access.info, _ = os.Stat(access.path)
 		}
 	case "workspace":
 		access.files = accessWorkspace
-	}
-	if spec.Key != "" {
-		if id := wire.Str(b.Input[spec.Field]); id != "" {
-			access.key = spec.Key + ":" + id
-		}
 	}
 	return access
 }
