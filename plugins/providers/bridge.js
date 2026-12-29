@@ -93,6 +93,8 @@ function finish(stream) {
   return { result, args, done, started, failure }
 }
 function invoke(op, raw) {
+  if (op === 'badRequest')
+    return JSON.stringify(typeof badRequest === 'function' ? badRequest(JSON.parse(raw)) : {})
   if (op === 'encode') {
     const r = JSON.parse(raw)
     r.Tools ||= []

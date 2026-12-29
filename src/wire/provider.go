@@ -24,6 +24,24 @@ type HTTPPlan struct {
 	Body                         Object
 }
 
+type BadRequest struct {
+	Missing, UnsupportedOutputLimit bool
+}
+
+// An unrecognized rejection must keep the original HTTP error and never trigger a retry.
+func ClassifyBadRequest(api, message, code, param string) BadRequest {
+	vm, err := plugins.Lookup(api).New()
+	if err != nil {
+		return BadRequest{}
+	}
+	raw, err := vm.Call("badRequest", JSON(Object{"message": message, "code": code, "param": param}))
+	var result BadRequest
+	if err != nil || json.Unmarshal([]byte(raw), &result) != nil {
+		return BadRequest{}
+	}
+	return result
+}
+
 // JS numbers cannot represent arbitrary external identifiers. During protocol
 // conversion keep large literals as unique references and restore only those.
 var longNumber = regexp.MustCompile("[0-9]{16}")

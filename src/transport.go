@@ -278,15 +278,18 @@ func readModelResponse(res *http.Response, kind, provider, key string, subscribe
 	detail, fields := modelErrorMessage(b, raw)
 	diagnostic := firstLine(strings.Trim(detail, " \t\r\n"), 400)
 	contextOverflow := overflowMessage(status, raw) || overflowMessage(status, diagnostic)
-	if key != "" {
-		detail = strings.ReplaceAll(detail, key, "[REDACTED]")
+	redact := func(value string) string {
+		if key == "" {
+			return value
+		}
+		return strings.ReplaceAll(value, key, "[REDACTED]")
 	}
+	detail = redact(detail)
 	problem := &modelHTTPError{status: status, detail: firstLine(strings.Trim(detail, " \t\r\n"), 400), overflow: contextOverflow}
-	if subscribed && kind == "responses" && status == http.StatusBadRequest {
-		parameter, explicit := strings.CutPrefix(strings.ToLower(strings.TrimSpace(detail)), "unsupported parameter:")
-		unsupportedOutputLimit := fields["code"] == "unsupported_parameter" && fields["param"] == "max_output_tokens"
-		problem.unsupportedOutputLimit = unsupportedOutputLimit || explicit && strings.Trim(parameter, " \t\"'.") == "max_output_tokens"
-		problem.modelNotFound = fields["code"] == "model_not_found"
+	if subscribed && status == http.StatusBadRequest {
+		rejection := wire.ClassifyBadRequest(kind, detail, redact(wire.Str(fields["code"])), redact(wire.Str(fields["param"])))
+		problem.unsupportedOutputLimit = rejection.UnsupportedOutputLimit
+		problem.modelNotFound = rejection.Missing
 	}
 	if subscribed && status == http.StatusTooManyRequests && subscriptions[provider].Quota != "" && strings.Contains(raw, subscriptions[provider].Quota) {
 		problem.detail += " (your " + SubscriptionLabel(provider) + " plan's usage limit; `ada usage` shows when it resets)"
