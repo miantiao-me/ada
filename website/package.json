@@ -21,6 +21,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "arktype": "3.0.11",
     "comark": "^0.11.0",
     "fumadocs-mdx": "^16.1.7",
     "shiki": "^4.8.2",
