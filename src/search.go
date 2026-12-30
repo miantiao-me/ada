@@ -47,10 +47,19 @@ func searchLabel(cwd, path string) string {
 	return filepath.ToSlash(path)
 }
 
-func sortSearchFiles(files []searchFile) {
-	slices.SortFunc(files, func(a, b searchFile) int {
-		return cmp.Or(b.info.ModTime().Compare(a.info.ModTime()), strings.Compare(a.label, b.label))
-	})
+func compareSearchFiles(a, b searchFile) int {
+	return cmp.Or(b.info.ModTime().Compare(a.info.ModTime()), strings.Compare(a.label, b.label))
+}
+
+func keepGlobFile(files []searchFile, file searchFile) []searchFile {
+	if len(files) == searchLimit {
+		if compareSearchFiles(file, files[searchLimit-1]) >= 0 {
+			return files
+		}
+		files = files[:searchLimit-1]
+	}
+	i, _ := slices.BinarySearchFunc(files, file, compareSearchFiles)
+	return slices.Insert(files, i, file)
 }
 
 func searchNote(skipped int) string {
@@ -202,10 +211,12 @@ func globTool(ctx context.Context, s Scope, root string, input wire.Object) Tool
 		return searchError("glob", input, errors.New("NotDir"))
 	}
 	var files []searchFile
+	total := 0
 	skipped, err := walkSearch(ctx, s, start, "glob", func(path string) bool {
 		return doublestar.MatchUnvalidated(pattern, path)
 	}, func(file searchFile) bool {
-		files = append(files, file)
+		total++
+		files = keepGlobFile(files, file)
 		return true
 	})
 	if err != nil {
@@ -215,13 +226,12 @@ func globTool(ctx context.Context, s Scope, root string, input wire.Object) Tool
 	if len(files) == 0 {
 		return searchEmpty("No files found", note)
 	}
-	sortSearchFiles(files)
 	var out strings.Builder
-	for _, file := range files[:min(len(files), searchLimit)] {
+	for _, file := range files {
 		out.WriteString(file.label + "\n")
 	}
-	if len(files) > searchLimit {
-		fmt.Fprintf(&out, "[%d more files; narrow the pattern]\n", len(files)-searchLimit)
+	if total > searchLimit {
+		fmt.Fprintf(&out, "[%d more files; narrow the pattern]\n", total-searchLimit)
 	}
 	out.WriteString(note)
 	return ToolResult{Content: out.String()}
@@ -412,7 +422,7 @@ func grepTool(ctx context.Context, s Scope, root string, input wire.Object) Tool
 		return searchEmpty("No matches found", note)
 	}
 	if mode == "files_with_matches" {
-		sortSearchFiles(files)
+		slices.SortFunc(files, compareSearchFiles)
 		for _, file := range files {
 			out.line("%s", file.label)
 			if out.truncated {
