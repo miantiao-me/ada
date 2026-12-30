@@ -13,7 +13,7 @@ import (
 )
 
 func TestTaskPromptJSON(t *testing.T) {
-	p := Prompt{Text: "review", Task: TaskOptions{MaxSteps: 3}, OnTask: func(string) {}}
+	p := Prompt{Text: "review", Task: TaskOptions{MaxSteps: 3}, OnTask: func(string) {}, OnSteer: func(string) {}}
 	data, err := json.Marshal(p)
 	if err != nil {
 		t.Fatal(err)
@@ -384,22 +384,27 @@ func TestSteeringPromptHook(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r, err := k.Prompt(t.Context(), session.ID, Prompt{Text: "first", Emit: func(u Update) {
+			var applied []string
+			p := Prompt{Text: "first", OnSteer: func(text string) { applied = append(applied, text) }}
+			p.Emit = func(u Update) {
 				if u.Kind == "text" && u.Text == "first" {
 					if err := k.Steer(session.ID, note); err != nil {
 						t.Error(err)
 					}
+				} else if u.Kind == "text" && u.Text == "next" && len(applied) != 1 {
+					t.Error("next response started before guidance was acknowledged")
 				}
-			}})
+			}
+			r, err := k.Prompt(t.Context(), session.ID, p)
 			data, readErr := os.ReadFile(k.llm.record)
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
 			if note == "blocked" {
-				if err == nil || !strings.Contains(r.Error, "declined") || strings.Count(string(data), "\n") != 1 {
+				if len(applied) != 0 || err == nil || !strings.Contains(r.Error, "declined") || strings.Count(string(data), "\n") != 1 {
 					t.Fatal(r, err)
 				}
-			} else if err != nil || !strings.Contains(string(data), "context-allowed") {
+			} else if len(applied) != 1 || applied[0] != note || err != nil || !strings.Contains(string(data), "context-allowed") {
 				t.Fatal(r, err)
 			}
 		})

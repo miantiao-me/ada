@@ -69,6 +69,7 @@ type Prompt struct {
 	Task        TaskOptions     `json:"task,omitzero"`
 	Recover     bool            `json:"recover,omitempty"`
 	OnTask      func(string)    `json:"-"`
+	OnSteer     func(string)    `json:"-"` // Redacted guidance after the prompt hooks accept it.
 	host        *hostTools
 	claim       *recoveryClaim
 	run         *taskRun
@@ -316,7 +317,7 @@ func (k *Kernel) startConfigured(ctx context.Context, store *Store, session Sess
 	if !reportTurn {
 		activity.task = p.run
 		if activity.task == nil {
-			activity.task = &taskRun{phase: "queued", notify: p.OnTask}
+			activity.task = p.newTaskRun()
 		}
 		activity.scope.task = activity.task
 	}
@@ -694,7 +695,7 @@ func (k *Kernel) Prompt(ctx context.Context, id string, p Prompt) (Result, error
 			k.mu.Unlock()
 		}()
 	}
-	p.run = &taskRun{phase: "queued", notify: p.OnTask}
+	p.run = p.newTaskRun()
 	results, err := k.Start(ctx, id, p)
 	if err != nil {
 		return Result{}, err

@@ -107,6 +107,11 @@ type taskRun struct {
 	interrupt            context.CancelFunc
 	sealed               bool
 	notify               func(string)
+	onSteer              func(string)
+}
+
+func (p *Prompt) newTaskRun() *taskRun {
+	return &taskRun{phase: "queued", notify: p.OnTask, onSteer: p.OnSteer}
 }
 
 func (t *taskRun) transition(phase string) {
@@ -264,6 +269,10 @@ func (t *taskRun) modelContext(ctx context.Context) (context.Context, func()) {
 	t.mu.Unlock()
 	return c, func() { t.mu.Lock(); t.interrupt = nil; t.mu.Unlock(); cancel() }
 }
+
+// ErrNoActiveTask means the session can no longer take input for this turn.
+var ErrNoActiveTask = errors.New("session has no active task")
+
 func (k *Kernel) Steer(id, text string) error {
 	_, err := k.control(id, "_ada/steer", text, "")
 	return err
@@ -279,12 +288,12 @@ func (k *Kernel) control(id, op, text, key string) (string, error) {
 	}
 	k.mu.Unlock()
 	if t == nil {
-		return "", errors.New("session has no active task")
+		return "", ErrNoActiveTask
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.sealed {
-		return "", errors.New("session has no active task accepting input")
+		return "", fmt.Errorf("%w accepting input", ErrNoActiveTask)
 	}
 	if op == "_ada/withdraw" {
 		for i, m := range t.pending {
@@ -320,13 +329,17 @@ func (k *Kernel) applySteering(ctx context.Context, s Scope, final bool) (bool, 
 			s.task.restore(notes[i:])
 			return false, err
 		}
-		if _, err := k.Store.Append(ctx, s.Session.ID, "steer", wire.Object{"text": s.redact(note.Text), "message_id": note.ID, "from": "user", "follow_up": note.Follow}, 0, 0, false); err != nil {
+		text := s.redact(note.Text)
+		if _, err := k.Store.Append(ctx, s.Session.ID, "steer", wire.Object{"text": text, "message_id": note.ID, "from": "user", "follow_up": note.Follow}, 0, 0, false); err != nil {
 			s.task.restore(notes[i:])
 			return false, err
 		}
 		if err := k.appendHookContext(ctx, s, "user_prompt", contextText); err != nil {
 			s.task.restore(notes[i+1:])
 			return false, err
+		}
+		if s.task.onSteer != nil {
+			s.task.onSteer(text)
 		}
 	}
 	return len(notes) > 0, nil
