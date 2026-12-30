@@ -161,7 +161,8 @@ try:
             assert marker in display, display
             assert b"\x1b]7501;state=idle:app=ada\x1b\\" in display and b"\x1b]7577;" not in display
             display.clear()
-            os.write(master, "测你哈\x7f\x7f试\r".encode())
+            # Backspace a combining accent, then move past and delete a whole ZWJ emoji.
+            os.write(master, "测你哈\x7f\x7fe\u0301\x7f👩‍💻\x1b[D试\x1b[3~\r".encode())
             wait_for(master, display, lambda: b"> " in display.split(b"Which city?")[-1] and b"Which city?" in display)
             assert b"Which city?" in display, display
             os.write(master, "北京\x7f\x7f上海\r".encode())
@@ -179,15 +180,43 @@ try:
             [initial] = reports(display, process.pid)
             assert initial[:4] == [str(Path(program).resolve()), "--db", str(db), "-s"]
             assert initial[5:] == ["--mode", "read-only"]
+
+            # Browse without running a command or submitting a second prompt.
+            def browse(keys, title, close, expected):
+                display.clear()
+                os.write(master, keys)
+                wait_for(master, display, lambda: title in display)
+                assert b"\x1b[?1049h" in display and title in display, display
+                os.write(master, close)
+                wait_for(master, display, lambda: b"\x1b[?1049l" in display and marker in display.split(b"\x1b[?1049l")[-1])
+                assert expected in display.split(b"\x1b[?1049l")[-1], display
+                assert b"state=working" not in display and b"state=blocked" not in display, display
+                assert record.read_text() == request
+
+            browse(b"draft\x10", b"Commands", b"\x03", b"draft")
+            browse(b"\x15\x10", b"Commands", b"status\r", b"/status")
+            browse(b"\x15\x07", b"Models", b"\x1b", marker)
+            browse(b"\x0e", b"Sessions", b"\r", b"/resume " + initial[4].encode())
+            browse(b"\x15\x12", b"History", b"\r\n", "测试".encode())
+            assert "上海".encode() not in display
+            browse(b"\x0f", b"Last reply", b"/Fixture\rnq", "测试".encode())
+            assert b"Fixture reply." in display and b"1 match" in display, display
+            os.write(master, b"\x15")
+            print("terminal-browser-keeps-draft")
             display.clear()
             process.send_signal(signal.SIGCONT)
             wait_for(master, display, lambda: b"\x1b\\" in display)
             assert reports(display, process.pid) == [initial], display
             for line in ("/fork", "/new", f"/resume {initial[4]}"):
                 display.clear()
-                os.write(master, (line + "\r").encode())
+                os.write(master, b"old-cut\x15" + (line + "\r").encode())
                 wait_for(master, display, lambda: marker in display.split(b"state=idle")[-1] and b"state=idle" in display)
                 [current] = reports(display, process.pid)
+                display.clear()
+                os.write(master, b"\x19new-draft")
+                wait_for(master, display, lambda: b"new-draft" in display)
+                assert b"new-draft" in display and b"old-cut" not in display, display
+                os.write(master, b"\x15")
                 if line == "/fork":
                     assert current[4] != initial[4]
                 elif line == "/new":
@@ -237,22 +266,24 @@ try:
         try:
             display = bytearray()
             wait_for(master, display, lambda: marker in display)
+            assert b"\x1b[>4;2m" in display and b"\x1b[>1u" in display, display
             display.clear()
             # Exactly fill a row with double-width characters. CRLF is one submit.
             first = "测试" * 7
             os.write(master, (first + "\r\n\r").encode())
             wait_for(master, display, lambda: b"Streaming" in display)
             assert b"Streaming" in display and display.count(b"\r\n") == 1, display
-            os.write(master, "y\r\n下条\x1b[D一\r草稿\x1b[D".encode())
+            os.write(master, b"y\x1b[13;5u" + "下条\x1b[D一\x1b[27;5;13~草稿\x1b[D".encode())
             wait_for(master, display, lambda: b"[2 queued]" in display and "草稿".encode() in display)
             assert b"[2 queued]" in display and b"Allow write?" not in display, display
             assert b"^[[D" not in display
             wait_for(master, display, lambda: b"Allow write?" in display)
             assert b"Allow write?" in display and not target.exists(), display
-            os.write(master, b"n\r")
+            # A pasted encoded Enter must not approve a write or leak text to the draft.
+            os.write(master, b"\x1b[200~yes\x1b[13uno\x1b[201~\r")
             wait_for(master, display, lambda: b"Which reply?" in display)
             assert b"Which reply?" in display and not target.exists(), display
-            os.write(master, b"my choice\r")
+            os.write(master, b"\x1b[200~my\r\nchoice\x1b[201~\r")
             wait_for(master, display, lambda: display.count(b"state=done:") == 3 and "草稿".encode() in display.split(b"state=done:")[-1])
             assert display.count(b"state=done:") == 3, display
             assert display.index(b"Answered.") < display.index(b"First queued") < display.index(b"Next queued"), display
@@ -273,7 +304,9 @@ try:
             wait_for(master, display, lambda: b"Recovered" in display and b"state=done:" in display)
             assert b"Recovered" in display, display
             os.write(master, b"\x04")
+            wait_for(master, display, lambda: b"\x1b[<1u" in display)
             assert process.wait(timeout=3) == 0
+            assert b"\x1b[>4m" in display and b"\x1b[<1u" in display, display
             assert termios.tcgetattr(slave)[3] & termios.ECHO
         finally:
             if process.poll() is None:
@@ -303,6 +336,30 @@ def terminal(*flags, env=None):
     finally:
         os.close(master)
         os.close(slave)
+
+
+# First run uses an empty home. The picker can fill a login command without
+# starting sign-in, and the unsent message is still available afterwards.
+first_home = Path.cwd() / "first-home"
+first_home.mkdir(exist_ok=True)
+first_env = dict(PATH=os.environ["PATH"], TERM="xterm-256color", HOME=str(first_home),
+                 ADA_OFFLINE="1", ADA_KEYCHAIN_FILE=str(first_home / "keys.json"))
+with terminal("--no-save", "--no-net", env=first_env) as (proc, master, display):
+    draft = "未发送的草稿".encode()
+    os.write(master, draft + b"\r")
+    wait_for(master, display, lambda: b"Ctrl+R" in display and marker in display.split(b"Ctrl+R")[-1])
+    assert b"DEEPSEEK_API_KEY" in display and b"Ctrl+R" in display, display
+    display.clear()
+    os.write(master, b"\x07codex\r")
+    wait_for(master, display, lambda: b"\x1b[?1049l" in display and b"/login codex" in display.split(b"\x1b[?1049l")[-1])
+    assert b"Models" in display and b"/login codex" in display.split(b"\x1b[?1049l")[-1], display
+    display.clear()
+    os.write(master, b"\x15\x12\r")
+    wait_for(master, display, lambda: b"\x1b[?1049l" in display and draft in display.split(b"\x1b[?1049l")[-1])
+    assert b"History" in display and draft in display.split(b"\x1b[?1049l")[-1], display
+    os.write(master, b"\x15/exit\r")
+    assert proc.wait(timeout=3) == 0 and not (first_home / "keys.json").exists(), display
+print("first-run-keeps-unsent-prompt")
 
 
 # The write can request approval immediately. Even input still in the tty or

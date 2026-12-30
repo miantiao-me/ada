@@ -1,0 +1,263 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"charm.land/bubbles/v2/list"
+	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/chzyer/readline"
+	ada "github.com/miantiao-me/ada/src"
+)
+
+func TestPickerUsesStableValues(t *testing.T) {
+	rows := []list.Item{
+		choice{"/model  Show or set model", "/model "},
+		choice{"/mode  Permissions", "/mode "},
+		choice{"解决👩‍💻登录", "first"},
+		choice{"解决👩‍💻登录", "second"},
+	}
+	p := &panel{query: editBuffer(), picker: newPicker(rows)}
+	draft := editBuffer()
+	draft.WriteString("keep")
+	for _, k := range "mode" {
+		p.key(k, draft)
+	}
+	if got := p.picker.SelectedItem().(choice).value; got != "/mode " {
+		t.Errorf("exact command lost to prefix: %q", got)
+	}
+	p.key(readline.CharCtrlU, draft)
+	for _, k := range "💻登" {
+		p.key(k, draft)
+	}
+	if view := ansi.Strip(p.view(30, 6)); !strings.Contains(view, "👩‍💻登录") {
+		t.Fatalf("split a grapheme: %q", view)
+	}
+	p.key(keyDown, draft)
+	if !p.key(readline.CharEnter, draft) || draft.Reset() != "second" {
+		t.Fatal("duplicate labels lost original value")
+	}
+	p.key(readline.CharCtrlU, draft)
+	if got := p.picker.SelectedItem().(choice).value; got != "/model " {
+		t.Fatalf("clearing filter changed order: %q", got)
+	}
+	for _, k := range "nomatch" {
+		p.key(k, draft)
+	}
+	for _, k := range []rune{keyDown, pageDown, pageUp, readline.CharLineEnd, keyUp} {
+		p.key(k, draft)
+		p.view(10, 3)
+	}
+	draft.WriteString("unchanged")
+	if !p.key(readline.CharEnter, draft) || draft.Reset() != "unchanged" {
+		t.Fatal("empty selection replaced draft")
+	}
+}
+
+func TestPanelKeepsInputWithEditor(t *testing.T) {
+	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	for _, test := range []struct{ input, want string }{
+		{"\x12\x1b[B\r\n!\r", "first!"},
+		{"draft\x12\x03!\r", "draft!"},
+		{"draft\x0f/汉字\rNq!\r", "draft!"},
+		{"\x12" + ansi.BracketedPasteStart + "fi\x10\x12\r\nrst" + ansi.BracketedPasteEnd + "\r!\r", "first!"},
+		{"draft\x12" + ansi.BracketedPasteStart + "\r/exit\r\x03" + ansi.BracketedPasteEnd + "\x03!\r", "draft!"},
+		{"draft\x0f/" + ansi.BracketedPasteStart + "a\r\nq\x03" + ansi.BracketedPasteEnd + "\r\nnq!\r", "draft!"},
+		{"draft\x0f" + ansi.BracketedPasteStart + "q\r/exit\n" + ansi.BracketedPasteEnd + "q!\r", "draft!"},
+		{"draft\x12\x1b!\r", "draft!"},
+		{ansi.BracketedPasteStart + "x\x0f\x12\x10\x07\x0e" + ansi.BracketedPasteEnd + "\r", "x"},
+	} {
+		e := newLineEditor(nil, tty)
+		e.browse = &browser{profile: colorprofile.ASCII, history: []string{"first", "second"}}
+		e.keys = make(chan string, len(test.input))
+		for i := 0; i < len(test.input); i++ {
+			e.keys <- test.input[i : i+1]
+		}
+		close(e.keys)
+		if got, err := e.read(t.Context(), e.draft, lineMarker, nil, false); got != test.want || err != nil || e.frame != "" {
+			t.Errorf("%q gave %q, %v, want %q", test.input, got, err, test.want)
+		}
+	}
+	for _, k := range "\x0f\x12\x10\x07\x0e" {
+		e := newLineEditor(nil, tty)
+		e.browse = &browser{profile: colorprofile.ANSI}
+		e.input = "y" + string(k) + "es\r"
+		if got, err := e.read(t.Context(), e.draft, "> ", nil, true); got != "" || err != nil {
+			t.Fatalf("shortcut %#x in approval gave %q, %v", k, got, err)
+		}
+	}
+}
+
+func TestHighlightReplyViewportStartsInsideTemplate(t *testing.T) {
+	const source = "```js\nconst s = `前缀\nconst x = 42;\n后缀`;\n```"
+	for _, colors := range []bool{false, true} {
+		v := replyViewport(source, colors)
+		v.SetWidth(24)
+		v.SetHeight(1)
+		v.SetYOffset(2)
+		line := strings.TrimRight(v.View(), " ")
+		if colors {
+			if !strings.HasPrefix(line, "\x1b[38;5;") || !strings.HasSuffix(line, "const x = 42;"+terminalReset) {
+				t.Errorf("template literal parsed as a separate statement: %q", line)
+			}
+		} else if line != "const x = 42;" {
+			t.Errorf("plain viewport: %q", line)
+		}
+	}
+}
+
+func TestReplySearchAndScroll(t *testing.T) {
+	b := browser{profile: colorprofile.ANSI256, reply: "标题\x1b]52;c;YWJj\a\n模型 1\n" + strings.Repeat("中👩‍💻文\n", 100) + strings.Repeat("x", 80) + "模型 2\n"}
+	p, err := b.panel(t.Context(), ctrlO, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.view(32, 8)
+	if strings.Contains(p.source, "YWJj") {
+		t.Fatalf("control sequence leaked into reply: %q", p.source)
+	}
+	p.key(pageDown, nil)
+	if p.pager.YOffset() < 2 {
+		t.Fatal("PageDown did not scroll")
+	}
+	for _, k := range "/模型\rn" {
+		p.key(k, nil)
+	}
+	if p.matches != 2 || p.pager.XOffset() == 0 || !strings.Contains(ansi.Strip(p.view(32, 8)), "模型 2") {
+		t.Fatalf("last match not visible: %q", p.view(32, 8))
+	}
+	p.key('N', nil)
+	if p.pager.XOffset() != 0 || !strings.Contains(ansi.Strip(p.view(32, 8)), "模型 1") {
+		t.Fatal("did not return to first match")
+	}
+	for _, k := range "/💻\rn/\r" {
+		p.key(k, nil)
+		p.view(16, 4)
+	}
+	if p.pager.GetContent() != p.source {
+		t.Fatal("empty search did not restore source")
+	}
+}
+
+func TestReplyMatchBoundaries(t *testing.T) {
+	for _, tc := range []struct{ text, query, want string }{
+		{"中\n用户👩‍💻的回答", "💻", "👩‍💻"},
+		{"cafe\u0301", "e", "e\u0301"},
+		{"cafe\u0301🇨🇳", "\u0301🇨", "e\u0301🇨🇳"},
+	} {
+		hits, more := replyMatches(tc.text, tc.query)
+		if more || len(hits) != 1 || tc.text[hits[0][0]:hits[0][1]] != tc.want {
+			t.Errorf("%q matched %q at %v", tc.text, tc.query, hits)
+		}
+	}
+	for _, n := range []int{1024, 1025} {
+		hits, more := replyMatches(strings.Repeat("x\n", n), "x")
+		if len(hits) != 1024 || more != (n > 1024) {
+			t.Fatalf("got %d matches, more=%v for %d lines", len(hits), more, n)
+		}
+	}
+	if hits, more := replyMatches(strings.Repeat("x", 1<<20), "x"); len(hits) != 4 || !more {
+		t.Fatalf("repeated long line rendered %d matches, more=%v", len(hits), more)
+	}
+}
+
+func TestPanelWaitIndicator(t *testing.T) {
+	tty, err := os.CreateTemp(t.TempDir(), "display")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	synctest.Test(t, func(t *testing.T) {
+		e := newLineEditor(nil, tty)
+		e.browse = &browser{}
+		visible := func() string {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.prompt.text
+		}
+		defer e.startWait()()
+		time.Sleep(300 * time.Millisecond)
+		if visible() != "" {
+			t.Fatal("indicator flashed during a short wait")
+		}
+		time.Sleep(150 * time.Millisecond)
+		synctest.Wait()
+		if !strings.Contains(visible(), "Waiting") {
+			t.Fatal("missing waiting indicator")
+		}
+		fmt.Fprintln(promptWriter{e, tty}, "output")
+		time.Sleep(time.Second)
+		if e.indicator != nil || e.prompt.text != "" {
+			t.Fatal("indicator remained after output")
+		}
+		e.draft.WriteString("未发送")
+		defer e.startWait()()
+		time.Sleep(time.Second)
+		if e.indicator != nil || e.prompt.text != "" || e.draft.Reset() != "未发送" {
+			t.Fatal("draft replaced by indicator")
+		}
+	})
+}
+
+func TestBrowserUsesOnlyCurrentWorkspaceAndLocalConfig(t *testing.T) {
+	isolateModelCommandTest(t)
+	cwd := t.TempDir()
+	env := []string{"HOME=" + t.TempDir(), "ADA_OFFLINE=1", "ADA_KEYCHAIN_FILE=" + os.Getenv("ADA_KEYCHAIN_FILE")}
+	cfg, err := ada.LoadConfigWithEnvironment(cwd, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows := modelChoices(cfg); len(rows) == 0 || !strings.HasPrefix(rows[0].(choice).value, "/login ") {
+		t.Fatal("first run without credentials offers no way to sign in")
+	}
+	cfg, err = ada.LoadConfigWithEnvironment(cwd, append(env, "OPENAI_API_KEY=fixture-openai-private-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := ada.Open(cwd, ":memory:", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	for _, dir := range []string{cwd, filepath.Join(cwd, "other")} {
+		s, err := k.Store.NewSession(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := k.Store.Append(t.Context(), s.ID, "user", map[string]string{"text": "hello"}, 0, 0, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := browser{kernel: k}
+	if b.remember("/login codex") || b.remember("fixture-openai-private-key") || len(b.history) > 0 {
+		t.Fatal("recorded command or configured credential")
+	}
+	for i := range 110 {
+		b.remember(fmt.Sprint(i))
+	}
+	if len(b.history) != 100 || b.history[0] != "10" {
+		t.Fatal("history limit")
+	}
+	p, err := b.panel(t.Context(), readline.CharPrev, "/resume ")
+	if err != nil || len(p.picker.VisibleItems()) != 1 {
+		t.Fatalf("wrong session list: %v", err)
+	}
+	p, err = b.panel(t.Context(), readline.CharBell, "")
+	if err != nil || !strings.HasPrefix(p.picker.SelectedItem().(choice).value, "/model openai/") || k.Config.Model != cfg.Model {
+		t.Fatalf("did not prioritize connected models, or changed config: %v", err)
+	}
+	if terminalColors(io.Discard) {
+		t.Error("non-terminal detected as color-capable")
+	}
+}

@@ -2,22 +2,10 @@ package cli
 
 import (
 	"unicode/utf16"
-	"unsafe"
 
+	console "github.com/charmbracelet/x/windows"
 	"golang.org/x/sys/windows"
 )
-
-// INPUT_RECORD with the KEY_EVENT_RECORD view of its union. ReadConsoleInputW
-// consumes non-key events too, so a resize or key-up cannot leave a blocking
-// ReadFile waiting for the next keystroke when a dialog needs to open.
-type consoleEvent struct {
-	kind               uint16
-	down               int32
-	repeat, _, _, char uint16
-	_                  uint32
-}
-
-var readConsoleInput = windows.NewLazySystemDLL("kernel32.dll").NewProc("ReadConsoleInputW")
 
 func (e *lineEditor) startKeyboard() error {
 	in := windows.Handle(e.in.Fd())
@@ -32,7 +20,7 @@ func (e *lineEditor) startKeyboard() error {
 	if err != nil {
 		return err
 	}
-	var events [128]consoleEvent
+	var events [128]console.InputRecord
 	var chars []uint16
 	read := func() (string, error) {
 		for {
@@ -42,19 +30,25 @@ func (e *lineEditor) startKeyboard() error {
 				return "", err
 			}
 			var count uint32
-			ok, _, err := readConsoleInput.Call(uintptr(in), uintptr(unsafe.Pointer(&events[0])), uintptr(len(events)), uintptr(unsafe.Pointer(&count)))
-			if ok == 0 {
+			if err := console.ReadConsoleInput(in, &events[0], uint32(len(events)), &count); err != nil {
 				return "", err
 			}
 			for _, event := range events[:count] {
-				switch event.kind {
-				case 1: // KEY_EVENT
-					if event.down != 0 && event.char != 0 {
-						for range event.repeat {
-							chars = append(chars, event.char)
+				switch event.EventType {
+				case console.KEY_EVENT:
+					key := event.KeyEvent()
+					if !key.KeyDown {
+						continue
+					}
+					for range key.RepeatCount {
+						if key.VirtualKeyCode == console.VK_RETURN && key.ControlKeyState&(console.LEFT_CTRL_PRESSED|console.RIGHT_CTRL_PRESSED) != 0 {
+							// Some consoles report the same Char for both Enter keys.
+							chars = append(chars, '\x1b', '[', '1', '3', ';', '5', 'u')
+						} else if key.Char != 0 {
+							chars = append(chars, uint16(key.Char))
 						}
 					}
-				case 4: // WINDOW_BUFFER_SIZE_EVENT
+				case console.WINDOW_BUFFER_SIZE_EVENT:
 					select {
 					case e.resize <- nil:
 					default:

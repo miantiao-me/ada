@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/chzyer/readline"
 	"golang.org/x/term"
 )
 
@@ -44,7 +43,7 @@ type promptRow struct {
 	cells, cursor int
 }
 
-func promptLine(marker string, buf *readline.RuneBuffer, width int) promptRow {
+func promptLine(marker string, buf *lineBuffer, width int) promptRow {
 	start := ansi.StringWidth(marker)
 	if start >= width-2 {
 		marker, start = lineMarker, ansi.StringWidth(lineMarker)
@@ -53,9 +52,11 @@ func promptLine(marker string, buf *readline.RuneBuffer, width int) promptRow {
 	// the next printable character, making an erase on Enter ambiguous.
 	room := width - 1 - start
 	// Limit redraw work to the visible part of a long paste.
-	pos := buf.Pos()
-	left := displayTabs(string(buf.RuneSlice(-min(pos, width))), start)
-	right := displayTabs(string(buf.RuneSlice(min(buf.Len()-pos, width))), start+ansi.StringWidth(left))
+	pos := buf.cursor()
+	lo, hi := buf.bounds[max(0, pos-width)], buf.bounds[min(len(buf.bounds)-1, pos+width)]
+	cursor := buf.bounds[pos]
+	left := displayTabs(string(buf.text[lo:cursor]), start)
+	right := displayTabs(string(buf.text[cursor:hi]), start+ansi.StringWidth(left))
 	// Keep text on both sides of the cursor visible while moving through a
 	// long line. TruncateLeft retains a wide glyph if the cut falls inside it.
 	leftRoom := room - min(room/3, ansi.StringWidth(right))
@@ -106,6 +107,13 @@ func (p promptRow) erase(width int) string {
 func (e *lineEditor) setPrompt(prompt promptRow) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if prompt.text != "" {
+		e.stopWait()
+	}
+	e.setPromptLocked(prompt)
+}
+
+func (e *lineEditor) setPromptLocked(prompt promptRow) {
 	if e.prompt == prompt {
 		return
 	}
@@ -133,6 +141,10 @@ func (e *lineEditor) commit(marker, line string) {
 }
 
 func (e *lineEditor) hide() {
+	if e.frame != "" {
+		io.WriteString(e.tty, leavePanel)
+		return
+	}
 	if e.prompt.text != "" {
 		io.WriteString(e.tty, e.prompt.erase(e.width()))
 		if e.column != 0 {
@@ -142,6 +154,10 @@ func (e *lineEditor) hide() {
 }
 
 func (e *lineEditor) show() {
+	if e.frame != "" {
+		io.WriteString(e.tty, enterPanel+e.frame)
+		return
+	}
 	if e.prompt.text != "" {
 		if e.column != 0 {
 			// Reserve a row before saving the output cursor. Otherwise scrolling
@@ -164,6 +180,7 @@ func (w promptWriter) Write(p []byte) (int, error) {
 	e := w.editor
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.stopWait()
 	e.hide()
 	n, err := w.out.Write(p)
 	e.track(p[:n])

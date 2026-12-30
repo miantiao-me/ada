@@ -3,15 +3,19 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/chzyer/readline"
+	ada "github.com/miantiao-me/ada/src"
 )
 
 const lineMarker = "\x1b[1;32m› \x1b[0m"
@@ -19,26 +23,37 @@ const lineMarker = "\x1b[1;32m› \x1b[0m"
 // One keyboard reader owns the terminal. Only the foreground prompt or the
 // current turn consumes its input, including the remainder of a pasted line.
 type lineEditor struct {
-	in, tty    *os.File
-	state      *readline.State
-	keys       chan string
-	resize     chan os.Signal
-	wake       func()
-	closeInput func()
-	waiting    bool
-	input      string
-	lastCR     bool
-	pasting    bool
-	draft      *readline.RuneBuffer
-	pending    []string
-	loginAt    int // last queued command that might prompt for credentials
-	dialogs    chan lineDialog
+	in, tty     *os.File
+	state       *readline.State
+	keys        chan string
+	resize      chan os.Signal
+	wake        func()
+	closeInput  func()
+	waiting     bool
+	input       string
+	lastCR      bool
+	pasting     bool
+	pasteDialog bool
+	draft       *lineBuffer
+	unsent      []string // failed submissions, restored for editing only at an idle prompt
+	pending     []string
+	commandAt   int // lines after a command must run in its resulting session
+	loginAt     int // last queued command that might prompt for credentials
+	dialogs     chan lineDialog
+	browse      *browser
 
 	// Serialize prompt redraws with both output streams and background notices.
-	mu     sync.Mutex
-	prompt promptRow
-	column int
-	edge   string
+	mu        sync.Mutex
+	prompt    promptRow
+	column    int
+	edge      string
+	frame     string
+	indicator *time.Timer
+}
+
+type runningInput struct {
+	interrupt context.CancelFunc
+	steer     func(string) error // nil while executing a local command
 }
 
 type lineDialog struct {
@@ -50,10 +65,6 @@ type lineDialog struct {
 
 func newLineEditor(in, tty *os.File) *lineEditor {
 	return &lineEditor{in: in, tty: tty, draft: editBuffer(), dialogs: make(chan lineDialog)}
-}
-
-func editBuffer() *readline.RuneBuffer {
-	return readline.NewRuneBuffer(io.Discard, "", &readline.Config{FuncIsTerminal: func() bool { return false }}, 0)
 }
 
 func (e *lineEditor) open() error {
@@ -72,7 +83,10 @@ func (e *lineEditor) open() error {
 		return err
 	}
 	e.state = state
-	io.WriteString(e.tty, "\x1b[?2004h")
+	if e.browse != nil {
+		io.WriteString(e.tty, ansi.SetModifyOtherKeys2+ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
+	}
+	io.WriteString(e.tty, ansi.SetModeBracketedPaste)
 	return nil
 }
 
@@ -108,7 +122,10 @@ func (e *lineEditor) runKeyboard(read func() (string, error), wake, cleanup func
 func (e *lineEditor) close() {
 	if e.state != nil {
 		e.closeInput()
-		io.WriteString(e.tty, "\x1b[?2004l")
+		if e.browse != nil {
+			io.WriteString(e.tty, ansi.ResetModifyOtherKeys+ansi.PopKittyKeyboard(1))
+		}
+		io.WriteString(e.tty, ansi.ResetModeBracketedPaste)
 		readline.Restore(int(e.in.Fd()), e.state)
 		e.state = nil
 	}
@@ -122,8 +139,9 @@ func maySignIn(command, arg string) bool {
 // credentials, including lines already queued while another turn was running.
 func (e *lineEditor) startLogin() {
 	e.close()
-	e.input, e.pending, e.draft = "", nil, editBuffer()
-	e.loginAt, e.pasting, e.lastCR = 0, false, false
+	e.input, e.pending, e.unsent, e.draft = "", nil, nil, editBuffer()
+	e.commandAt, e.loginAt = 0, 0
+	e.pasting, e.pasteDialog, e.lastCR = false, false, false
 }
 
 func (e *lineEditor) next(ctx context.Context) (string, error) {
@@ -134,22 +152,62 @@ func (e *lineEditor) next(ctx context.Context) (string, error) {
 		line := e.pending[0]
 		e.pending[0] = ""
 		e.pending = e.pending[1:]
+		e.commandAt = max(0, e.commandAt-1)
 		e.loginAt = max(0, e.loginAt-1)
 		e.commit(lineMarker, line)
 		return line, nil
 	}
+	// Do not join a failed submission to the next line or retry it automatically.
+	if len(e.unsent) > 0 && len(e.draft.text) == 0 && e.input == "" && !e.pasting {
+		e.draft.WriteString(e.unsent[0])
+		e.unsent[0] = ""
+		e.unsent = e.unsent[1:]
+	}
 	return e.read(ctx, e.draft, lineMarker, nil, false)
 }
 
-// A queued line is a separate turn. Leave the current model request alone,
-// including the final request when steering is no longer possible.
-func (e *lineEditor) collect(ctx context.Context, interrupt context.CancelFunc) func() {
+func (e *lineEditor) enqueue(line string) {
+	e.pending = append(e.pending, line)
+	if prompt := strings.Trim(line, terminalWhitespace); strings.HasPrefix(prompt, "/") {
+		e.commandAt = len(e.pending)
+		if maySignIn(splitCommand(prompt)) {
+			e.loginAt = e.commandAt
+		}
+	}
+}
+
+func (e *lineEditor) submitRunning(active *runningInput, key rune, line, prompt string) {
+	// A bare LF is Ctrl+J in raw mode. Keep pasted lines and slash commands in order.
+	if key != readline.CharEnter || e.pasting || active.steer == nil || e.commandAt != 0 || strings.HasPrefix(prompt, "/") {
+		e.enqueue(line)
+		return
+	}
+	e.setPrompt(promptRow{})
+	// The editor may have truncated a long paste. Apply the same limit as an idle prompt.
+	if len(line) >= bufio.MaxScanTokenSize {
+		fmt.Fprintln(promptWriter{e, e.tty}, lineTooLongMessage)
+		e.unsent = append(e.unsent, line)
+		return
+	}
+	switch err := active.steer(prompt); {
+	case err == nil:
+		if e.browse != nil {
+			e.browse.remember(prompt)
+		}
+	case errors.Is(err, ada.ErrNoActiveTask):
+		e.enqueue(line)
+	default:
+		e.unsent = append(e.unsent, line)
+	}
+}
+
+func (e *lineEditor) collect(ctx context.Context, active runningInput) func() {
 	ctx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if _, err := e.read(ctx, e.draft, lineMarker, interrupt, false); err == io.EOF {
-			interrupt()
+		if _, err := e.read(ctx, e.draft, lineMarker, &active, false); err == io.EOF {
+			active.interrupt()
 		}
 	}()
 	return func() {
@@ -177,7 +235,7 @@ func (e *lineEditor) dialog(ctx context.Context, message string, approval bool) 
 	}
 }
 
-func (e *lineEditor) read(ctx context.Context, buf *readline.RuneBuffer, marker string, interrupt context.CancelFunc, approval bool) (string, error) {
+func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, active *runningInput, approval bool) (string, error) {
 	defer e.setPrompt(promptRow{})
 	var question *lineDialog
 	var invalid bool
@@ -187,13 +245,13 @@ func (e *lineEditor) read(ctx context.Context, buf *readline.RuneBuffer, marker 
 			// Never transfer an in-flight paste or a partially decoded key to
 			// a dialog. A wake arrives after all earlier tty reads.
 			var dialogs <-chan lineDialog
-			if interrupt != nil && !e.waiting && !e.pasting && question == nil {
+			if active != nil && !e.waiting && !e.pasting && question == nil {
 				dialogs = e.dialogs
 			}
 			if question != nil && !e.waiting && !e.pasting {
 				q := question
-				question = nil
 				if q.ctx.Err() != nil {
+					question = nil
 					continue
 				}
 				// Keep a partial character (or a lone ESC) with the draft.
@@ -201,22 +259,28 @@ func (e *lineEditor) read(ctx context.Context, buf *readline.RuneBuffer, marker 
 				e.input = ""
 				e.setPrompt(promptRow{})
 				fmt.Fprint(promptWriter{e, e.tty}, q.message)
+				if e.continuesPaste(q.ctx, partial) {
+					e.input = partial + e.input
+					q.message = "" // The question is already visible above the draft.
+					continue
+				}
+				question = nil
 				line, err := e.read(q.ctx, editBuffer(), "> ", nil, q.approval)
 				e.input = partial + e.input
 				if err == readline.ErrInterrupt {
-					interrupt()
+					active.interrupt()
 				}
 				q.reply <- line
 				continue
 			}
 			prefix := marker
-			if interrupt != nil && len(e.pending) != 0 {
+			if active != nil && len(e.pending) != 0 {
 				prefix = fmt.Sprintf("%s[%d queued]%s %s", terminalDim, len(e.pending), terminalReset, marker)
 			}
 			switch {
-			case interrupt != nil && len(e.pending) == 0 && buf.Len() == 0:
+			case active != nil && len(e.pending) == 0 && len(buf.text) == 0:
 				e.setPrompt(promptRow{})
-			case interrupt != nil && e.loginAt > 0:
+			case active != nil && e.loginAt > 0:
 				e.setPrompt(promptLine(prefix, editBuffer(), e.width()))
 			default:
 				e.setPrompt(promptLine(prefix, buf, e.width()))
@@ -240,52 +304,97 @@ func (e *lineEditor) read(ctx context.Context, buf *readline.RuneBuffer, marker 
 			}
 			continue
 		}
+		// Escape sequences inside a paste are data, even if the terminal can
+		// encode a printable key or Enter that way. If a dialog was cancelled,
+		// discard its remaining paste before resuming the conversation.
+		if e.pasting && key != pasteEnd && (e.input[0] == '\x1b' || e.pasteDialog && marker == lineMarker) {
+			e.input = e.input[n:]
+			invalid = approval
+			continue
+		}
+		if key == '\t' || key > 0 && !unicode.IsControl(key) {
+			var text string
+			if e.input[0] == '\x1b' {
+				text = string(key) // Insert the decoded character, never the escape sequence.
+			} else {
+				// Batch plain text, leaving a split UTF-8 sequence for decodeKey.
+				end := strings.IndexFunc(e.input[n:], func(r rune) bool { return unicode.IsControl(r) || r == utf8.RuneError })
+				if end < 0 {
+					end = len(e.input) - n
+				}
+				n += end
+				text = e.input[:n]
+			}
+			if (!buf.WriteString(text) || key == '\t') && approval {
+				invalid = true
+			}
+			e.input, e.lastCR = e.input[n:], false
+			continue
+		}
 		e.input = e.input[n:]
 		// Pasted control characters must not trigger editor shortcuts.
-		if e.pasting && key != pasteEnd && key != readline.CharInterrupt && key != '\r' && key != '\n' && key != '\t' && (key < 0 || unicode.IsControl(key)) {
+		if e.pasting && key != pasteEnd && key != '\r' && key != '\n' && (key != readline.CharInterrupt || e.pasteDialog) {
 			invalid = approval
 			continue
 		}
 		previousCR := e.lastCR
 		e.lastCR = key == readline.CharEnter
 		switch key {
+		case readline.CharPrev, readline.CharNext, readline.CharBckSearch, readline.CharBell, ctrlO:
+			if approval {
+				invalid = true
+			} else if e.browse != nil && active == nil && buf == e.draft && marker == lineMarker && e.loginAt == 0 {
+				if err := e.openPanel(ctx, key); err != nil {
+					return "", err
+				}
+			}
 		case pasteStart, pasteEnd:
 			e.pasting = key == pasteStart
-		case readline.CharCtrlJ, readline.CharEnter:
+			e.pasteDialog = e.pasting && marker != lineMarker
+		case readline.CharCtrlJ, readline.CharEnter, ctrlEnter:
+			if key == ctrlEnter && marker != lineMarker {
+				invalid = approval
+				continue
+			}
 			if key == readline.CharCtrlJ && previousCR {
 				continue
 			}
-			line := string(buf.Reset())
-			if marker == lineMarker && strings.Trim(line, terminalWhitespace) == "" {
+			if e.pasting && marker != lineMarker {
+				// Keep questions single-line and require an explicit Enter after
+				// the complete paste. A multiline paste cannot grant approval.
+				invalid = approval
+				buf.WriteString(" ")
 				continue
 			}
-			if interrupt == nil {
+			line := buf.Reset()
+			prompt := strings.Trim(line, terminalWhitespace)
+			if marker == lineMarker && prompt == "" {
+				continue
+			}
+			if active == nil {
 				e.commit(marker, line)
 				if invalid {
 					return "", nil
 				}
 				return line, nil
 			}
-			e.pending = append(e.pending, line)
-			if maySignIn(splitCommand(strings.Trim(line, terminalWhitespace))) {
-				e.loginAt = len(e.pending)
-			}
+			e.submitRunning(active, key, line, prompt)
 		case readline.CharInterrupt:
 			e.pasting = false
-			if interrupt != nil {
-				interrupt()
+			if active != nil {
+				active.interrupt()
 				return "", ctx.Err()
 			}
-			e.commit(marker, string(buf.Reset())+"^C")
+			e.commit(marker, buf.Reset()+"^C")
 			return "", readline.ErrInterrupt
 		case readline.CharDelete, forwardDelete:
-			if buf.Len() != 0 || key == forwardDelete {
-				buf.Delete()
-			} else if interrupt == nil {
+			if len(buf.text) != 0 || key == forwardDelete {
+				editKey(buf, key)
+			} else if active == nil {
 				e.commit(marker, "")
 				return "", io.EOF
 			} else {
-				e.pending = append(e.pending, "/exit")
+				e.enqueue("/exit")
 			}
 		case readline.CharCtrlZ:
 			e.setPrompt(promptRow{})
@@ -294,7 +403,7 @@ func (e *lineEditor) read(ctx context.Context, buf *readline.RuneBuffer, marker 
 			}
 		case readline.CharCtrlL:
 			e.setPrompt(promptRow{})
-			io.WriteString(e.tty, "\x1b[2J\x1b[H")
+			io.WriteString(e.tty, ansi.EraseEntireScreen+ansi.CursorHomePosition)
 		default:
 			if !editKey(buf, key) && approval {
 				invalid = true
@@ -304,10 +413,38 @@ func (e *lineEditor) read(ctx context.Context, buf *readline.RuneBuffer, marker 
 	return "", ctx.Err()
 }
 
+// A wake can split a paste marker. Show the prompt even for a lone ESC,
+// then look ahead just far enough to decide which reader owns the next bytes.
+func (e *lineEditor) continuesPaste(ctx context.Context, partial string) bool {
+	tail, ok := strings.CutPrefix(ansi.BracketedPasteStart, partial)
+	if !ok || partial == "" {
+		return false
+	}
+	e.setPrompt(promptLine("> ", editBuffer(), e.width()))
+	for len(e.input) < len(tail) && strings.HasPrefix(tail, e.input) {
+		select {
+		case <-ctx.Done():
+			return false
+		case chunk, ok := <-e.keys:
+			if !ok {
+				return false
+			}
+			e.input += chunk
+		}
+	}
+	return strings.HasPrefix(e.input, tail)
+}
+
 const (
 	pasteStart rune = -100 - iota
 	pasteEnd
 	forwardDelete
+	keyUp
+	keyDown
+	pageUp
+	pageDown
+	ctrlEnter
+	ctrlO = 15
 )
 
 // A zero length leaves an incomplete UTF-8 character or escape sequence for
@@ -332,74 +469,44 @@ func decodeKey(input string) (rune, int) {
 	case '\x7f':
 		return readline.MetaBackspace, 2
 	case '[', 'O':
-		for i := 2; i < len(input); i++ {
-			if input[i] < 0x20 {
-				return 0, i // preserve Ctrl+C and other independent keys
-			}
-			switch input[i] {
-			case 'C':
-				return readline.CharForward, i + 1
-			case 'D':
-				return readline.CharBackward, i + 1
-			case 'H':
-				return readline.CharLineStart, i + 1
-			case 'F':
-				return readline.CharLineEnd, i + 1
-			case '~':
-				switch input[2:i] {
-				case "3":
-					return forwardDelete, i + 1
-				case "200":
-					return pasteStart, i + 1
-				case "201":
-					return pasteEnd, i + 1
-				}
-			}
-			if input[i] >= 0x40 || i >= 32 {
-				return 0, i + 1
-			}
+		// CSI and SS3 cursor keys share the same suffix. Bound partial input
+		// and leave independent controls such as Ctrl+C for the next read.
+		const maxKey = 33
+		_, _, n, state := ansi.DecodeSequence(input[2:min(len(input), maxKey)], ansi.PrefixState, nil)
+		n += 2
+		if state != ansi.NormalState && n < maxKey {
+			return 0, 0
 		}
-		return 0, 0
+		switch input[:n] {
+		case ansi.BracketedPasteStart:
+			return pasteStart, n
+		case ansi.BracketedPasteEnd:
+			return pasteEnd, n
+		case "\x1b[3~":
+			return forwardDelete, n
+		case "\x1b[5~":
+			return pageUp, n
+		case "\x1b[6~":
+			return pageDown, n
+		}
+		if input[1] == '[' && (input[n-1] == 'u' || input[n-1] == '~' && strings.HasPrefix(input[:n], "\x1b[27;")) {
+			return modifiedKey(input[:n]), n
+		}
+		switch input[n-1] {
+		case 'A':
+			return keyUp, n
+		case 'B':
+			return keyDown, n
+		case 'C':
+			return readline.CharForward, n
+		case 'D':
+			return readline.CharBackward, n
+		case 'H':
+			return readline.CharLineStart, n
+		case 'F':
+			return readline.CharLineEnd, n
+		}
+		return 0, n
 	}
 	return 0, 1
-}
-
-func editKey(buf *readline.RuneBuffer, key rune) bool {
-	switch key {
-	case readline.CharBackward:
-		buf.MoveBackward()
-	case readline.CharForward:
-		buf.MoveForward()
-	case readline.CharLineStart:
-		buf.MoveToLineStart()
-	case readline.CharLineEnd:
-		buf.MoveToLineEnd()
-	case readline.CharBackspace, readline.CharCtrlH:
-		buf.Backspace()
-	case readline.CharCtrlU:
-		buf.KillFront()
-	case readline.CharKill:
-		buf.Kill()
-	case readline.CharCtrlW, readline.MetaBackspace:
-		buf.BackEscapeWord()
-	case readline.MetaBackward:
-		buf.MoveToPrevWord()
-	case readline.MetaForward:
-		buf.MoveToNextWord()
-	case readline.MetaDelete:
-		buf.DeleteWord()
-	case readline.CharCtrlY:
-		buf.Yank()
-	case readline.CharTranspose:
-		if buf.Len() > 1 {
-			buf.Transpose()
-		}
-	default:
-		if key <= 0 || unicode.IsControl(key) && key != '\t' || buf.Len() >= bufio.MaxScanTokenSize {
-			return false
-		}
-		buf.WriteRune(key)
-		return key != '\t'
-	}
-	return true
 }

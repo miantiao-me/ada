@@ -124,6 +124,17 @@ func printNotice(out io.Writer, u ada.Update) {
 	fmt.Fprintf(out, "[%s]\n", plain(u.Text))
 }
 
+// Start the input reader once the task can accept steering. Resuming after
+// a question or approval also reports "running".
+func onTaskRunning(start func()) func(string) {
+	once := sync.OnceFunc(start)
+	return func(phase string) {
+		if phase == "running" {
+			once()
+		}
+	}
+}
+
 func readSteering(k *ada.Kernel, id string, in io.Reader, stderr io.Writer) {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(nil, 65538)
@@ -151,12 +162,7 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, opt op
 		id, err = newPromptSession(ctx, k, p)
 	}
 	if opt.steerStdin {
-		start := sync.OnceFunc(func() { go readSteering(k, id, in, stderr) })
-		p.OnTask = func(phase string) {
-			if phase == "running" {
-				start()
-			}
-		}
+		p.OnTask = onTaskRunning(func() { go readSteering(k, id, in, stderr) })
 	}
 	// The one-shot summary names the session model even when the command pins a model.
 	model := k.Config.Model

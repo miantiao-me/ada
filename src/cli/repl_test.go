@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/chzyer/readline"
 	ada "github.com/miantiao-me/ada/src"
 	"github.com/miantiao-me/ada/src/wire"
 )
@@ -34,16 +35,24 @@ func TestReplHelpStylesAndAlignsCommands(t *testing.T) {
 }
 
 func TestLinePromptScroll(t *testing.T) {
-	for _, text := range []string{strings.Repeat("中", 35), strings.Repeat("abc", 20), strings.Repeat("🙂", 30)} {
+	for _, text := range []string{
+		strings.Repeat("中", 35), strings.Repeat("abc", 20), strings.Repeat("🙂", 30),
+		strings.Repeat("👩‍💻", 30), strings.Repeat("e\u0301", 60),
+	} {
 		buf := editBuffer()
 		buf.WriteString(text + "尾")
 		for _, width := range []int{30, 31, 40} {
-			buf.MoveToLineEnd()
+			editKey(buf, readline.CharLineEnd)
 			row := promptLine(lineMarker, buf, width).text
 			if ansi.StringWidth(row) >= width || !strings.HasSuffix(row, "尾") {
 				t.Fatalf("prompt fills the last column or loses the end at width %d: %q", width, row)
 			}
-			buf.MoveBackward()
+			for _, fragment := range []string{"\u200d", "💻", "\u0301"} {
+				if strings.HasPrefix(row, lineMarker+"…"+fragment) {
+					t.Fatalf("split grapheme at width %d: %q", width, row)
+				}
+			}
+			editKey(buf, readline.CharBackward)
 			row = promptLine(lineMarker, buf, width).text
 			if ansi.StringWidth(row) >= width || !strings.HasSuffix(row, "尾\x1b[2D") {
 				t.Fatalf("missing text to the right of the cursor at width %d: %q", width, row)
@@ -73,7 +82,7 @@ func TestLinePromptResize(t *testing.T) {
 		buf := editBuffer()
 		buf.WriteString(tc.text)
 		for range tc.back {
-			buf.MoveBackward()
+			editKey(buf, readline.CharBackward)
 		}
 		row := promptLine(lineMarker, buf, 80)
 		if got := row.erase(tc.width); got != tc.want {
@@ -100,13 +109,100 @@ func TestLineInputKeys(t *testing.T) {
 		t.Errorf("incomplete escape swallowed Ctrl+C")
 	}
 	buf := editBuffer()
-	for _, r := range "中\ta\tb" {
-		editKey(buf, r)
-	}
-	buf.MoveBackward()
+	buf.WriteString("中\ta\tb")
+	editKey(buf, readline.CharBackward)
 	row := promptLine(lineMarker, buf, 30)
-	if row.text != lineMarker+"中    a       b\x1b[1D" || row.cursor != 16 || string(buf.Reset()) != "中\ta\tb" {
+	if row.text != lineMarker+"中    a       b\x1b[1D" || row.cursor != 16 || buf.Reset() != "中\ta\tb" {
 		t.Errorf("tab stops or input separators changed: %+v", row)
+	}
+}
+
+func TestLineEditingGraphemes(t *testing.T) {
+	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	for _, tc := range []struct{ keys, want string }{
+		{"A👩‍💻\x7fB", "AB"},
+		{"Ae\u0301\bB", "AB"},
+		{"A👩‍💻\x1b[DB", "AB👩‍💻"},
+		{"A👍🏽B\x01\x06\x06!", "A👍🏽!B"},
+		{"A🇨🇳B\x02\x02\x1b[3~!", "A!B"},
+		{"A👩‍💻\x02\x04B\x19", "AB👩‍💻"},
+		{"Ae\u0301👩‍💻\x14", "A👩‍💻e\u0301"},
+		{"A👩💻\x02\u200d\x7fB", "AB"},
+		{"👩💻\x02\u200d!", "👩\u200d!💻"},
+		{"🇳\x01🇨!", "🇨!🇳"},
+		{"old\x15new\x0b\x19", "new"},
+		{"abcXYZ\x02\x02\x02\x17q", "qXYZ"},
+		{"keep cafe\u0301\x17!\x19", "keep !cafe\u0301"},
+		{"one e\u0301two three\x01\x1bf\x1bd", "one  three"},
+		{"one e\u0301two\x1bb!", "one !e\u0301two"},
+		{"A👩‍💻B\x02\x0b\x01\x19", "BA👩‍💻"},
+	} {
+		// Exercise both a single read and splits inside UTF-8 and escape sequences.
+		for _, size := range []int{len(tc.keys), 1} {
+			e := newLineEditor(nil, tty)
+			e.keys = make(chan string, len(tc.keys)+1)
+			for i := 0; i < len(tc.keys); i += size {
+				e.keys <- tc.keys[i : i+size]
+			}
+			e.keys <- "\r"
+			close(e.keys)
+			if got, err := e.read(t.Context(), e.draft, lineMarker, nil, false); err != nil || got != tc.want {
+				t.Errorf("input %q in %d-byte chunks submitted %q, %v, want %q", tc.keys, size, got, err, tc.want)
+			}
+		}
+	}
+}
+
+func TestLineDialogDuringPasteStart(t *testing.T) {
+	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	for split := 1; split < len(ansi.BracketedPasteStart); split++ {
+		e := newLineEditor(nil, tty)
+		e.input = ansi.BracketedPasteStart[:split]
+		e.keys = make(chan string, 3)
+		e.dialogs = make(chan lineDialog, 1)
+		reply := make(chan string, 1)
+		e.dialogs <- lineDialog{ctx: t.Context(), approval: true, message: "Allow?\n", reply: reply}
+		e.wake = func() {
+			// The reader has drained the tty, but the paste marker is incomplete.
+			e.keys <- ""
+			e.keys <- ansi.BracketedPasteStart[split:] + "\x15yes\r" + ansi.BracketedPasteEnd
+			e.keys <- "no\r"
+			close(e.keys)
+		}
+		e.read(t.Context(), e.draft, lineMarker, &runningInput{interrupt: func() {}}, false)
+		select {
+		case answer := <-reply:
+			if answer != "no" || len(e.pending) != 1 || e.pending[0] != "yes" {
+				t.Errorf("split at %d: answer %q, queued %q", split, answer, e.pending)
+			}
+		default:
+			t.Errorf("split at %d: unanswered dialog", split)
+		}
+	}
+}
+
+func TestLineApprovalRejectsIgnoredKeys(t *testing.T) {
+	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	for _, keys := range []string{"y\x1b[Aes", "yes\t", "yes\x1b[105;5u", "yes\x1b[13;5u", ansi.BracketedPasteStart + "y\x15es" + ansi.BracketedPasteEnd} {
+		e := newLineEditor(nil, tty)
+		e.keys = make(chan string)
+		close(e.keys)
+		e.input = keys + "\r"
+		if line, err := e.read(t.Context(), e.draft, "> ", nil, true); err != nil || line != "" {
+			t.Errorf("approval input %q returned %q, %v", keys, line, err)
+		}
 	}
 }
 

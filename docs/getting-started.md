@@ -62,7 +62,7 @@ For a prerelease, replace `"2.0.0"` with `{ version = "2.0.0-beta.1", prerelease
 
 ## First run
 
-Choose a connection below. If the default model has no credentials, the terminal offers a model picker after sign-in. A working default stays in place. Run `ada models` to see model IDs. Use `-m provider/model` for one task or `/model provider/model --global` in a conversation to save a default.
+Choose a connection below. No configuration file is required. If the default model has no credentials, press Ctrl+G in the terminal to choose from connected providers or use `/login codex` or `/login grok`. Ada offers to save a default after sign-in. A working default stays in place. Run `ada models` to see model IDs. Use `-m provider/model` for one task or `/model provider/model --global` in a conversation to save a default.
 
 ### ChatGPT or Grok
 
@@ -92,6 +92,20 @@ ada --no-save   # keep this session in memory
 ```
 
 [Profiles and limits](tasks.md) control which tools run. [Rewind](rewind.md) can undo `write` and `edit` changes. Back up files before running shell commands.
+
+## Terminal shortcuts
+
+In a list, type to filter and use the arrow keys to move. Enter fills the prompt. Review it and press Enter again to submit. Esc or Ctrl+C closes the list and keeps your draft.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+P | Find a command, including skills. Type `/model` or `/resume` followed by a space to filter models or sessions. |
+| Ctrl+G | Choose a model. Connected providers appear first. If none are connected, choose a sign-in command. |
+| Ctrl+N | Resume a recent session in this folder. |
+| Ctrl+R | Recall recent messages in this conversation, including an unsent prompt after a connection error. |
+| Ctrl+O | Review the latest reply. Use the arrows or Page Up and Page Down to scroll, `/` to search, `n` and `N` to jump between matches, and `q` to close. |
+
+These shortcuts work while the terminal is waiting for a new message. History and reply review stay in memory and clear when you switch conversations or rewind. Login, approvals and questions use separate prompts.
 
 ## Diagnostics and sessions
 

@@ -13,11 +13,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/chzyer/readline"
 	ada "github.com/miantiao-me/ada/src"
 	"golang.org/x/term"
 )
+
+const lineTooLongMessage = "ada: line too long, use --prompt-file - for a longer prompt"
 
 func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os.File, out, stderr io.Writer, resumeToken string) int {
 	client := newLineClient(out, stderr)
@@ -25,6 +28,9 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 	var editor *lineEditor
 	if tty, ok := stderr.(*os.File); interactive && ok && term.IsTerminal(int(tty.Fd())) {
 		editor = newLineEditor(in, tty)
+		if profile := terminalProfile(tty); profile > colorprofile.NoTTY {
+			editor.browse = &browser{kernel: k, profile: profile}
+		}
 		defer editor.close()
 		client.activity = promptWriter{editor, tty}
 		if client.tty {
@@ -46,7 +52,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 	}
 	defaults := map[string]*ada.Config{k.CWD: opt.defaults}
 	k.AttachSession(id)
-	printBanner(ctx, k, id, opt.noSave, stderr)
+	printBanner(ctx, k, id, opt.noSave, editor != nil && editor.browse != nil, stderr)
 	status := 0
 	approve := terminalApproval(in, stderr, editor)
 	scan := bufio.NewScanner(in)
@@ -112,7 +118,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 			}
 			return status
 		case errors.Is(err, bufio.ErrTooLong), len(line) >= bufio.MaxScanTokenSize:
-			fmt.Fprintln(stderr, "ada: line too long, use --prompt-file - for a longer prompt")
+			fmt.Fprintln(stderr, lineTooLongMessage)
 			return 1
 		case err != nil:
 			fmt.Fprintln(stderr, "ada: cannot read prompt from stdin")
@@ -133,7 +139,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 			var cancel, finishInput func()
 			if editor != nil && !maySignIn(command, arg) {
 				cmdCtx, cancel = context.WithCancel(ctx)
-				finishInput = editor.collect(cmdCtx, cancel)
+				finishInput = editor.collect(cmdCtx, runningInput{interrupt: cancel})
 				output = client.activity
 			}
 			previous, previousMode := id, k.Config.PermissionMode
@@ -208,6 +214,13 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 				}
 				cancel()
 			}
+			if editor != nil && (previous != id || err == nil && (command == "/new" || command == "/rewind")) {
+				editor.draft.cut, editor.unsent = nil, nil
+				if editor.browse != nil {
+					editor.browse.kernel = k
+					editor.browse.history, editor.browse.reply = nil, ""
+				}
+			}
 			if previous != id || previousMode != k.Config.PermissionMode {
 				resume.session(opt, k.CWD, id, k.Config.PermissionMode)
 			}
@@ -237,6 +250,9 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 					status = 1
 				}
 				fmt.Fprintln(stderr, "ada:", ada.Redact(err.Error()))
+				if editor != nil && editor.browse != nil && editor.browse.remember(prompt) {
+					fmt.Fprintln(stderr, "Ctrl+G to choose a model · Ctrl+R to recall your unsent prompt")
+				}
 				terminal.finish(ada.Result{}, err)
 				continue
 			}
@@ -273,7 +289,7 @@ func printResumed(out io.Writer, session ada.Session, k *ada.Kernel) {
 		session.ID, session.Events, lineLabel(session.Title, 60), k.Config.Model, plain(k.CWD))
 }
 
-func printBanner(ctx context.Context, k *ada.Kernel, id string, ephemeral bool, stderr io.Writer) {
+func printBanner(ctx context.Context, k *ada.Kernel, id string, ephemeral, shortcuts bool, stderr io.Writer) {
 	cfg, _, err := k.EffectiveConfig(ctx, k.CWD, k.Config)
 	if err == nil {
 		err = cfg.CheckModelAccess()
@@ -290,6 +306,9 @@ func printBanner(ctx context.Context, k *ada.Kernel, id string, ephemeral bool, 
 		ada.Version, cfg.Model, cfg.PermissionMode, sandbox, badge)
 	if err != nil {
 		fmt.Fprintln(stderr, "Not ready:", plain(ada.Redact(err.Error())))
+		if shortcuts {
+			fmt.Fprintln(stderr, "Ctrl+G to choose a model · /login codex or /login grok to sign in · /provider to check access")
+		}
 	} else {
 		fmt.Fprintln(stderr, "Model configured")
 	}
@@ -298,7 +317,12 @@ func printBanner(ctx context.Context, k *ada.Kernel, id string, ephemeral bool, 
 			printResumed(stderr, session, k)
 		}
 	}
-	fmt.Fprint(stderr, "\x1b[2m/help for commands · Ctrl-C cancels a turn · Ctrl-D exits\x1b[0m\n\n")
+	help := "/help for commands"
+	if shortcuts {
+		help += " · Ctrl+P to search"
+	}
+	fmt.Fprintln(stderr, terminalDim+help+" · Ctrl-C cancels a turn · Ctrl-D exits"+terminalReset)
+	fmt.Fprintln(stderr)
 }
 
 func kernelCommand(command string, commands []ada.Command) bool {
@@ -571,12 +595,19 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string,
 	finished := false
 	started := time.Now()
 	activity := c.activity
+	p := ada.Prompt{Text: prompt, Approve: approve}
+	var finishInput func()
 	if editor != nil {
 		activity = editor.tty
-		defer editor.collect(ctx, stop)()
+		if editor.browse != nil {
+			editor.browse.remember(prompt)
+		}
+		defer editor.startWait()()
+		input := runningInput{interrupt: stop}
+		p.OnTask = onTaskRunning(func() { finishInput = editor.collect(ctx, input) })
 	}
-	question := cliQuestion(in, activity, stop, editor)
-	c.interactiveQuestions = question != nil
+	p.Question = cliQuestion(in, activity, stop, editor)
+	c.interactiveQuestions = p.Question != nil
 	unsubscribe := k.Subscribe(func(update ada.Update) {
 		if update.SessionID == "" {
 			return
@@ -591,10 +622,20 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string,
 		}
 	})
 	defer unsubscribe()
-	result, err := terminalPrompt(ctx, k, id, ada.Prompt{Text: prompt, Approve: approve, Question: question})
+	result, err := terminalPrompt(ctx, k, id, p)
+	if finishInput != nil {
+		finishInput()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	finished = true
+	if editor != nil && editor.browse != nil && c.tty && result.Text != "" && !result.IsError {
+		if len(result.Text) <= 1<<20 {
+			editor.browse.reply = k.Config.Redact(result.Text)
+		} else {
+			editor.browse.reply = "Reply exceeds 1 MiB. Use the terminal scrollback to review it."
+		}
+	}
 	c.endTurn()
 	if err != nil {
 		fmt.Fprintf(c.activity, "\x1b[31merror: %s\x1b[0m\n", ada.Redact(err.Error()))
