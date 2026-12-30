@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
@@ -86,6 +87,95 @@ func TestWebFetchHTMLContent(t *testing.T) {
 				t.Fatalf("want %q without %q, got %q", tc.want, tc.exclude, result.Content)
 			}
 		})
+	}
+}
+
+func TestWebFetchArticle(t *testing.T) {
+	story := strings.Repeat(`<p>City workers reopened the river crossing this morning, restoring the direct route between the old station and the school. According to the published survey, the journey takes eleven minutes, including the new pedestrian signal.</p>`, 3)
+	page := `<title>River crossing | News</title><base href="/elsewhere/">` +
+		`<nav><a href="/menu">MENU</a></nav><article>` + story +
+		`<blockquote>Report <a href="survey?day=1&amp;lang=en#p2">source</a> <a href="#n1">note</a></blockquote>` +
+		`<p><em>Update</em> <a href="JaVaScript:void(0)">action</a> <a href="data:text/html,hidden">text</a>` +
+		` <img alt="map" src="../map.png"> <img alt="diagram" src="javascript:void(0)">` +
+		` <img alt="view" srcset="small.png 1x, large.png 2x"> <img alt="photo" data-srcset="/small.png 1x, /large.png 2x">` +
+		` <img alt="thumb" data-src="/thumb.png"></p>` +
+		`<title>hidden-title</title><script src="/app.js">hidden-script</script><button>hidden-button</button><template>hidden-template</template>` +
+		`<svg><text>hidden-svg</text></svg><iframe src="/embed">hidden-frame</iframe></article><footer>FOOTER</footer>`
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/news/story?rev=1", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, page)
+	}))
+	defer server.Close()
+	script := wire.JSON(wire.Object{"tool": "web_fetch", "input": wire.Object{"url": server.URL + "/start", "article": true}})
+	k, _ := mockKernel(t, script+"\n"+`{"text":"Read."}`, func(c *Config) {
+		c.Titles = false
+		c.Permissions.Allow = []string{"web_fetch(domain:127.0.0.1)"}
+	})
+	session, err := k.NewSession("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fetched Update
+	_, err = k.Prompt(t.Context(), session.ID, Prompt{Text: "Read this story.", Mode: "yolo", Emit: func(u Update) {
+		if u.Kind == "tool_result" {
+			fetched = u
+		}
+	}})
+	text := TaintBody(fetched.Text)
+	if err != nil || fetched.IsError || fetched.Text == text || requests.Load() != 2 {
+		t.Fatalf("article = %q, %v, requests = %d", fetched.Text, err, requests.Load())
+	}
+	for _, want := range []string{"URL: " + server.URL + "/news/story?rev=1", "Title: River crossing | News", "City workers", "*Update*",
+		"[source](" + server.URL + "/news/survey?day=1&lang=en#p2)", "[note](" + server.URL + "/news/story?rev=1#n1)", "action", "diagram", "![map](" + server.URL + "/map.png)",
+		"view photo ![thumb](" + server.URL + "/thumb.png)"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in %q", want, text)
+		}
+	}
+	for _, unwanted := range []string{"menu", "footer", "javascript:", "data:text", "elsewhere", "hidden-"} {
+		if strings.Contains(strings.ToLower(text), unwanted) {
+			t.Errorf("unexpected %q in %q", unwanted, text)
+		}
+	}
+}
+
+func TestWebFetchArticleFallbackAndPaging(t *testing.T) {
+	const address = "https://example.org/story"
+	const nav = `<nav><a href="/menu">MENU</a></nav>`
+	story := nav + `<article><p>` + strings.Repeat("汉", 401) + `</p></article>`
+	s := Scope{}
+	page := func(start int) string {
+		return s.renderFetch(address, "text/html", []byte(story), false, wire.Object{"article": true, "max_chars": 1000, "start": start}).Content
+	}
+	first, last := page(0), page(999)
+	if !utf8.ValidString(first+last) || !strings.Contains(first, "next start=999") || strings.Count(first+last, "汉") != 401 || strings.Contains(first, "MENU") {
+		t.Fatalf("pages = %q, %q", first, last)
+	}
+	for _, tc := range []struct {
+		name, kind, body string
+		raw, truncated   bool
+	}{
+		{"index", "text/html", nav, false, false},
+		{"plain", "text/plain", story, false, false},
+		{"raw", "text/html", story, true, false},
+		{"truncated", "text/html", story, false, true},
+		{"oversize", "text/html", story + strings.Repeat(" ", articleHTMLLimit), false, false},
+		{"code", "text/html", story + `<pre><code class="language-go">run()</code></pre>`, false, false},
+		{"table", "text/html", story + `<table><tr><td>outer<table><tr><td>inner</td></tr></table></td></tr></table>`, false, false},
+	} {
+		opts := wire.Object{"raw": tc.raw}
+		want := s.renderFetch(address, tc.kind, []byte(tc.body), tc.truncated, opts)
+		opts["article"] = true
+		got := s.renderFetch(address, tc.kind, []byte(tc.body), tc.truncated, opts)
+		if got.IsError || got.Content != want.Content || !strings.Contains(got.Content, "MENU") {
+			t.Errorf("%s did not retain the full page: %.160s", tc.name, got.Content)
+		}
 	}
 }
 

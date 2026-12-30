@@ -3,7 +3,6 @@ package ada
 import (
 	"bytes"
 	stdhtml "html"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -41,6 +40,7 @@ var htmlReferenceNames = func() map[string]bool {
 }()
 
 const htmlSpace = " \t\r\n\f"
+const htmlURLBudget = 1 << 20
 
 func looksLikeHTML(data []byte) bool {
 	data = bytes.TrimLeft(bytes.TrimPrefix(data, []byte("\uFEFF")), " \t\r\n")
@@ -72,7 +72,7 @@ func looksLikeHTML(data []byte) bool {
 // Emit markdown in source order so implied HTML5 end tags cannot move formatting
 // across paragraphs, lists, or links.
 func htmlToMarkdown(data []byte, pageURL string) (title, text string) {
-	c := htmlMarkdown{pageURL: pageURL}
+	c := htmlMarkdown{pageURL: pageURL, urlBudget: htmlURLBudget}
 	tokens := html.NewTokenizer(bytes.NewReader(data))
 	offset := 0
 	for {
@@ -183,8 +183,9 @@ type htmlList struct {
 }
 
 type htmlMarkdown struct {
-	pageURL string
-	out     []byte
+	pageURL   string
+	urlBudget int
+	out       []byte
 
 	title        strings.Builder
 	hasTitle     bool
@@ -218,6 +219,18 @@ type htmlMarkdown struct {
 	inCell     bool
 }
 
+// Both renderers omit these subtrees. Raw text elements consume their
+// matching end tag even when their opening tag carries a trailing slash.
+func skippedHTMLTag(tag atom.Atom) (skip, rawText bool) {
+	switch tag {
+	case atom.Title, atom.Script, atom.Style, atom.Textarea, atom.Iframe, atom.Noscript, atom.Xmp, atom.Noembed, atom.Noframes:
+		return true, true
+	case atom.Template, atom.Svg, atom.Math, atom.Button, atom.Select, atom.Datalist, atom.Canvas, atom.Audio, atom.Video, atom.Object:
+		return true, false
+	}
+	return false, false
+}
+
 func (c *htmlMarkdown) startTag(tag atom.Atom, selfClosing bool, tokens *html.Tokenizer, raw []byte, hasAttrs bool) {
 	if c.skipped != 0 {
 		if tag == c.skipped && !selfClosing {
@@ -225,15 +238,13 @@ func (c *htmlMarkdown) startTag(tag atom.Atom, selfClosing bool, tokens *html.To
 		}
 		return
 	}
-	switch tag {
-	case atom.Title, atom.Script, atom.Style, atom.Textarea, atom.Iframe, atom.Noscript, atom.Xmp, atom.Noembed, atom.Noframes:
-		c.skipped, c.skippedDepth = tag, 1
-		return
-	case atom.Template, atom.Svg, atom.Math, atom.Button, atom.Select, atom.Datalist, atom.Canvas, atom.Audio, atom.Video, atom.Object:
-		if !selfClosing {
+	if skip, rawText := skippedHTMLTag(tag); skip {
+		if rawText || !selfClosing {
 			c.skipped, c.skippedDepth = tag, 1
 		}
 		return
+	}
+	switch tag {
 	case atom.Head:
 		c.inHead = true
 	case atom.Html, atom.Meta, atom.Link, atom.Base:
@@ -297,9 +308,8 @@ func (c *htmlMarkdown) startTag(tag atom.Atom, selfClosing bool, tokens *html.To
 		c.preLang = htmlCodeLanguage(readHTMLAttrs(tokens, raw, hasAttrs)["class"])
 	case atom.A:
 		c.closeLink()
-		href := strings.Trim(readHTMLAttrs(tokens, raw, hasAttrs)["href"], " \t\r\n")
-		if href != "" && href != "#" && !strings.HasPrefix(ASCIILower(href), "javascript:") {
-			c.link = resolveHTMLURL(c.pageURL, href)
+		c.link = resolveHTMLURL(c.pageURL, readHTMLAttrs(tokens, raw, hasAttrs)["href"], &c.urlBudget)
+		if c.link != "" {
 			c.opens = append(c.opens, "[")
 		}
 	case atom.Img:
@@ -531,7 +541,7 @@ func (c *htmlMarkdown) image(attrs map[string]string) {
 		src = attrs["data-src"]
 	}
 	c.beginContent()
-	src = strings.Trim(src, " \t\r\n")
+	src = resolveHTMLURL(c.pageURL, src, &c.urlBudget)
 	if src == "" {
 		c.out = append(c.out, alt...)
 		return
@@ -539,7 +549,7 @@ func (c *htmlMarkdown) image(attrs map[string]string) {
 	c.out = append(c.out, "!["...)
 	c.out = append(c.out, alt...)
 	c.out = append(c.out, "]("...)
-	c.out = append(c.out, resolveHTMLURL(c.pageURL, src)...)
+	c.out = append(c.out, src...)
 	c.out = append(c.out, ')')
 }
 
@@ -878,12 +888,28 @@ func collapseHTMLSpace(s string) string {
 
 // The resolved destination is for display. Keep the spelling of its Unicode,
 // spaces, and existing percent escapes while resolving relative paths.
-func resolveHTMLURL(base, ref string) string {
-	if scheme, _, ok := strings.Cut(ref, ":"); ok {
-		if parsed, err := url.Parse(scheme + ":"); err == nil && parsed.IsAbs() {
+func resolveHTMLURL(base, ref string, budget *int) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || ref == "#" || strings.ContainsAny(ref, "\t\r\n\x00") {
+		return ""
+	}
+	if scheme, _, ok := strings.Cut(ref, ":"); ok && !strings.ContainsAny(scheme, "/?#") {
+		switch ASCIILower(scheme) {
+		case "http", "https", "mailto", "tel", "ftp":
 			return ref
 		}
+		return ""
 	}
+	if base == "" {
+		return ref
+	}
+	// Charge both inputs before scanning or copying the base. Even a short
+	// result can require walking a long path or query on every reference.
+	cost := len(base) + len(ref)
+	if cost > *budget {
+		return ""
+	}
+	*budget -= cost
 	scheme, authority, ok := strings.Cut(base, "://")
 	if !ok {
 		return ref
@@ -896,8 +922,6 @@ func resolveHTMLURL(base, ref string) string {
 	baseTail, _, _ := strings.Cut(authority[pathStart:], "#")
 	basePath, _, _ := strings.Cut(baseTail, "?")
 	switch {
-	case ref == "":
-		return origin + baseTail
 	case strings.HasPrefix(ref, "//"):
 		return scheme + ":" + ref
 	case strings.HasPrefix(ref, "#"):

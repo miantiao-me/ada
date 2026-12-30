@@ -47,4 +47,6 @@ Enter `/compact retain decisions and open issues` to guide a summary, or lower [
 
 `--no-net` or `"network": false` disables both web tools. `web_fetch` blocks private and local addresses unless a `web_fetch(domain:...)` rule allows the host. For a fake-IP proxy, set `"web_fetch": { "allow_private_dns": true }` in personal settings. Literal private IPs, local hosts and cloud metadata remain blocked.
 
+`web_fetch` normally returns the whole page as Markdown. For news and blog posts, ask Ada to use `article: true` to focus on the main text. Complex or incomplete pages fall back to the full page. `raw: true` takes precedence and returns the HTML source. Keep the same options when continuing with `start`.
+
 `web_search` uses your configured backend, then checks `BRAVE_API_KEY`, `TAVILY_API_KEY` and `EXA_API_KEY` in order. The fallback is DuckDuckGo.

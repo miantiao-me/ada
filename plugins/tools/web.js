@@ -1,14 +1,15 @@
 register(
   'web_fetch',
-  'Read a URL as Markdown or raw HTML. Pass start to continue.',
-  { url: 'string', start: 'integer', max_chars: 'integer', raw: 'boolean' },
+  'Read a URL as full Markdown. Set article for the main story or raw for source HTML. Keep the same options and pass start to continue.',
+  { url: 'string', start: 'integer', max_chars: 'integer', raw: 'boolean', article: 'boolean' },
   ['url'],
   { policy: 'web', preview: 'url' },
-  ({ url, start, max_chars, raw }) => ({
+  ({ url, start, max_chars, raw, article }) => ({
     op: 'http.document',
     url,
     start,
     raw,
+    article,
     max_chars: range(max_chars, 40000, 1000, 200000)
   }),
   true

@@ -1,6 +1,47 @@
 package ada
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestHTMLLinkDestinations(t *testing.T) {
+	const page = `<a href="JaVa&#x09;Script:void(0)">one</a> <a href="data:text/html,unsafe">two</a> ` +
+		`<img src="javascript:alert(1)" alt="three"> <img data-src="file:///private" alt="four"> ` +
+		`<a href="mailto:example@example.org">mail</a> <a href="/q?url=https://example.net">search</a>`
+	_, got := htmlToMarkdown([]byte(page), "https://example.org/")
+	if want := "one two three four [mail](mailto:example@example.org) [search](https://example.org/q?url=https://example.net)"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestHTMLLinkExpansionBudget(t *testing.T) {
+	// A long query makes each resolution scan the base without inflating the output.
+	const prefix = "https://example.org/news/?q="
+	const cost = 8 << 10
+	page := prefix + strings.Repeat("x", cost-len(prefix)-len("next"))
+	const pairs = htmlURLBudget / (2 * cost)
+	data := []byte(`<article><p>` + strings.Repeat("A report from the city, published today. ", 16) +
+		strings.Repeat(`<a href="next">go</a> <img src="icon" alt="pic"> `, pairs) +
+		`<a href="more">last</a> <img src="late" alt="chart"> <a href="https://cdn.example.org/file">file</a></p></article>`)
+	for _, tc := range []struct {
+		name   string
+		render func([]byte, string) (string, string)
+	}{
+		{"full page", htmlToMarkdown},
+		{"article", articleMarkdown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, got := tc.render(data, page)
+			if n := strings.Count(got, "[go](https://example.org/news/next) ![pic](https://example.org/news/icon)"); n != pairs {
+				t.Errorf("expanded %d link and image pairs, want %d", n, pairs)
+			}
+			if !strings.HasSuffix(got, "last chart [file](https://cdn.example.org/file)") {
+				t.Errorf("unexpected text after URL budget exhausted: %q", got[max(0, len(got)-120):])
+			}
+		})
+	}
+}
 
 func TestHTMLMarkdownStructure(t *testing.T) {
 	const page = "https://example.org/guides/intro.html?lang=en"

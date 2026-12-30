@@ -323,13 +323,20 @@ func (s Scope) renderFetch(finalURL, contentType string, data []byte, truncated 
 		}
 		return failure(fmt.Errorf("%s[binary content (%s, %d bytes) not shown]", header, contentType, len(data)))
 	}
-	text := string(data)
+	var text string
 	if isHTML && input["raw"] != true {
 		var title string
-		title, text = htmlToMarkdown(data, finalURL)
+		if input["article"] == true && !truncated {
+			title, text = articleMarkdown(data, finalURL)
+		}
+		if text == "" {
+			title, text = htmlToMarkdown(data, finalURL)
+		}
 		if title != "" {
 			header += "Title: " + title + "\n"
 		}
+	} else {
+		text = string(data)
 	}
 	if !utf8.ValidString(text) {
 		var valid strings.Builder
