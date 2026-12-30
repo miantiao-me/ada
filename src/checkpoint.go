@@ -490,12 +490,24 @@ func (s *Store) Checkpoint(id string) (Checkpoint, error) {
 
 func (s *Store) checkpoint(ctx context.Context, id string) (Checkpoint, error) {
 	cp := Checkpoint{Format: checkpointFormat, Version: checkpointVersion, Children: []CheckpointSession{}, Blobs: map[string]string{}, secrets: s.secrets}
+	// ReadOnly alone does not override the writer connection's BEGIN IMMEDIATE.
+	reader, err := s.openReadOnly()
+	if err != nil {
+		return cp, err
+	}
+	if reader != s {
+		defer reader.Close()
+	}
 	// The head, descendants, events and snapshots must come from the same committed state.
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := reader.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return cp, err
 	}
 	defer tx.Rollback()
+	// sql.Open is lazy. Check again once the transaction has its connection.
+	if err := reader.checkFile(); err != nil {
+		return cp, err
+	}
 	root, err := lookupSession(tx, id)
 	if err != nil {
 		return cp, err
@@ -525,6 +537,9 @@ func (s *Store) checkpoint(ctx context.Context, id string) (Checkpoint, error) {
 			return err
 		}
 		for i, e := range events {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if !wire.ValidJSONDocument(e.Payload) {
 				// Keep the event as a branch anchor even if its contents are unreadable.
 				events[i].Payload = json.RawMessage("null")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,7 +27,9 @@ type Store struct {
 	lockMu      sync.Mutex
 	locks       map[string]*sessionLock
 	db          *sql.DB
-	uri         string
+	closed      atomic.Bool
+	path        string
+	file        os.FileInfo
 	ephemeral   bool
 	readOnly    bool
 	secrets     *trackedSecrets
@@ -155,15 +159,22 @@ func absoluteStorePath(path string) (string, error) {
 	return filepath.Abs(path)
 }
 
+func storeURI(path string) string {
+	if path == "" || path == ":memory:" {
+		return "file:" + path
+	}
+	clean := filepath.ToSlash(path)
+	if !strings.HasPrefix(clean, "/") {
+		clean = "/" + clean
+	}
+	return (&url.URL{Scheme: "file", Path: clean}).String()
+}
+
 func OpenStore(path string) (*Store, error) {
-	dsn := "file::memory:"
 	var openErr error
-	var empty bool
-	switch path {
-	case "":
-		dsn = "file:"
-	case ":memory:":
-	default:
+	var file os.FileInfo
+	ephemeral := path == "" || path == ":memory:"
+	if !ephemeral {
 		requested := path
 		var err error
 		path, err = absoluteStorePath(path)
@@ -179,42 +190,44 @@ func OpenStore(path string) (*Store, error) {
 			if !errors.Is(err, os.ErrPermission) && !errors.Is(err, syscall.EROFS) {
 				return nil, openErr
 			}
+			file, err = os.Stat(path)
 		} else {
-			info, statErr := f.Stat()
-			empty = statErr == nil && info.Size() == 0
+			file, err = f.Stat()
 			if err := f.Close(); err != nil {
 				return nil, err
 			}
+		}
+		if err != nil {
+			return nil, storeOpenError{requested, err}
 		}
 		// Every alias of the database must share the same process locks.
 		path, err = ResolveExistingPath(path)
 		if err != nil {
 			return nil, storeOpenError{requested, err}
 		}
-		clean := filepath.ToSlash(path)
-		if !strings.HasPrefix(clean, "/") {
-			clean = "/" + clean
-		}
-		dsn = (&url.URL{Scheme: "file", Path: clean}).String()
 	}
-	store := &Store{activityDir: path + ".runs", uri: dsn, ephemeral: path == "" || path == ":memory:", locks: make(map[string]*sessionLock)}
+	store := &Store{activityDir: path + ".runs", path: path, file: file, ephemeral: ephemeral, locks: make(map[string]*sessionLock)}
 	if openErr != nil {
 		return store.openReadOnlyStore(openErr)
 	}
 	// Acquire the write lock before reading the head so concurrent writers can wait.
-	db, err := sql.Open("sqlite3", dsn+"?_txlock=immediate&_busy_timeout=5000&_foreign_keys=on&_synchronous=FULL")
+	db, err := sql.Open("sqlite3", storeURI(path)+"?_txlock=immediate&_busy_timeout=5000&_foreign_keys=on&_synchronous=FULL")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	store.db = db
-	if err := enableStoreWAL(db, empty); err != nil {
+	if err := enableStoreWAL(db, file != nil && file.Size() == 0); err != nil {
 		db.Close()
 		return store.recoverReadOnly(storeSetupError{"schema", err})
 	}
 	if err := store.initSchema(); err != nil {
 		db.Close()
 		return store.recoverReadOnly(err)
+	}
+	if err := store.checkFile(); err != nil {
+		db.Close()
+		return nil, err
 	}
 	return store, nil
 }
@@ -244,16 +257,50 @@ func (s *Store) openReadOnlyStore(cause error) (*Store, error) {
 	return nil, cause
 }
 
+// A new connection must see the original database. Its size and mtime can
+// legitimately change as SQLite checkpoints the WAL.
+func (s *Store) checkFile() error {
+	if s.ephemeral {
+		return nil
+	}
+	info, err := os.Stat(s.path)
+	if err != nil {
+		return storeOpenError{s.path, err}
+	}
+	if !os.SameFile(s.file, info) {
+		return errors.New("session database was replaced")
+	}
+	return nil
+}
+
 func (s *Store) openReadOnly() (*Store, error) {
+	if s.closed.Load() {
+		return nil, sql.ErrConnDone
+	}
+	if err := s.checkFile(); err != nil {
+		return nil, err
+	}
 	if s.ephemeral || s.readOnly {
 		// An ephemeral database is connection-local, and a read-only store already has a reader.
 		return s, nil
 	}
-	db, err := sql.Open("sqlite3", s.uri+"?mode=ro&_busy_timeout=5000")
-	if err != nil {
+	db := sql.OpenDB(readOnlyConnector{s})
+	return &Store{activityDir: s.activityDir, path: s.path, file: s.file, db: db, readOnly: true, secrets: s.secrets}, nil
+}
+
+// The RPC reader opens SQLite connections lazily. Verify each new connection
+// before the pool can retain a database temporarily occupying the same path.
+type readOnlyConnector struct{ store *Store }
+
+func (c readOnlyConnector) Driver() driver.Driver {
+	return &sqlite3.SQLiteDriver{ConnectHook: func(*sqlite3.SQLiteConn) error { return c.store.checkFile() }}
+}
+
+func (c readOnlyConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return &Store{activityDir: s.activityDir, uri: s.uri, db: db, readOnly: true, secrets: s.secrets}, nil
+	return c.Driver().Open(storeURI(c.store.path) + "?mode=ro&_busy_timeout=5000")
 }
 
 func enableStoreWAL(db *sql.DB, empty bool) error {
@@ -314,7 +361,10 @@ func (s *Store) initSchema() error {
 	return nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	s.closed.Store(true) // A checkpoint must not reopen the path after Close.
+	return s.db.Close()
+}
 
 func (s *Store) NewSession(cwd string) (Session, error) {
 	return s.NewChild(cwd, "", "", "")
