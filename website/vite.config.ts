@@ -1,4 +1,4 @@
-import { markdownAssets } from "./scripts/markdown.ts"
+import { docsFrontmatter, isInstallCommand, markdownAssets } from "./scripts/markdown.ts"
 import { readFile } from "node:fs/promises"
 import tailwindcss from "@tailwindcss/vite"
 import { tanstackStart } from "@tanstack/react-start/plugin/vite"
@@ -24,9 +24,7 @@ export default defineConfig({
       transform: {
         order: "pre",
         filter: { id: /\/docs\/[^/]+\.md(?:\?|$)/ },
-        handler(source) {
-          return source.replace(/^# (.+)$/m, (_, title) => `---\ntitle: ${JSON.stringify(title)}\n---`)
-        },
+        handler: docsFrontmatter,
       },
     },
     fumadocsMdx({
@@ -36,7 +34,7 @@ export default defineConfig({
             themes: { light: "github-light", dark: "github-dark" },
             transformers: [{
               pre(node) {
-                if (this.source.includes(sourceInstallBase + "/install.")) {
+                if (isInstallCommand(this.source)) {
                   node.properties["data-install"] = this.source.trimEnd()
                 }
               },
