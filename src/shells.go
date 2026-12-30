@@ -16,11 +16,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/miantiao-me/ada/src/wire"
+	"github.com/smallnest/ringbuffer"
 )
 
 type tailBuffer struct {
 	mu      sync.Mutex
-	data    []byte
+	data    []byte // After overflow this backs the full ring. len(data) always counts unread bytes.
+	ring    *ringbuffer.RingBuffer
 	dropped int
 }
 
@@ -28,17 +30,32 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	const limit = 4 << 20
-	b.dropped += max(0, len(b.data)+len(p)-limit)
-	if len(p) >= limit {
-		b.data = append(b.data[:0], p[len(p)-limit:]...)
-	} else {
-		if n := len(b.data) + len(p) - limit; n > 0 {
-			copy(b.data, b.data[n:])
-			b.data = b.data[:len(b.data)-n]
-		}
+	free := limit - len(b.data)
+	if len(p) <= free {
 		b.data = append(b.data, p...)
+		return len(p), nil
 	}
-	return len(p), nil
+	if b.ring == nil {
+		// Small jobs pay only for their output. Reuse the slice on the first overflow.
+		data := slices.Grow(b.data, free)[:limit]
+		ring := ringbuffer.NewBuffer(data).SetOverwrite(true)
+		if len(p) < limit {
+			if _, err := ring.Write(b.data); err != nil {
+				return 0, err
+			}
+		}
+		b.data, b.ring = data, ring
+	}
+	b.dropped += len(p) - free
+	return b.ring.Write(p)
+}
+
+// snapshot returns unread bytes in order while the caller holds mu.
+func (b *tailBuffer) snapshot() []byte {
+	if b.ring != nil {
+		return b.ring.Bytes(nil)
+	}
+	return b.data
 }
 
 // consume removes the snapshot read by a poll. Writers may have appended
@@ -49,11 +66,21 @@ func (b *tailBuffer) consume(ctx context.Context, n int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	b.data = b.data[max(0, n-b.dropped):]
-	b.dropped = max(0, b.dropped-n)
-	if len(b.data) == 0 {
+	skip := max(0, n-b.dropped)
+	if skip == len(b.data) {
 		b.data = nil
+	} else if b.ring != nil {
+		// Copy only what arrived during filtering, even when it wraps.
+		tail := make([]byte, len(b.data)-skip)
+		if _, err := b.ring.PeekAt(skip, tail); err != nil {
+			return err
+		}
+		b.data = tail
+	} else {
+		b.data = b.data[skip:]
 	}
+	b.ring = nil
+	b.dropped = max(0, b.dropped-n)
 	return nil
 }
 
@@ -372,7 +399,7 @@ func (k *Kernel) background(ctx context.Context, s Scope, name string, input wir
 		return failure(err)
 	}
 	job.buf.mu.Lock()
-	text, dropped := string(job.buf.data), job.buf.dropped
+	text, dropped := string(job.buf.snapshot()), job.buf.dropped
 	status, code := job.status, job.code
 	job.buf.mu.Unlock()
 
