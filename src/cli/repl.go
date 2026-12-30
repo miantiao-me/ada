@@ -320,6 +320,7 @@ func printBanner(ctx context.Context, k *ada.Kernel, id string, ephemeral, short
 	help := "/help for commands"
 	if shortcuts {
 		help += " · Ctrl+P to search"
+		fmt.Fprintln(stderr, terminalDim+"While working, Enter guides the next call · Ctrl+Enter or Ctrl+J queues a turn"+terminalReset)
 	}
 	fmt.Fprintln(stderr, terminalDim+help+" · Ctrl-C cancels a turn · Ctrl-D exits"+terminalReset)
 	fmt.Fprintln(stderr)
@@ -589,6 +590,25 @@ func terminalPrompt(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt)
 	return k.Prompt(ctx, id, p)
 }
 
+func (c *lineClient) steer(k *ada.Kernel, id, text string) error {
+	err := k.Steer(id, text)
+	if err != nil && !errors.Is(err, ada.ErrNoActiveTask) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.beforeActivity()
+		fmt.Fprintln(c.activity, "ada:", plain(k.Config.Redact(err.Error())))
+	}
+	return err
+}
+
+// Acknowledge guidance between replies so it never splits a streaming line.
+func (c *lineClient) showGuidance(text string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.beforeActivity()
+	fmt.Fprintln(c.activity, c.style("[next model call]", terminalDim), lineLabel(text, 120))
+}
+
 func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string, in *os.File, approve ada.Approve, editor *lineEditor) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
@@ -604,6 +624,11 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string,
 		}
 		defer editor.startWait()()
 		input := runningInput{interrupt: stop}
+		// Manual compaction returns after the summary, outside the model loop.
+		if command, _ := splitCommand(prompt); command != "/compact" {
+			input.steer = func(text string) error { return c.steer(k, id, text) }
+			p.OnSteer = c.showGuidance
+		}
 		p.OnTask = onTaskRunning(func() { finishInput = editor.collect(ctx, input) })
 	}
 	p.Question = cliQuestion(in, activity, stop, editor)
@@ -1040,6 +1065,6 @@ func replHelp(commands []ada.Command) string {
 			fmt.Fprintf(&b, "  %s%s%s%s %s\n", terminalAccent, label, padding, terminalReset, description)
 		}
 	}
-	b.WriteString(terminalDim + "@path attaches a file, @path:10-20 attaches a range\nEnter queues your next message while Ada is working\nCtrl+C cancels a turn · Ctrl+D exits\n" + websiteURL + terminalReset)
+	b.WriteString(terminalDim + "@path attaches a file, @path:10-20 attaches a range\nWhile Ada works, Enter guides the next model call\nCtrl+Enter or Ctrl+J queues a new turn\nCtrl+P commands · Ctrl+G models · Ctrl+N sessions · Ctrl+R history · Ctrl+O last reply\nCtrl+C cancels a turn · Ctrl+D exits\n" + websiteURL + terminalReset)
 	return b.String()
 }

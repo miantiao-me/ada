@@ -23,6 +23,8 @@ func TestReplHelpStylesAndAlignsCommands(t *testing.T) {
 		"\x1b[1magent commands\x1b[0m\n  \x1b[36m/group [任务]               \x1b[0m Group notes\n",
 		"@path attaches a file",
 		"https://ada.agi.li/",
+		"Enter guides the next model call",
+		"Ctrl+Enter or Ctrl+J queues a new turn",
 		"Ctrl+C cancels a turn · Ctrl+D exits",
 	} {
 		if !strings.Contains(help, want) {
@@ -385,6 +387,20 @@ func TestLineShowsSessionModelAcrossCommands(t *testing.T) {
 		if !strings.Contains(activity.String(), want) {
 			t.Errorf("line output is missing %q\n%s", want, activity.String())
 		}
+	}
+}
+
+func TestGuidanceWaitsForStreamingMessage(t *testing.T) {
+	var out strings.Builder
+	c := lineClient{tty: true, out: &out, activity: &out}
+	c.emit(ada.Update{Kind: "text", Text: "```go\nvar "})
+	c.emit(ada.Update{Kind: "text", Text: "value int\n```"})
+	c.showGuidance("change topic")
+	c.emit(ada.Update{Kind: "text", Text: "Revised"})
+	c.emit(ada.Update{Kind: "turn_end"})
+	got := ansi.Strip(out.String())
+	if !strings.Contains(got, "var value int\n[next model call] change topic\nRevised\n") || strings.Count(got, "change topic") != 1 {
+		t.Errorf("unexpected guidance placement in %q", got)
 	}
 }
 

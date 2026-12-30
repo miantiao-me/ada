@@ -11,7 +11,14 @@ ada --output-format stream-json < prompt.txt
 
 Use `ada help` or `ada help models` to see available commands and flags. A positional prompt such as `ada "Summarize notes.md"` runs one task. Use `ada -p "help"` or `ada -- help` to send literal text that looks like a command. After `--`, every argument is part of the prompt.
 
-In a terminal, `ada` opens a conversation. You can edit your next message while Ada replies. Press Enter to queue it. Ada sends queued messages in order, each as a separate turn. Approvals and questions use a separate prompt and leave your draft and queue intact. Ctrl+C cancels the current turn or a running command such as `/usage`.
+In a terminal, `ada` opens a conversation. At an idle prompt, both Enter and Ctrl+Enter send your message. While Ada works, choose when your input takes effect.
+
+| Key | What happens while Ada works |
+| --- | --- |
+| Enter | Add instructions to the current task’s [next model call](tasks.md#guide-a-running-task). If the task has stopped accepting input, Ada queues a new turn. |
+| Ctrl+Enter or Ctrl+J | Queue a separate user turn. Ada starts queued turns automatically in order after the current task finishes. |
+
+Use Ctrl+J if your terminal sends the same key for Enter and Ctrl+Enter. You can queue a new task and still use Enter to guide the current one. Slash commands and any messages queued behind them stay in order. During `/compact`, Ada saves new messages for the next turn. Approvals and questions use a separate prompt and leave your draft and queue intact. Ctrl+C cancels the current turn or a running command such as `/usage`.
 
 When a command starts a sign-in, Ada discards any input you typed after that command to keep credentials out of the conversation. Wait for the sign-in prompt before entering an API token.
 

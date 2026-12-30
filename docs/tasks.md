@@ -73,7 +73,11 @@ Ada waits for delegated work and validates one complete document. Keep schema re
 
 ## Guide a running task
 
-Run `ada -p "Analyze sales.csv" --steer-stdin` and send one instruction per line. Guidance passes through `user_prompt` hooks at the next model boundary. Input closes before the final allowed request. Interactive approvals are unavailable. In-flight operations may finish. An ordinary ACP prompt queues a separate turn.
+While Ada works in the [interactive CLI](integrations.md#cli), type a correction such as `Use the 2025 figures` and press Enter. The current request or tool can finish. Ada passes your instructions through `user_prompt` hooks and sends them on the next model call within the current task’s limits. If the model has proposed tools that have yet to start, Ada asks it to reconsider the plan first.
+
+Press Ctrl+Enter or Ctrl+J to queue a separate turn with its own limits. Ada also queues an Enter submission if the task has already closed input for its final allowed request.
+
+For scripts, run `ada -p "Analyze sales.csv" --steer-stdin` and send one instruction per line. Input closes before the final allowed request. Interactive approvals are unavailable. An ordinary ACP prompt queues a separate turn.
 
 ## Questions and waits
 

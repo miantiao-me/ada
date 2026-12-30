@@ -338,6 +338,73 @@ def terminal(*flags, env=None):
         os.close(slave)
 
 
+# Ctrl+Enter defers a user turn. A later Enter can still guide the active
+# turn. Inspect the model inputs as well as the terminal's turn boundaries.
+control_enter = b"\x1b[13;5u"
+record.unlink(missing_ok=True)
+script.write_text('\n'.join(json.dumps(step) for step in [
+    {"text": "Working now", "delay_ms": 900, "tool": "write", "input": {"path": str(target), "content": "skip me"}},
+    {"text": "Revised"}, {"text": "Later answer"}, {"text": "Last answer"},
+]) + '\n')
+with terminal("--no-save", "--mode", "ask", env=env) as (proc, master, display):
+    os.write(master, b"initial task\r")
+    wait_for(master, display, lambda: b"Working now" in display)
+    assert b"Working now" in display, display
+    os.write(master, b"deferred task" + control_enter[:3])
+    os.write(master, control_enter[3:] + "改用中文\r\nkeep it short\r".encode() + b"last task\ndraft")
+    wait_for(master, display, lambda: display.count(b"state=done:") == 3 and b"draft" in display.split(b"state=done:")[-1])
+    assert b"Allow write?" not in display and not target.exists(), display
+    assert b"[2 queued]" in display and b"draft" in display.split(b"state=done:")[-1], display
+    assert display.count(b"[next model call]") == 2, display
+    turns = display.split(b"state=done:")
+    assert turns[0].index(b"Working now") < turns[0].index(b"[next model call]") < turns[0].index(b"Revised"), display
+    assert len(turns) == 4 and b"Revised" in turns[0] and b"Later answer" in turns[1] and b"Last answer" in turns[2], display
+    requests = [json.loads(line)["messages"] for line in record.read_text().splitlines()]
+    assert len(requests) == 4, requests
+    texts = [[block["text"] for message in messages if message["role"] == "user"
+              for block in message["content"] if block["type"] == "text"] for messages in requests]
+    wanted = ["initial task", "改用中文", "keep it short", "deferred task", "last task"]
+    assert texts == [wanted[:n] for n in (1, 3, 4, 5)], texts
+    os.write(master, b"\x15/exit\r")
+    assert proc.wait(timeout=3) == 0
+print("enter-guides-ctrl-enter-queues")
+
+
+# A turn with only one step closes input before its first model call. The
+# next Enter must survive that boundary, even if the first reply is streaming.
+record.unlink(missing_ok=True)
+script.write_text('{"text":"Last step","delay_ms":600}\n{"text":"New turn"}\n')
+with terminal("--no-save", "--max-steps", "1", env=env) as (proc, master, display):
+    os.write(master, b"first" + control_enter)
+    wait_for(master, display, lambda: b"Last step" in display)
+    assert b"Last step" in display, display
+    os.write(master, b"late\r")
+    wait_for(master, display, lambda: display.count(b"state=done:") == 2)
+    turns = display.split(b"state=done:")
+    assert len(turns) == 3 and b"[1 queued]" in turns[0] and b"New turn" in turns[1], display
+    assert b"[next model call]" not in display, display
+    prompts = [json.loads(line)["messages"][-1]["content"][-1]["text"] for line in record.read_text().splitlines()]
+    assert prompts == ["first", "late"], prompts
+    os.write(master, b"/exit\r")
+    assert proc.wait(timeout=3) == 0
+print("late-input-queued")
+
+
+# Manual compaction calls the model but never consumes task guidance.
+record.unlink(missing_ok=True)
+script.write_text('{"text":"Ready"}\n{"text":"Summary","delay_ms":600}\n{"text":"After"}\n')
+with terminal("--no-save", env=env) as (proc, master, display):
+    os.write(master, b"first\r/compact\r")
+    wait_for(master, display, lambda: b"compacting the conversation" in display)
+    assert b"compacting the conversation" in display, display
+    os.write(master, b"after summary\r/exit\r")
+    wait_for(master, display, lambda: b"state=clear:" in display)
+    assert proc.wait(timeout=3) == 0 and b"[next model call]" not in display, display
+    requests = [json.loads(line)["messages"] for line in record.read_text().splitlines()]
+    assert len(requests) == 3 and requests[-1][-1]["content"][-1]["text"] == "after summary", requests
+print("input-during-compaction")
+
+
 # First run uses an empty home. The picker can fill a login command without
 # starting sign-in, and the unsent message is still available afterwards.
 first_home = Path.cwd() / "first-home"
