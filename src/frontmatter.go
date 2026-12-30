@@ -2,8 +2,11 @@ package ada
 
 import (
 	"errors"
+	"io"
 	"strconv"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 )
 
 const (
@@ -43,40 +46,79 @@ func frontmatter(text string) (map[string]string, string, error) {
 }
 
 func frontmatterFields(lines []string) map[string]string {
+	// Walk scalar pairs in source order. Decoding into a map would reject
+	// duplicate keys and expand aliases, neither of which we need here.
+	var doc yaml.Node
+	dec := yaml.NewDecoder(strings.NewReader(strings.Join(lines, "\n")))
+	// An explicit YAML end marker can precede more legacy fields.
+	if dec.Decode(&doc) != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode || dec.Decode(new(yaml.Node)) != io.EOF {
+		return legacyFrontmatterFields(lines)
+	}
+	root := doc.Content[0]
 	fields := map[string]string{}
-	for i := 0; i < len(lines); i++ {
-		line := strings.TrimRight(lines[i], "\r")
+	for i := 0; i < len(root.Content); i += 2 {
+		key, value := root.Content[i], root.Content[i+1]
+		if _, exists := fields[key.Value]; exists || key.Kind != yaml.ScalarNode {
+			continue
+		}
+		// A plain key can mix legacy values with other YAML fields. Preserve
+		// literal escapes, inline # text and Ada's block folding per field.
+		if root.Style == 0 && key.Style == 0 {
+			if key.Column != 1 || key.Line > len(lines) {
+				return legacyFrontmatterFields(lines)
+			}
+			name, raw, _ := strings.Cut(lines[key.Line-1], ":")
+			if strings.Trim(name, frontmatterSpace) != key.Value {
+				return legacyFrontmatterFields(lines)
+			}
+			raw = strings.Trim(raw, frontmatterSpace)
+			if value.Kind != yaml.ScalarNode || raw != value.Value {
+				fields[key.Value] = literalFrontmatterValue(raw, lines[key.Line:])
+				continue
+			}
+		}
+		if value.Kind == yaml.ScalarNode {
+			fields[key.Value] = value.Value
+		}
+	}
+	return fields
+}
+
+func literalFrontmatterValue(value string, rest []string) string {
+	if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[len(value)-1] == value[0] {
+		return value[1 : len(value)-1]
+	}
+	if !strings.HasPrefix(value, ">") && !strings.HasPrefix(value, "|") {
+		return value
+	}
+	sep := byte('\n')
+	if value[0] == '>' {
+		sep = ' '
+	}
+	var block strings.Builder
+	for _, next := range rest {
+		next = strings.TrimRight(next, "\r")
+		if next != "" && next[0] != ' ' && next[0] != '\t' {
+			break
+		}
+		if block.Len() > 0 {
+			block.WriteByte(sep)
+		}
+		block.WriteString(strings.Trim(next, frontmatterSpace))
+	}
+	return block.String()
+}
+
+func legacyFrontmatterFields(lines []string) map[string]string {
+	fields := map[string]string{}
+	for i, line := range lines {
 		if line == "" || strings.ContainsRune(" \t#", rune(line[0])) {
 			continue
 		}
 		key, value, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		key, value = strings.Trim(key, frontmatterSpace), strings.Trim(value, frontmatterSpace)
-		if strings.HasPrefix(value, ">") || strings.HasPrefix(value, "|") {
-			sep := "\n"
-			if value[0] == '>' {
-				sep = " "
-			}
-			var block strings.Builder
-			for i+1 < len(lines) {
-				next := strings.TrimRight(lines[i+1], "\r")
-				if next != "" && next[0] != ' ' && next[0] != '\t' {
-					break
-				}
-				i++
-				if block.Len() > 0 {
-					block.WriteString(sep)
-				}
-				block.WriteString(strings.Trim(next, frontmatterSpace))
-			}
-			value = block.String()
-		} else if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[len(value)-1] == value[0] {
-			value = value[1 : len(value)-1]
-		}
-		if _, exists := fields[key]; !exists {
-			fields[key] = value
+		key = strings.Trim(key, frontmatterSpace)
+		if _, exists := fields[key]; ok && !exists {
+			fields[key] = literalFrontmatterValue(strings.Trim(value, frontmatterSpace), lines[i+1:])
 		}
 	}
 	return fields
