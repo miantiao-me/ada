@@ -34,6 +34,7 @@ type turnBudget struct {
 	maxSteps, limit int
 	started         time.Time
 	warnedCost      bool
+	warnTimeAt      time.Duration
 	finalReason     toolSkipReason
 }
 
@@ -47,7 +48,32 @@ func newTurnBudget(s Scope, claim *recoveryClaim, started time.Time) turnBudget 
 	if s.turnDepth() > 0 {
 		limit++
 	}
-	return turnBudget{maxSteps: maxSteps, limit: limit, started: started}
+	b := turnBudget{maxSteps: maxSteps, limit: limit, started: started}
+	if !s.replay && s.task != nil && !s.task.deadline.IsZero() {
+		b.warnTimeAt = time.Duration(s.task.options.TimeoutMS) * (3 * time.Millisecond / 10)
+	}
+	return b
+}
+
+// Use the shared deadline even on the first step after a wait or delegation.
+// A long request can cross both thresholds. Only send the more urgent note.
+func (b *turnBudget) timeNote(task *taskRun) string {
+	if b.warnTimeAt == 0 {
+		return ""
+	}
+	left := time.Until(task.deadline)
+	if left < time.Millisecond || left > b.warnTimeAt {
+		return ""
+	}
+	urgentAt := time.Duration(task.options.TimeoutMS) * (time.Millisecond / 10)
+	advice := "Prioritize a working deliverable and leave time to verify it."
+	if left <= urgentAt {
+		b.warnTimeAt = 0
+		advice = "Save the best result, run essential checks and report anything unfinished."
+	} else {
+		b.warnTimeAt = urgentAt
+	}
+	return fmt.Sprintf("Time budget: %s remaining. %s", shortDuration(int(left.Milliseconds())), advice)
 }
 
 func (k *Kernel) addTurnNote(ctx context.Context, session, note string) error {
@@ -88,10 +114,18 @@ func (b *turnBudget) beginStep(ctx context.Context, k *Kernel, s Scope, r *Resul
 			return false, err
 		}
 	}
+	if b.finalReason != "" {
+		return true, nil
+	}
+	if note := b.timeNote(s.task); note != "" {
+		if err := k.addTurnNote(ctx, s.Session.ID, note); err != nil {
+			return false, err
+		}
+	}
 	remaining := b.maxSteps - step
 	warnSteps := remaining == min(max(1, b.maxSteps/5), 10)
 	warnCost := !b.warnedCost && budget > 0 && cost >= budget*0.8
-	if b.finalReason == "" && step > 0 && (warnSteps || warnCost) {
+	if step > 0 && (warnSteps || warnCost) {
 		elapsed := 0
 		if !s.replay {
 			elapsed = int(time.Since(b.started).Milliseconds())

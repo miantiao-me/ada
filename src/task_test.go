@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/miantiao-me/ada/src/wire"
@@ -48,6 +49,69 @@ func TestTaskBudgets(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTaskTimeBudgetInModelRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k, dir := mockKernel(t, `{"tool":"read","input":{"path":"model.jsonl"},"delay_ms":7000}
+{"tool":"read","input":{"path":"model.jsonl"},"delay_ms":500}
+{"tool":"read","input":{"path":"model.jsonl"},"delay_ms":1500}
+{"tool":"read","input":{"path":"model.jsonl"}}
+{"text":"done"}`)
+		k.llm.record = filepath.Join(dir, "requests.jsonl")
+		s, err := k.NewSession(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := k.Prompt(t.Context(), s.ID, Prompt{Text: "inspect", Task: TaskOptions{TimeoutMS: 10000}})
+		if err != nil || r.Text != "done" {
+			t.Fatal(r, err)
+		}
+		data, err := os.ReadFile(k.llm.record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := strings.Split(strings.TrimSpace(string(data)), "\n")
+		if len(rows) != 5 {
+			t.Fatalf("recorded %d requests", len(rows))
+		}
+		system := wire.JSON(wire.Parse(rows[0])["system"])
+		if !strings.Contains(system, "task_timeout=10s") {
+			t.Fatal("missing time limit in initial request")
+		}
+		for i, count := range []int{0, 1, 1, 2, 2} {
+			req := wire.Parse(rows[i])
+			if wire.JSON(req["system"]) != system {
+				t.Errorf("system prompt changed at step %d", i+1)
+			}
+			messages := wire.JSON(req["messages"])
+			if strings.Count(messages, "Time budget:") != count ||
+				strings.Contains(messages, "3.0s remaining") != (count >= 1) ||
+				strings.Contains(messages, "1.0s remaining") != (count == 2) {
+				t.Errorf("step %d messages = %s", i+1, messages)
+			}
+		}
+	})
+}
+
+func TestTaskTimeBudgetAfterRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := Scope{task: &taskRun{}}
+		claim := &recoveryClaim{budget: taskBudget{Deadline: time.Now().Add(50 * time.Millisecond)}}
+		s.initTaskBudget(TaskOptions{TimeoutMS: 1000}, claim)
+		b := newTurnBudget(s, claim, time.Now())
+		if note := b.timeNote(s.task); !strings.Contains(note, "50ms remaining. Save") {
+			t.Fatalf("expected only the urgent reminder, got %q", note)
+		}
+		if note := b.timeNote(s.task); note != "" {
+			t.Fatalf("repeated reminder: %s", note)
+		}
+		s.replay = true
+		b = newTurnBudget(s, claim, time.Now())
+		if note := b.timeNote(s.task); note != "" {
+			t.Fatalf("wall-clock reminder during replay: %s", note)
+		}
+	})
 }
 
 func TestToolBudgetAllowsFinalAnswer(t *testing.T) {

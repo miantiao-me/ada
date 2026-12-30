@@ -7,7 +7,7 @@ Enter `/tools` to check what your [profile](tasks.md#profiles-and-workspaces) an
 | `read` | Open text, images or directory listings. |
 | `grep`, `glob` | Search content by regex or list matching paths newest first. Both respect `.gitignore` and skip `.git` and credential stores. |
 | `write`, `edit` | Create or replace a file, or replace exact text. Both support [rewind](rewind.md). |
-| `bash` | Run a command. Use `write_paths` for extra directories and `run_in_background` for servers. |
+| `bash` | Run a command. Use `write_paths` for extra directories and `run_in_background` for temporary jobs. |
 | `bash_output`, `bash_kill` | Read or stop a background process. |
 | `web_fetch`, `web_search` | Fetch Markdown, text or images, or search the web. |
 | `history_search` | Find earlier messages on the active branch. |
@@ -18,7 +18,11 @@ Enter `/tools` to check what your [profile](tasks.md#profiles-and-workspaces) an
 
 Independent calls can run in parallel. Ada orders conflicting file operations, calls to the same MCP server and operations on one background handle. A read or search after a write sees the change.
 
+## Background commands
+
 A foreground `bash` command has two minutes by default. Background commands run until they finish, you stop them or Ada exits. Set `timeout_ms` on either kind of command to limit it to 1–1800 seconds.
+
+In a one-shot run such as `ada -p`, Ada exits after the reply. Use a service manager for a server that must stay up afterwards. Check readiness by sending a real request from a separate client.
 
 ## Long output
 

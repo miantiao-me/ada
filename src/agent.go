@@ -329,6 +329,9 @@ func (k *Kernel) basePrompt(scope Scope) string {
 		fmt.Fprintf(&b, "additional workspaces: %s\n", wire.JSON(roots))
 	}
 	fmt.Fprintf(&b, "limits: max_steps=%d", s.Config.MaxSteps)
+	if s.task != nil && s.task.options.TimeoutMS > 0 {
+		fmt.Fprintf(&b, ", task_timeout=%s", time.Duration(s.task.options.TimeoutMS)*time.Millisecond)
+	}
 	if s.Config.BudgetUSD > 0 {
 		fmt.Fprintf(&b, ", budget=$%.2f", s.Config.BudgetUSD)
 	}

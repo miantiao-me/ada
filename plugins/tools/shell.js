@@ -2,7 +2,7 @@ const shell = { preview: 'id', key: 'shell', field: 'id' }
 
 register(
   'bash',
-  'Run a shell command in the workspace. Returns combined stdout/stderr and exit code. Use write_paths for additional directories and run_in_background for servers. Inspect with bash_output and stop with bash_kill.',
+  'Run a workspace command. Returns combined output and exit code. Use write_paths for extra directories. Ada stops run_in_background jobs on exit. Inspect with bash_output and stop with bash_kill.',
   { command: 'string', write_paths: 'array', run_in_background: 'boolean', timeout_ms: 'integer' },
   ['command'],
   { files: 'workspace', policy: 'process', kind: 'execute', context: 'timeout', preview: 'command' },

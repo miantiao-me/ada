@@ -272,7 +272,7 @@ func (k *Kernel) bash(ctx context.Context, s Scope, command string, extra []stri
 		job.stop()
 		return failure(err)
 	}
-	return ToolResult{Content: fmt.Sprintf("Started background shell %s: %s\nRead its output with bash_output {\"id\":\"%s\"}; stop it with bash_kill.", id, firstLine(command, 200), id)}
+	return ToolResult{Content: fmt.Sprintf("Started background shell %s: %s\nAda stops this job on exit. Check output with bash_output {\"id\":\"%s\"} or stop it with bash_kill.", id, firstLine(command, 200), id)}
 }
 
 const maxShells = 16

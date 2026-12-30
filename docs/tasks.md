@@ -65,6 +65,8 @@ Switching stops after text or reasoning appears. Authentication failures, contex
 
 A prompt shares limits with children and automatic follow-ups. The tighter step and cost limits apply. Usage is counted at step boundaries, so one request can exceed a budget. A deadline cancels local work and cannot undo remote actions.
 
+With `--timeout-ms`, Ada tells the model the time budget. Between steps it reminds the model to finish and verify the work when 30% and 10% remain. If a step crosses both thresholds, only the more urgent reminder applies. A long request or tool call can still reach the deadline before the next reminder.
+
 ```sh
 ada --schema '{"type":"object","required":["summary"],"properties":{"summary":{"type":"string"}}}' -p "Summarize notes.md"
 ```

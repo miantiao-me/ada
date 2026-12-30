@@ -254,7 +254,7 @@ func TestShellToolDeadlines(t *testing.T) {
 		{"command": "sleep 1.3; echo survived", "run_in_background": true},
 	} {
 		got = k.dispatch(t.Context(), s, wire.Block{Name: "bash", Input: input})
-		if got.IsError {
+		if got.IsError || !strings.Contains(got.Content, "Ada stops this job on exit") {
 			t.Fatalf("start %d: %s", i, got.Content)
 		}
 	}
