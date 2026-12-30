@@ -2,7 +2,15 @@ package cli
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	gfm "github.com/yuin/goldmark/extension/ast"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 const (
@@ -12,271 +20,372 @@ const (
 	terminalReset  = "\x1b[0m"
 )
 
-type markdownBlock uint8
-
-const (
-	markdownUndecided markdownBlock = iota
-	markdownParagraph
-	markdownHeading
-	markdownQuote
-	markdownBullet
-	markdownCode
-	markdownFenceOpen
-	markdownFenceClose
-	markdownRule
-)
+var terminalMarkdown = goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser()
 
 type markdownRenderer struct {
-	width              int
-	measureWidth       func() int
-	line               []byte
-	block              markdownBlock
-	done, start, rank  int
-	midLine, fence     bool
-	bold, italic, code bool
+	width        int
+	measureWidth func() int
+	line, table  []byte
+	fence, style string
+	containers   []int // Outer to inner, zero for a quote or the list item's indent.
+	done, scan   int
+	midLine      bool
 }
 
-// Keep carriage returns while classifying Markdown, then drop them before display.
-func (m *markdownRenderer) feed(text string) string {
-	var out strings.Builder
-	for {
-		line, rest, complete := strings.Cut(text, "\n")
-		if !complete {
-			if line != "" {
-				m.line = append(m.line, line...)
-				m.renderLine(&out, m.line, false)
-			}
-			return strings.ReplaceAll(out.String(), "\r", "")
-		}
-		if len(m.line) > 0 {
-			m.line = append(m.line, line...)
-			m.endLine(&out, m.line)
-			m.line = m.line[:0]
-		} else {
-			m.endLine(&out, []byte(line))
-		}
-		text = rest
+func (m *markdownRenderer) columns() int {
+	width := m.width
+	if width <= 0 && m.measureWidth != nil {
+		width = m.measureWidth()
 	}
+	if width <= 0 {
+		return 80
+	}
+	return width
+}
+
+// The editor owns the cursor. Only append confirmed text, never redraw.
+func (m *markdownRenderer) feed(s string) string {
+	var out strings.Builder
+	for s != "" {
+		part, rest, newline := strings.Cut(s, "\n")
+		m.line = append(m.line, part...)
+		m.render(&out, newline, false)
+		if newline {
+			if m.midLine {
+				out.WriteByte('\n')
+			}
+			m.line, m.done, m.scan = m.line[:0], 0, 0
+			m.style, m.midLine = "", false
+		}
+		s = rest
+	}
+	return strings.ReplaceAll(out.String(), "\r", "")
 }
 
 func (m *markdownRenderer) finish() (string, bool) {
 	var out strings.Builder
-	if len(m.line) > 0 {
-		m.renderLine(&out, m.line, true)
+	if len(m.line) != 0 {
+		m.render(&out, true, true)
 	}
+	m.flushTable(&out)
 	midLine := m.midLine
-	if midLine {
-		out.WriteString(terminalReset)
-	}
 	*m = markdownRenderer{width: m.width, measureWidth: m.measureWidth}
 	return strings.ReplaceAll(out.String(), "\r", ""), midLine
 }
 
-func (m *markdownRenderer) classify(line []byte, complete bool) (markdownBlock, int, int) {
-	body := bytes.TrimLeft(line, " ")
-	indent := len(line) - len(body)
-	if !complete && len(body) < 3 && bytes.HasPrefix([]byte("```"), body) {
-		return markdownUndecided, 0, 0
-	}
-	fence := bytes.HasPrefix(body, []byte("```"))
-	switch {
-	case fence && m.fence:
-		return markdownFenceClose, 0, 0
-	case m.fence:
-		return markdownCode, 0, 0
-	case fence:
-		return markdownFenceOpen, 0, 0
-	case len(body) == 0:
-		return markdownParagraph, 0, 0
-	}
-	switch body[0] {
-	case '#':
-		n := 0
-		for n < len(body) && body[n] == '#' {
-			n++
-		}
-		if n == len(body) && !complete {
-			return markdownUndecided, 0, 0
-		}
-		if n < len(body) && n <= 6 && body[n] == ' ' {
-			return markdownHeading, indent + n + 1, n
-		}
-	case '-', '*', '+', '_':
-		marker := body[0]
-		count, rule := 0, true
-		for _, ch := range body {
-			if ch == marker {
-				count++
-			} else if ch != ' ' {
-				rule = false
-				break
-			}
-		}
-		if rule && !complete {
-			return markdownUndecided, 0, 0
-		}
-		if rule && count >= 3 && marker != '+' {
-			return markdownRule, 0, 0
-		}
-		if marker != '_' && len(body) >= 2 && body[1] == ' ' {
-			return markdownBullet, indent + 2, 0
-		}
-	case '>':
-		if len(body) == 1 && !complete {
-			return markdownUndecided, 0, 0
-		}
-		skip := indent + 1
-		if len(body) > 1 && body[1] == ' ' {
-			skip++
-		}
-		return markdownQuote, skip, 0
-	}
-	return markdownParagraph, 0, 0
-}
-
-func (m *markdownRenderer) renderLine(out *strings.Builder, line []byte, complete bool) {
-	if m.block == markdownUndecided {
-		m.block, m.start, m.rank = m.classify(line, complete)
-		if m.block == markdownUndecided {
+func (m *markdownRenderer) render(out *strings.Builder, complete, final bool) {
+	if !m.midLine {
+		if !m.startLine(out, complete, final) {
 			return
 		}
-		m.done = m.start
-		switch m.block {
-		case markdownBullet:
-			out.Write(line[:m.start-2])
-			out.WriteString(terminalAccent + "•" + terminalReset + " ")
-		case markdownQuote, markdownCode:
-			out.WriteString(terminalDim + "│ " + terminalReset)
-		}
-		m.style(out)
+		m.midLine, m.scan = true, 0
 	}
-	switch m.block {
-	case markdownFenceOpen, markdownFenceClose, markdownRule:
-		return
-	case markdownCode:
-		out.Write(line[m.done:])
-		m.done = len(line)
-	default:
-		m.inline(out, line, complete)
+	if m.fence != "" {
+		out.Write(m.line[m.done:])
+		m.done = len(m.line)
+	} else {
+		m.inline(out, complete)
 	}
-	m.midLine = true
-}
-
-func (m *markdownRenderer) style(out *strings.Builder) {
-	out.WriteString(terminalReset)
-	switch m.block {
-	case markdownHeading:
-		if m.rank == 1 {
-			out.WriteString("\x1b[1;4m")
-		} else {
-			out.WriteString(terminalBold)
-		}
-	case markdownQuote:
-		out.WriteString("\x1b[2;3m")
-	}
-	if m.bold {
-		out.WriteString(terminalBold)
-	}
-	if m.italic {
-		out.WriteString("\x1b[3m")
-	}
-	if m.code {
-		out.WriteString(terminalAccent)
+	if complete {
+		out.WriteString(terminalReset)
 	}
 }
 
-func (m *markdownRenderer) inline(out *strings.Builder, line []byte, complete bool) {
-	i := m.done
-	for i < len(line) {
-		if m.code {
-			next := bytes.IndexByte(line[i:], '`')
-			if next < 0 {
-				out.Write(line[i:])
-				i = len(line)
-				break
+// Reuse the inline scan cursor until the block prefix is unambiguous.
+func (m *markdownRenderer) pendingMarker() bool {
+	line := m.line
+	for ; m.scan < len(line); m.scan++ {
+		i, c := m.scan, line[m.scan]
+		switch {
+		case c == '[' || (c == '`' || c == '~') && i >= 2 && line[i-1] == c && line[i-2] == c:
+			return true // A task or fence needs the whole line.
+		case util.IsNumeric(c):
+			// CommonMark ordered list markers have at most nine digits.
+			if i >= 9 && len(bytes.TrimLeft(line[i-9:i], "0123456789")) == 0 {
+				return false
 			}
-			out.Write(line[i : i+next])
-			m.code = false
-			m.style(out)
-			i += next + 1
+		case strings.IndexByte(" \t\r#>-+*_.)`~", c) < 0:
+			return false
+		}
+	}
+	return true
+}
+
+// Recognize the fence before emitting any quote or list markers. Keep nested
+// fences verbatim, including their language and the original container prefix.
+func (m *markdownRenderer) openFence(block ast.Node) *ast.FencedCodeBlock {
+	n := block
+	for n != nil && n.FirstChild() != nil && n.FirstChild().Type() == ast.TypeBlock {
+		n = n.FirstChild()
+	}
+	code, ok := n.(*ast.FencedCodeBlock)
+	if !ok {
+		return nil
+	}
+	marker := m.line[bytes.IndexAny(m.line, "`~"):]
+	m.fence = string(marker[:len(marker)-len(bytes.TrimLeft(marker, string(marker[0])))])
+	for parent := block; parent != n; parent = parent.FirstChild() {
+		switch v := parent.(type) {
+		case *ast.Blockquote:
+			m.containers = append(m.containers, 0)
+		case *ast.ListItem:
+			m.containers = append(m.containers, v.Offset)
+		}
+	}
+	return code
+}
+
+// Match the containers of a nested fence without stripping them from output.
+// A missing quote or a dedent ends the fence even without a closing marker.
+func (m *markdownRenderer) fenceBody(line []byte) ([]byte, bool) {
+	for _, indent := range m.containers {
+		if indent == 0 {
+			width, pos := util.IndentWidthN(line, 0, 4)
+			if width > 3 || pos == len(line) || line[pos] != '>' {
+				return nil, false
+			}
+			line = line[pos+1:]
+			if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+				line = line[1:]
+			}
 			continue
 		}
-		switch line[i] {
-		case '`':
-			m.code = true
-			m.style(out)
-			i++
-		case '*':
-			next := i + 1
-			if next == len(line) && !complete {
-				m.done = i
-				return
-			}
-			if next < len(line) && line[next] == '*' {
-				next++
-				if !m.bold && next == len(line) && !complete {
-					m.done = i
-					return
-				}
-				opens := !m.bold && next < len(line) && line[next] != ' '
-				closes := m.bold && i > m.start && line[i-1] != ' '
-				if opens || closes {
-					m.bold = opens
-					m.style(out)
-				} else {
-					out.WriteString("**")
-				}
+		pos, _ := util.IndentPosition(line, 0, indent)
+		if pos < 0 {
+			return nil, util.IsBlank(line)
+		}
+		line = line[pos:]
+	}
+	return line, true
+}
+
+// Code and pipe tables keep their own line boundaries. Goldmark handles the
+// remaining block syntax once, after the initial marker is unambiguous.
+func (m *markdownRenderer) startLine(out *strings.Builder, complete, final bool) bool {
+	line := m.line
+	if m.fence != "" {
+		nested := len(m.containers) != 0
+		prefix := " \t\r" + m.fence[:1]
+		if nested {
+			prefix += ">"
+		}
+		// Wait for a potential closer, scanning only the newly arrived bytes.
+		if !complete && len(bytes.TrimLeft(line[m.scan:], prefix)) == 0 {
+			m.scan = len(line)
+			return false
+		}
+		code, inside := m.fenceBody(line)
+		indent, pos := util.IndentWidthN(code, 0, 4)
+		marker := bytes.TrimRight(code[pos:], " \t\r")
+		closed := indent <= 3 && len(marker) >= len(m.fence) && len(bytes.TrimLeft(marker, m.fence[:1])) == 0
+		if !inside || closed {
+			m.fence, m.containers, m.scan = "", nil, 0
+		}
+		if inside {
+			if nested {
+				out.Write(line)
+				m.done = len(line)
+			} else if closed {
+				return false
 			} else {
-				opens := !m.italic && next < len(line) && line[next] != ' ' &&
-					(i == m.start || !markdownWord(line[i-1]))
-				closes := m.italic && i > m.start && line[i-1] != ' '
-				if opens || closes {
-					m.italic = opens
-					m.style(out)
+				out.WriteString(terminalDim + "│ " + terminalReset)
+			}
+			return true
+		}
+	}
+	indent, pos := util.IndentWidthN(line, 0, 4)
+	body := line[pos:]
+	if len(body) == 0 && !complete {
+		return false
+	}
+	if indent <= 3 && bytes.HasPrefix(body, []byte{'|'}) {
+		if complete {
+			m.tableRow(out, final)
+		}
+		return false
+	}
+	m.flushTable(out)
+	if indent > 3 || len(body) == 0 || strings.IndexByte("#>-+*_`~0123456789", body[0]) < 0 {
+		out.WriteString(terminalReset)
+		return true
+	}
+	if !complete && m.pendingMarker() {
+		return false
+	}
+	block := terminalMarkdown.Parse(text.NewReader(line)).FirstChild()
+	if code := m.openFence(block); code != nil {
+		if len(m.containers) != 0 {
+			return true
+		}
+		if lang := code.Language(line); len(lang) > 0 && !final {
+			out.WriteString(terminalDim + string(lang) + terminalReset + "\n")
+		}
+		return false
+	}
+	switch block := block.(type) {
+	case *ast.ThematicBreak:
+		// Preserve literal CR-terminated markers before the display filter.
+		if bytes.HasSuffix(line, []byte{'\r'}) {
+			out.Write(line)
+		} else {
+			out.WriteString(terminalDim + strings.Repeat("─", min(80, max(10, m.columns()-6))))
+		}
+		m.done = len(line)
+		return true
+	case *ast.Heading, *ast.Blockquote, *ast.List:
+		out.Write(line[:indent])
+		m.done = len(line)
+		for n := block; n != nil && n.Type() == ast.TypeBlock; n = n.FirstChild() {
+			switch v := n.(type) {
+			case *ast.Heading:
+				m.style = terminalBold
+				if v.Level == 1 {
+					m.style = "\x1b[1;4m"
+				}
+			case *ast.Blockquote:
+				out.WriteString(terminalDim + "│ " + terminalReset)
+				m.style = "\x1b[2;3m"
+			case *ast.List:
+				if v.IsOrdered() {
+					out.WriteString(strconv.Itoa(v.Start) + string(v.Marker) + " ")
 				} else {
-					out.WriteByte('*')
+					out.WriteString(terminalAccent + "•" + terminalReset + " ")
 				}
 			}
-			i = next
-		default:
-			end := len(line)
-			if next := bytes.IndexAny(line[i+1:], "`*"); next >= 0 {
-				end = i + 1 + next
+			if n.Lines().Len() > 0 {
+				m.done = n.Lines().At(0).Start
+				if _, task := n.FirstChild().(*gfm.TaskCheckBox); task {
+					out.WriteString(terminalReset + m.style)
+					markdownChildren(out, n, line, m.style)
+					m.done = len(line)
+					return true
+				}
 			}
-			out.Write(line[i:end])
-			i = end
 		}
 	}
-	m.done = i
+	out.WriteString(terminalReset + m.style)
+	return true
 }
 
-func markdownWord(ch byte) bool {
-	return ch >= 0x80 || ch >= '0' && ch <= '9' || ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z'
-}
-
-func (m *markdownRenderer) endLine(out *strings.Builder, line []byte) {
-	m.renderLine(out, line, true)
-	switch m.block {
-	case markdownFenceOpen:
-		m.fence = true
-		language := strings.Trim(strings.TrimLeft(strings.Trim(string(line), " \t\r"), "`"), " \t\r")
-		if language != "" {
-			out.WriteString(terminalDim + language + terminalReset + "\n")
+// A candidate span ends after a run of closing punctuation. Let Goldmark
+// decide whether the whole span is one inline node. On ambiguity, parse the
+// remaining suffix once at end of line. Both cursors index source bytes.
+func (m *markdownRenderer) inline(out *strings.Builder, complete bool) {
+	s := m.line
+	for m.done < len(s) {
+		n := bytes.IndexAny(s[m.done:], "*_`~[!<\\")
+		if n < 0 {
+			out.Write(s[m.done:])
+			m.done = len(s)
+			return
 		}
-	case markdownFenceClose:
-		m.fence = false
-	case markdownRule:
-		width := m.width
-		if width <= 0 && m.measureWidth != nil {
-			width = m.measureWidth()
+		out.Write(s[m.done : m.done+n])
+		m.done += n
+		if m.scan < 0 {
+			break
 		}
-		if width <= 0 {
-			width = 80
+		close := s[m.done]
+		// Keep identifiers intact and don't delay prose after an exclamation.
+		if close == '_' && m.done > 0 && util.IsAlphaNumeric(s[m.done-1]) ||
+			close == '!' && m.done+1 < len(s) && s[m.done+1] != '[' ||
+			close == '[' && m.done > 0 && s[m.done-1] == '\x1b' {
+			out.WriteByte(close)
+			m.done++
+			continue
 		}
-		out.WriteString(terminalDim + strings.Repeat("─", min(80, max(10, width-6))) + terminalReset + "\n")
-	default:
-		out.WriteString(terminalReset + "\n")
+		switch close {
+		case '[', '!':
+			close = ')'
+		case '<':
+			close = '>'
+		}
+		m.scan = max(m.scan, m.done+2)
+		for ; m.scan < len(s); m.scan++ {
+			if s[m.scan-1] != close || s[m.scan] == close {
+				continue
+			}
+			if s[m.done+1] == close && (m.scan-m.done < 4 || s[m.scan-2] != close) {
+				continue
+			}
+			break
+		}
+		if m.scan >= len(s) {
+			break
+		}
+		span := s[m.done:m.scan]
+		p, ok := terminalMarkdown.Parse(text.NewReader(span)).FirstChild().(*ast.Paragraph)
+		if !ok || p.ChildCount() != 1 || p.FirstChild().Kind() == ast.KindText {
+			m.scan = -1
+			break
+		}
+		markdownChildren(out, p, span, m.style)
+		m.done = m.scan
 	}
-	m.block, m.done, m.midLine = markdownUndecided, 0, false
-	m.bold, m.italic, m.code = false, false, false
+	if complete && m.done < len(s) {
+		rest := s[m.done:]
+		// In the CLI a lone emphasis opener before CR styles only the CR,
+		// which the terminal output filter drops.
+		if bytes.Equal(rest, []byte("*\r")) && m.done > 0 && s[m.done-1] == ' ' {
+			return
+		}
+		if p, ok := terminalMarkdown.Parse(text.NewReader(rest)).FirstChild().(*ast.Paragraph); ok {
+			markdownChildren(out, p, rest, m.style)
+		} else {
+			out.Write(rest)
+		}
+	}
+}
+
+func markdownChildren(out *strings.Builder, parent ast.Node, source []byte, style string) {
+	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
+		var add string
+		var destination []byte
+		switch n := child.(type) {
+		case *ast.Text:
+			v := n.Value(source)
+			if !n.IsRaw() && parent.Kind() != ast.KindCodeSpan {
+				v = util.UnescapePunctuations(v)
+			}
+			out.Write(v)
+			continue
+		case *ast.RawHTML:
+			out.Write(n.Segments.Value(source))
+			continue
+		case *ast.AutoLink:
+			out.Write(n.Label(source))
+			continue
+		case *gfm.TaskCheckBox:
+			if n.IsChecked {
+				out.WriteString("[x] ")
+			} else {
+				out.WriteString("[ ] ")
+			}
+		case *ast.Emphasis:
+			add = "\x1b[3m"
+			if n.Level == 2 {
+				add = terminalBold
+			}
+		case *ast.CodeSpan:
+			add = terminalAccent
+		case *gfm.Strikethrough:
+			add = "\x1b[9m"
+		case *ast.Link:
+			add, destination = "\x1b[4m", n.Destination
+		case *ast.Image:
+			destination = n.Destination
+		}
+		if add != "" && strings.Contains(style, add) {
+			add = ""
+		}
+		if add != "" {
+			out.WriteString(terminalReset + style + add)
+		}
+		markdownChildren(out, child, source, style+add)
+		if add != "" {
+			out.WriteString(terminalReset + style)
+		}
+		if len(destination) > 0 {
+			out.WriteString(" (" + string(destination) + ")")
+		}
+	}
 }
