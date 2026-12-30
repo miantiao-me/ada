@@ -319,11 +319,13 @@ print("queued-while-streaming")
 
 
 @contextmanager
-def terminal(*flags, env=None):
+def terminal(*flags, env=None, redirect=None):
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-        with subprocess.Popen([program, *flags], stdin=slave, stdout=slave, stderr=slave, env=env) as proc:
+        stdout = subprocess.PIPE if redirect == "stdout" else slave
+        stderr = subprocess.PIPE if redirect == "stderr" else slave
+        with subprocess.Popen([program, *flags], stdin=slave, stdout=stdout, stderr=stderr, env=env) as proc:
             try:
                 data = bytearray()
                 wait_for(master, data, lambda: marker in data)
@@ -336,6 +338,36 @@ def terminal(*flags, env=None):
     finally:
         os.close(master)
         os.close(slave)
+
+
+# Redirecting either output must leave the editor on the visible terminal.
+for redirect in ("stdout", "stderr"):
+    record.unlink(missing_ok=True)
+    script.write_text('{"text":"Review this reply."}\n')
+    with terminal("--no-save", env=env, redirect=redirect) as (proc, master, display):
+        os.write(master, b"\x1b[200~line one\nline two\x1b[201~")
+        wait_for(master, display, lambda: b"line two" in display)
+        assert b"[2 lines]" in display and not record.exists(), display
+        os.write(master, b"\r")
+        finished = b"state=done:" if redirect == "stdout" else b"Review this reply."
+        wait_for(master, display, lambda: finished in display and marker in display.split(finished)[-1])
+        assert finished in display, display
+        if redirect == "stdout":
+            assert b"Review this reply." not in display, display
+            os.write(master, b"\x0f")
+            wait_for(master, display, lambda: b"Review this reply." in display)
+            assert b"Last reply" in display and b"Review this reply." in display, display
+            os.write(master, b"q")
+        os.write(master, b"\x04")
+        reply, activity = proc.communicate(timeout=3)
+        assert proc.returncode == 0, (proc.returncode, display)
+        if redirect == "stdout":
+            assert reply == b"Review this reply.\n", reply
+        else:
+            assert b"1 step" in activity and b"\x1b" not in activity and marker not in activity, activity
+        [request] = record.read_text().splitlines()
+        assert json.loads(request)["messages"][-1]["content"][-1]["text"] == "line one\nline two", request
+print("redirected-editor")
 
 
 # Ctrl+Enter defers a user turn. A later Enter can still guide the active
@@ -402,6 +434,55 @@ with terminal("--no-save", env=env) as (proc, master, display):
     os.write(master, b"/exit\r")
     assert proc.wait(timeout=3) == 0
 print("paste-stays-in-draft")
+
+
+# An action selected from a picker must not destroy a draft. Keep its
+# original cursor and image, and never consume a whole paste as /exit.
+record.unlink(missing_ok=True)
+script.write_text('{"text":"Got image"}\n{"text":"Got code"}\n')
+with terminal("--no-save", env=env) as (proc, master, display):
+    os.write(master, b"\x1b[200~/exit\r\nsecond line\x1b[201~\r")
+    wait_for(master, display, lambda: b"second line" in display.split(b"on its own line")[-1] and b"on its own line" in display)
+    assert b"on its own line" in display and proc.poll() is None and not record.exists(), display
+    os.write(master, b"\x03\x1b[200~" + path + b"\x1b[201~ab\x1b[D\x07claude-opus-5-5\r\r")
+    wait_for(master, display, lambda: b"this session" in display and b"[Image]ab" in display.split(b"this session")[-1])
+    assert b"this session" in display and b"[Image]ab" in display.split(b"this session")[-1] and not record.exists(), display
+    os.write(master, b"X\r")
+    wait_for(master, display, lambda: b"state=done:" in display)
+    os.write(master, b"\x1b[200~// example\nfunc f() {}\n\x1b[201~\r")
+    wait_for(master, display, lambda: display.count(b"state=done:") == 2)
+    assert b"Got code" in display and b"unknown command" not in display, display
+    first, second = [json.loads(line)["messages"][-1]["content"] for line in record.read_text().splitlines()]
+    assert [b["text"] for b in first if b["type"] == "text"] == ["aXb"], first
+    assert sum(b["type"] == "image" for b in first) == 1 and second[-1]["text"] == "// example\nfunc f() {}\n", second
+    os.write(master, b"/exit\r")
+    assert proc.wait(timeout=3) == 0
+print("picker-restores-draft")
+
+
+# A failed context switch must not run subsequent work in the old session.
+for switch, busy in ((b"/resume missing", True), (b"/mode typo", False)):
+    record.unlink(missing_ok=True)
+    script.write_text('{"text":"Busy","delay_ms":350}\n{"text":"Reviewed"}\n')
+    with terminal("--no-save", env=env) as (proc, master, display):
+        if busy:
+            os.write(master, b"initial\r")
+            wait_for(master, display, lambda: b"Busy" in display)
+        os.write(master, switch + b"\rfirst draft\rsecond draft\r")
+        wait_for(master, display, lambda: b"Queue paused" in display and b"first draft" in display.split(b"state=error:")[-1])
+        assert b"Queue paused" in display and b"first draft" in display.split(b"state=error:")[-1], display
+        assert len(record.read_text().splitlines() if record.exists() else []) == int(busy)
+        display.clear()
+        os.write(master, b"\x03")
+        wait_for(master, display, lambda: b"second draft" in display)
+        assert b"second draft" in display and proc.poll() is None, display
+        os.write(master, b" edited\r")
+        wait_for(master, display, lambda: b"state=done:" in display)
+        prompts = [json.loads(line)["messages"][-1]["content"][-1]["text"] for line in record.read_text().splitlines()]
+        assert prompts == (["initial"] if busy else []) + ["second draft edited"], prompts
+        os.write(master, b"/exit\r")
+        assert proc.wait(timeout=3) == 0
+print("failed-switch-keeps-drafts")
 
 
 # A turn with only one step closes input before its first model call. The
@@ -555,8 +636,19 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
             os.write(master, b"\x03")
             wait_for(master, display, lambda: b"state=idle:" in display and marker in display.split(b"state=idle:")[-1])
             assert b"state=idle:" in display and b"[cancelled]" in display and proc.poll() is None, display
-            # Neither command should hand stdin to the credential reader.
-            os.write(master, b"/provider\r/login invalid\ralpha\tbeta\r/exit\r")
+            # A rejected login must never send typeahead to the conversation.
+            display.clear()
+            os.write(master, b"/provider\r/login invalid\rprivate-fixture-token\r")
+            wait_for(master, display, lambda: b"state=error:" in display and marker in display.split(b"state=error:")[-1])
+            assert b"usage: /login" in display and b"private-fixture-token" not in display, display
+            display.clear()
+            os.write(master, b"\x1b[200~/login magpie private-fixture-token\x1b[201~")
+            wait_for(master, display, lambda: b"[arguments hidden]" in display)
+            assert b"[arguments hidden]" in display and b"private-fixture-token" not in display, display
+            os.write(master, b"\r")
+            wait_for(master, display, lambda: b"usage: /login" in display and marker in display.split(b"usage: /login")[-1])
+            assert b"usage: /login" in display and b"private-fixture-token" not in display, display
+            os.write(master, b"alpha\tbeta\r/exit\r")
             wait_for(master, display, lambda: b"state=clear:" in display)
             assert proc.wait(timeout=3) == 0 and b"state=done:" in display, display
             [request] = record.read_text().splitlines()

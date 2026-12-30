@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 
 	ada "github.com/miantiao-me/ada/src"
 )
@@ -68,6 +69,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	for i, path := range opt.plugins {
 		opt.plugins[i] = ada.AbsoluteFilePath(cwd, path)
 	}
+	launchDir := cwd
 	var store *ada.Store
 	if opt.command == "" && (opt.session != "" || opt.continuing) {
 		store, err = ada.OpenStore(opt.db)
@@ -92,9 +94,6 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		s, err := savedSession(store, cwd, opt.session)
 		if err != nil {
 			return finish(err)
-		}
-		if s.CWD != cwd && opt.output == "text" && (opt.prompt != "" || opt.promptFile != "" || opt.recover) {
-			fmt.Fprintln(stderr, "ada: resuming in", plain(s.CWD))
 		}
 		opt.session, cwd = s.ID, s.CWD
 	}
@@ -121,11 +120,16 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		fmt.Fprintf(stderr, "stored %s in %s\n", opt.args[0], path)
 		return 0
 	}
-	if opt.checkWrites {
+	// Drain text and save the completed turn if a downstream pipe closed
+	// early. Other write failures must be visible to callers redirecting a
+	// reply into a file. Keep a real terminal available for rendering.
+	textOutput := opt.command == "" && opt.output == "text"
+	if opt.checkWrites || textOutput && !isTerminal(out) {
 		checkedOutput = &commandOutput{Writer: out}
 		out = checkedOutput
 		defer func() {
-			if checkedOutput.err != nil {
+			oneShotText := textOutput && (opt.prompt != "" || opt.recover)
+			if checkedOutput.err != nil && !(oneShotText && errors.Is(checkedOutput.err, syscall.EPIPE)) {
 				prefix := "error:"
 				if opt.command == "replay" {
 					prefix = "ada replay:"
@@ -135,8 +139,12 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		}()
 	}
 	if opt.command == "" {
+		stderr = activityOutput(stderr)
 		if err := opt.readInput(in, cwd); err != nil {
 			return usageError(err)
+		}
+		if cwd != launchDir && opt.output == "text" && (opt.prompt != "" || opt.recover) {
+			fmt.Fprintln(stderr, "ada: resuming in", plain(cwd))
 		}
 	}
 	if managedUpdateCommand() == "" {
@@ -212,12 +220,25 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		if opt.command == "logout" && len(opt.args) != 0 {
 			dst = stderr
 		}
-		if opt.command == "login" && len(opt.args) != 0 && opt.args[0] != "help" {
+		input := loginInput{file: in}
+		signingIn := opt.command == "login" && len(opt.args) == 1
+		if signingIn {
+			if isTerminal(in) && !isTerminal(out) && isTerminal(stderr) {
+				input.prompts = stderr
+			}
 			report := terminalStatus(stderr)
 			report.blocked("auth")
-			defer func() { report.finish(ada.Result{IsError: status != 0}, ctx.Err()) }()
+			defer func() { report.finish(ada.Result{IsError: status != 0}, err) }()
 		}
-		if err := subscriptionCommand(ctx, k.Config, opt, dst, loginInput{file: in}); err != nil {
+		err = subscriptionCommand(ctx, k.Config, opt, dst, input)
+		if signingIn && err == nil && ctx.Err() == nil {
+			err = input.chooseModel(ctx, k, opt.args[0], dst)
+		}
+		if signingIn && (ctx.Err() == context.Canceled || errors.Is(err, context.Canceled)) {
+			err = context.Canceled
+			return 130
+		}
+		if err != nil {
 			if invalid, ok := errors.AsType[subscriptionArgumentError](err); ok {
 				fmt.Fprintln(stderr, invalid)
 				return 2
@@ -227,9 +248,6 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 				return 1
 			}
 			return finish(err)
-		}
-		if opt.command == "login" && len(opt.args) == 1 && opt.args[0] != "help" {
-			return finish(loginInput{file: in}.chooseModel(ctx, k, opt.args[0], dst))
 		}
 		return 0
 	case "doctor":
@@ -342,7 +360,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 
 func newPromptSession(ctx context.Context, k *ada.Kernel, p ada.Prompt) (string, error) {
 	// Slash commands can select their own model.
-	if !strings.HasPrefix(p.Text, "/") {
+	if !commandPrefix(p.Text) {
 		cfg, _, err := k.EffectiveConfig(ctx, k.CWD, k.Config)
 		if err != nil {
 			return "", err
@@ -387,7 +405,7 @@ func startPlugins(ctx context.Context, k *ada.Kernel, stderr io.Writer) func() {
 	return unsubscribe
 }
 
-// Keep write failures from commands that format output through the kernel.
+// Remember the first failure, including for commands that format output through the kernel.
 type commandOutput struct {
 	io.Writer
 	err error
@@ -398,6 +416,9 @@ func (o *commandOutput) Write(p []byte) (int, error) {
 		return 0, o.err
 	}
 	n, err := o.Writer.Write(p)
+	if n != len(p) && err == nil {
+		err = io.ErrShortWrite
+	}
 	o.err = err
 	return n, err
 }

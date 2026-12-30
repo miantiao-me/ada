@@ -2,12 +2,14 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -55,38 +57,115 @@ func signInError(provider string, err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
 	return fmt.Errorf("%s sign-in failed: %s", ada.SubscriptionLabel(provider), plain(ada.Redact(err.Error())))
 }
 
 type loginInput struct {
-	file   *os.File
-	scan   *bufio.Scanner
-	editor *lineEditor
+	file    *os.File
+	scan    *bufio.Scanner
+	editor  *lineEditor
+	prompts io.Writer
+}
+
+type rawLoginTerminal struct {
+	io.Reader
+	io.Writer
+}
+
+func (t rawLoginTerminal) Read(buf []byte) (int, error) {
+	n, err := t.Reader.Read(buf)
+	// In raw mode Ctrl+C is a byte. x/term otherwise reports it as EOF, like Ctrl+D.
+	if bytes.IndexByte(buf[:n], '\x03') >= 0 {
+		return 0, context.Canceled
+	}
+	return n, err
+}
+
+func (in loginInput) read(ctx context.Context, out io.Writer, prompt string, secret bool) (string, error) {
+	scan := func(s *bufio.Scanner) (string, error) {
+		fmt.Fprint(out, prompt)
+		if !s.Scan() {
+			return "", cmp.Or(s.Err(), io.EOF)
+		}
+		return s.Text(), nil
+	}
+	if !isTerminal(in.file) {
+		return scan(in.scan)
+	}
+
+	if secret {
+		// Disable echo before advertising the prompt. ReadPassword(fd) would
+		// block on the descriptor even after the context was cancelled.
+		fd := int(in.file.Fd())
+		state, err := term.MakeRaw(fd)
+		if err != nil {
+			return "", err
+		}
+		defer term.Restore(fd, state)
+	}
+	reader, release, err := interruptibleReader(ctx, in.file)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+
+	var value string
+	if secret || runtime.GOOS == "windows" {
+		// The Windows cancel reader also puts ordinary prompts in raw mode.
+		tty := term.NewTerminal(rawLoginTerminal{reader, out}, prompt)
+		if secret {
+			value, err = tty.ReadPassword(prompt)
+		} else {
+			value, err = tty.ReadLine()
+		}
+	} else {
+		value, err = scan(bufio.NewScanner(reader))
+	}
+	if err = cmp.Or(ctx.Err(), err); err != nil {
+		fmt.Fprint(out, "\r\n")
+		return "", err
+	}
+	return value, nil
 }
 
 func (in loginInput) gateway(ctx context.Context, cfg ada.Config, provider string, out io.Writer) error {
 	if in.file == nil {
 		return io.ErrUnexpectedEOF
 	}
-	if in.scan == nil {
-		in.scan = bufio.NewScanner(in.file)
+	// A piped REPL shares its scanner with later commands. Standalone login
+	// also needs to interrupt a pipe that has not delivered a complete line.
+	if in.scan == nil && !isTerminal(in.file) {
+		var source io.Reader = in.file
+		info, err := in.file.Stat()
+		if err != nil {
+			return err
+		}
+		// The Windows cancel reader opens CONIN$ and cannot read a pipe.
+		if runtime.GOOS != "windows" && info.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0 {
+			reader, release, err := interruptibleReader(ctx, in.file)
+			if err != nil {
+				return err
+			}
+			defer release()
+			source = reader
+		}
+		in.scan = bufio.NewScanner(source)
 	}
 	base, token := cfg.GatewayDefaults(provider)
 	read := func(label, fallback string, secret bool) (string, error) {
-		fmt.Fprintf(out, "%s [%s]: ", label, fallback)
-		var value string
-		if secret && term.IsTerminal(int(in.file.Fd())) {
-			data, err := term.ReadPassword(int(in.file.Fd()))
-			fmt.Fprintln(out)
-			if err != nil {
-				return "", err
-			}
-			value = string(data)
-		} else {
-			if !in.scan.Scan() {
-				return "", errors.New("login cancelled")
-			}
-			value = in.scan.Text()
+		hint := fallback
+		if secret && hint != "" {
+			hint = "Enter for default"
+		}
+		value, err := in.read(ctx, cmp.Or(in.prompts, out), fmt.Sprintf("%s [%s]: ", label, hint), secret)
+		if err == io.EOF {
+			return "", errors.New("login cancelled")
+		}
+		if err != nil {
+			return "", err
 		}
 		return cmp.Or(strings.TrimSpace(value), fallback), nil
 	}
@@ -109,7 +188,7 @@ func (in loginInput) gateway(ctx context.Context, cfg ada.Config, provider strin
 }
 
 func (in loginInput) chooseModel(ctx context.Context, k *ada.Kernel, name string, out io.Writer) error {
-	if in.file == nil || !term.IsTerminal(int(in.file.Fd())) || k.Config.CheckModelAccess() == nil {
+	if !isTerminal(in.file) || k.Config.CheckModelAccess() == nil {
 		return nil
 	}
 	provider := cmp.Or(ada.SubscriptionID(name), name)
@@ -122,19 +201,20 @@ func (in loginInput) chooseModel(ctx context.Context, k *ada.Kernel, name string
 	if len(choices) == 0 {
 		return nil
 	}
-	if in.scan == nil {
-		in.scan = bufio.NewScanner(in.file)
-	}
-	fmt.Fprintf(out, "Choose a default model (%s is unavailable)\n", plain(k.Config.Model))
+	prompts := cmp.Or(in.prompts, out)
+	fmt.Fprintf(prompts, "Choose a default model (%s is unavailable)\n", plain(k.Config.Model))
 	for i, id := range choices {
-		fmt.Fprintf(out, "  %d. %s\n", i+1, plain(id))
+		fmt.Fprintf(prompts, "  %d. %s\n", i+1, plain(id))
 	}
 	for {
-		fmt.Fprint(out, "Save globally [number or Enter to skip]: ")
-		if !in.scan.Scan() {
+		value, err := in.read(ctx, prompts, "Save globally [number or Enter to skip]: ", false)
+		if err == io.EOF {
 			return nil
 		}
-		value := strings.TrimSpace(in.scan.Text())
+		if err != nil {
+			return err
+		}
+		value = strings.TrimSpace(value)
 		if value == "" {
 			return nil
 		}
@@ -179,9 +259,6 @@ func subscriptionCommand(ctx context.Context, cfg ada.Config, opt options, out i
 	if len(opt.args) > 0 {
 		arg := opt.args[0]
 		switch {
-		case arg == "help" && cmd == "login":
-			io.WriteString(out, subscriptionUsageText)
-			return nil
 		case cfg.ExternalProvider(arg):
 			provider = arg
 		case ada.SubscriptionID(arg) != "":

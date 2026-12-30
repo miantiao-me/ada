@@ -24,13 +24,19 @@ At an idle prompt, Enter, Ctrl+Enter and Ctrl+J all send your message. While Ada
 
 The draft holds up to 1 MiB. To send more than 64 KiB of text while Ada works, press Ctrl+Enter or Ctrl+J to queue it as a separate turn. For prompts larger than 1 MiB, use `ada --prompt-file path`.
 
-Use Ctrl+J if your terminal sends the same key for Enter and Ctrl+Enter. You can queue a new task and still use Enter to guide the current one. Slash commands and any messages queued behind them stay in order. During `/compact`, Ada saves new messages for the next turn. Approvals and questions use a separate prompt and leave your draft and queue intact. Ctrl+C cancels the current turn or a running command such as `/usage`.
+Use Ctrl+J if your terminal sends the same key for Enter and Ctrl+Enter. You can queue a new task and still use Enter to guide the current one. During `/compact`, Ada saves new messages for the next turn. Approvals and questions use a separate prompt and leave your draft and queue intact.
 
-When a command starts a sign-in, Ada discards any input you typed after that command to keep credentials out of the conversation. Wait for the sign-in prompt before entering an API token.
+Run local commands such as `/exit` on a line of their own. If a message starts with a slash, add a few words before it to send it as text. Code starting with `//` or `/*` goes directly to the model.
+
+Slash commands and messages queued behind them stay in order. If a session, model or permission change fails, Ada pauses the queue and returns each follow-up to the editor for review. Press Enter to send the draft or Ctrl+C to discard it. At an empty prompt, Ctrl+C exits. During a task or a command such as `/usage`, Ctrl+C cancels it.
+
+Wait for the sign-in prompt before entering an API token. Ada discards text typed ahead of a terminal sign-in, including when the login command fails. This keeps credentials out of the conversation.
 
 When input is piped or redirected, Ada reads it as a single task. A positional prompt goes before that input. Use `ada -i` for one prompt or slash command per line. With piped input, a failed CLI command stops the script before the next line runs. `-p` takes its prompt from the argument and leaves stdin available for `--steer-stdin`.
 
-Read stdout for results and stderr for diagnostics. `--json` is shorthand for `--output-format json` and returns one object per task. `stream-json` emits one update per line followed by the result. Use `--no-save` for an in-memory session. See [task limits](tasks.md#limits-and-structured-results) for deadlines, budgets and schemas.
+Read stdout for results and stderr for diagnostics. Redirected diagnostics are plain text. If Ada cannot write a reply to a file, it reports `WriteFailed` and exits with status 1. You can still review the last reply with Ctrl+O when stdout is redirected and stderr is a terminal.
+
+`--json` is shorthand for `--output-format json` and returns one object per task. `stream-json` emits one update per line followed by the result. Use `--no-save` for an in-memory session. See [task limits](tasks.md#limits-and-structured-results) for deadlines, budgets and schemas.
 
 ### Terminal status and resume
 

@@ -61,12 +61,17 @@ func (line inputLine) display() string {
 	return strings.ReplaceAll(line.text, "\x00", "[Image]")
 }
 
+// A pasted source comment is ordinary text, even at the start of a message.
+func commandPrefix(text string) bool {
+	return strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "//") && !strings.HasPrefix(text, "/*")
+}
+
 // Preserve indentation and blank lines in multiline text. Commands and
 // single-line submissions still use the terminal's whitespace conventions.
 func (line inputLine) prompt() string {
 	text := line.display()
 	trimmed := strings.Trim(text, terminalWhitespace)
-	if trimmed != "" && !strings.HasPrefix(trimmed, "/") && strings.Contains(text, "\n") {
+	if trimmed != "" && !commandPrefix(trimmed) && strings.Contains(text, "\n") {
 		return text
 	}
 	return trimmed

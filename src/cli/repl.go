@@ -24,15 +24,23 @@ const lineTooLongMessage = "ada: line too long, use --prompt-file - for a longer
 
 func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os.File, out, stderr io.Writer, resumeToken string) int {
 	client := newLineClient(out, stderr)
-	interactive := term.IsTerminal(int(in.Fd()))
+	interactive := isTerminal(in)
 	var editor *lineEditor
-	if tty, ok := stderr.(*os.File); interactive && ok && term.IsTerminal(int(tty.Fd())) {
+	// Keep the editor on a visible terminal even with diagnostics redirected.
+	// Only the original stderr can enable permission prompts.
+	tty, _ := stderr.(*os.File)
+	if !isTerminal(tty) && client.tty {
+		tty = out.(*os.File)
+	}
+	if interactive && isTerminal(tty) {
 		editor = newLineEditor(in, tty)
 		if profile := terminalProfile(tty); profile > colorprofile.NoTTY {
 			editor.browse = &browser{kernel: k, profile: profile}
 		}
 		defer editor.close()
-		client.activity = promptWriter{editor, tty}
+		if isTerminal(stderr) {
+			client.activity = promptWriter{editor, tty}
+		}
 		if client.tty {
 			client.out = promptWriter{editor, out.(*os.File)}
 		}
@@ -57,6 +65,9 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 	approve := terminalApproval(in, stderr, editor)
 	scan := bufio.NewScanner(in)
 	input := loginInput{file: in, scan: scan, editor: editor}
+	if editor != nil {
+		input.prompts = editor.tty
+	}
 	// A global save can affect several open workspaces. Resolve each project's
 	// overrides again when switching sessions, keeping the live provider state.
 	refreshDefaults := func(cwd string) error {
@@ -128,8 +139,18 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 		if prompt == "" {
 			continue
 		}
-		if strings.HasPrefix(prompt, "/") {
+		if commandPrefix(prompt) {
 			command, arg := splitCommand(prompt)
+			if editor != nil && line.mixedCommand(ctx, k, command, arg) {
+				if maySignIn(command, arg) {
+					editor.discardLoginInput(ctx)
+				} else {
+					editor.unsent = append(editor.unsent, line)
+					editor.pauseQueue(ctx)
+				}
+				fmt.Fprintln(stderr, "ada: run a local command on its own line. Start a message with text before the slash.")
+				continue
+			}
 			if command == "/exit" {
 				quit()
 				return status
@@ -214,8 +235,20 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 				}
 				cancel()
 			}
+			if editor != nil && err != nil {
+				switch command {
+				case "/login", "/provider":
+					if maySignIn(command, arg) {
+						editor.discardLoginInput(ctx)
+					}
+				case "/resume", "/new", "/fork", "/clone", "/rewind", "/model", "/mode", "/effort", "/fast":
+					// A follow-up must not silently run against the previous session,
+					// permissions or model when a requested change failed.
+					editor.pauseQueue(ctx)
+				}
+			}
 			if editor != nil && (previous != id || err == nil && (command == "/new" || command == "/rewind")) {
-				editor.draft.cut, editor.unsent = nil, nil
+				editor.draft.cut, editor.unsent, editor.savedDraft = nil, nil, nil
 				if editor.browse != nil {
 					editor.browse.kernel = k
 					editor.browse.history, editor.browse.reply = nil, ""
@@ -250,6 +283,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 			if err != nil {
 				fmt.Fprintln(stderr, "ada:", ada.Redact(err.Error()))
 				editor.unsent = append(editor.unsent, line)
+				editor.pauseQueue(ctx)
 				continue
 			}
 			p.Text = strings.Trim(strings.ReplaceAll(line.text, "\x00", " "), terminalWhitespace)
@@ -263,10 +297,13 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 					status = 1
 				}
 				fmt.Fprintln(stderr, "ada:", ada.Redact(err.Error()))
-				if len(line.images) != 0 {
-					editor.unsent = append(editor.unsent, line)
-				} else if editor != nil && editor.browse != nil && editor.browse.remember(prompt) {
-					fmt.Fprintln(stderr, "Ctrl+G to choose a model · Ctrl+R to recall your unsent prompt")
+				if editor != nil {
+					if len(line.images) == 0 && editor.browse != nil && editor.browse.remember(prompt) {
+						fmt.Fprintln(stderr, "Ctrl+G to choose a model · Ctrl+R to recall your unsent prompt")
+					} else {
+						editor.unsent = append(editor.unsent, line)
+					}
+					editor.pauseQueue(ctx)
 				}
 				terminal.finish(ada.Result{}, err)
 				continue
@@ -275,6 +312,9 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 		}
 		if err := client.turn(ctx, k, id, p, in, editor); err != nil && !interactive {
 			status = 1
+		}
+		if dst, ok := out.(*commandOutput); ok && dst.err != nil {
+			return status // Finish the current turn, then let Run report the write failure.
 		}
 	}
 	return 130
@@ -334,11 +374,27 @@ func printBanner(ctx context.Context, k *ada.Kernel, id string, ephemeral, short
 	}
 	help := "/help for commands"
 	if shortcuts {
-		help += " · Ctrl+P to search"
+		help += " · Ctrl+P search · Ctrl+C clear or cancel · Ctrl+D exit"
 		fmt.Fprintln(stderr, terminalDim+"While working, Enter guides the next call · Ctrl+Enter or Ctrl+J queues a turn"+terminalReset)
 	}
-	fmt.Fprintln(stderr, terminalDim+help+" · Ctrl-C cancels a turn · Ctrl-D exits"+terminalReset)
+	fmt.Fprintln(stderr, terminalDim+help+terminalReset)
 	fmt.Fprintln(stderr)
+}
+
+// Local actions must never silently consume the rest of a draft. Agent
+// commands can take multiline arguments and attachments. Compaction accepts
+// text only, and /exit must be explicit even in a single-line draft.
+func (line inputLine) mixedCommand(ctx context.Context, k *ada.Kernel, command, arg string) bool {
+	switch command {
+	case "/exit":
+		return arg != "" || strings.Contains(line.text, "\n")
+	case "/compact":
+		return len(line.images) != 0
+	}
+	if len(line.images) == 0 && !strings.Contains(line.text, "\n") {
+		return false
+	}
+	return !kernelCommand(command, k.AvailableCommands(ctx))
 }
 
 func kernelCommand(command string, commands []ada.Command) bool {
@@ -383,8 +439,14 @@ func (in loginInput) lineCommand(ctx context.Context, k *ada.Kernel, id *string,
 		}
 		return true, in.lineSetting(ctx, k, strings.TrimPrefix(command, "/"), first, scope, out)
 	case "/provider":
-		return true, in.lineProvider(ctx, k, k.Config, arg, out)
+		if scope != "" {
+			return true, errors.New("usage: /provider [name]")
+		}
+		return true, in.lineProvider(ctx, k, k.Config, first, out)
 	case "/login":
+		if scope != "" {
+			return true, errors.New(replLoginUsage)
+		}
 		return true, in.lineSignIn(ctx, k, k.Config, first, out)
 	case "/logout", "/usage":
 		if scope != "" {
@@ -505,8 +567,16 @@ func (in loginInput) lineSignIn(ctx context.Context, k *ada.Kernel, cfg ada.Conf
 	if provider == "" {
 		return errors.New(replLoginUsage)
 	}
+	// The editor releases the terminal for sign-in. Keep Ctrl+C scoped to
+	// this command while waiting for the browser, provider and model list.
+	if isTerminal(in.file) {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+	}
 	if in.editor != nil {
-		in.editor.startLogin()
+		in.editor.discardLoginInput(ctx)
+		in.editor.close()
 	}
 	terminalStatus(out).blocked("auth")
 	if cfg.ExternalProvider(provider) || ada.IsGatewayLogin(provider) {
@@ -588,7 +658,7 @@ type lineClient struct {
 
 func newLineClient(out, activity io.Writer) *lineClient {
 	client := &lineClient{out: out, activity: activity}
-	if f, ok := out.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+	if isTerminal(out) {
 		client.tty = true
 		if terminal, ok := activity.(*os.File); ok {
 			client.markdown.measureWidth = func() int {
@@ -632,11 +702,15 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id string, p ada.P
 	activity := c.activity
 	var finishInput func()
 	if editor != nil {
-		activity = editor.tty
+		if _, ok := c.activity.(promptWriter); ok {
+			activity = editor.tty
+		}
 		if editor.browse != nil && len(p.Blocks) == 0 {
 			editor.browse.remember(p.Text)
 		}
-		defer editor.startWait()()
+		if c.tty {
+			defer editor.startWait()()
+		}
 		input := runningInput{interrupt: stop}
 		// Manual compaction returns after the summary, outside the model loop.
 		if command, _ := splitCommand(p.Text); command != "/compact" {
@@ -668,7 +742,7 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id string, p ada.P
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	finished = true
-	if editor != nil && editor.browse != nil && c.tty && result.Text != "" && !result.IsError {
+	if editor != nil && editor.browse != nil && result.Text != "" && !result.IsError {
 		if len(result.Text) <= 1<<20 {
 			editor.browse.reply = k.Config.Redact(result.Text)
 		} else {
@@ -1085,6 +1159,8 @@ func replHelp(commands []ada.Command) string {
 		"While Ada works, Enter guides the next model call · Images queue a new turn\n" +
 		"Ctrl+Enter or Ctrl+J queues a new turn\n" +
 		"Ctrl+P commands · Ctrl+G models · Ctrl+N sessions · Ctrl+R history · Ctrl+O last reply\n" +
-		"Ctrl+C cancels a turn · Ctrl+D exits\n" + websiteURL + terminalReset)
+		"Run local commands on a line of their own\n" +
+		"In a list, Enter fills the prompt · Press Enter again to submit\n" +
+		"Ctrl+C clears a draft, exits an empty prompt or cancels a turn · Ctrl+D exits\n" + websiteURL + terminalReset)
 	return b.String()
 }

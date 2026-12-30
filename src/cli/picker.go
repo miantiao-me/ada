@@ -95,8 +95,12 @@ func sessionChoices(k *ada.Kernel) ([]list.Item, error) {
 		if plain(ansi.Strip(s.ID)) != s.ID || strings.ContainsAny(s.ID, " \t\r\n") {
 			continue
 		}
+		title := strings.TrimSpace(lineLabel(s.Title, 100))
+		if title == "" {
+			title = ada.ShortID(s.ID)
+		}
 		when := time.Unix(0, s.LastActivity).Format("2006-01-02 15:04")
-		label := fmt.Sprintf("%s  %s  %s", when, lineLabel(s.Title, 100), s.ID)
+		label := fmt.Sprintf("%s  %s  %s", title, when, s.ID)
 		rows = append(rows, choice{label, "/resume " + s.ID})
 	}
 	return rows, nil

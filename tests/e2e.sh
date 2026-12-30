@@ -2537,17 +2537,23 @@ check "one-shot and line REPL read approval decisions from the attached terminal
 check "JSON and stream-json requests never wait for terminal approval" 'grep -qx "structured-output-never-prompts" <<<"$out"' "$out"
 check "the default CLI reads lines even on a terminal" 'grep -qx "plain-cli-on-terminal" <<<"$out"' "$out"
 check "terminal pickers and reply search preserve drafts without submitting" 'grep -qx "terminal-browser-keeps-draft" <<<"$out"' "$out"
+check "redirecting either output keeps the draft editable and the last reply available" 'grep -qx "redirected-editor" <<<"$out"' "$out"
 check "first run offers sign-in and keeps the unsent prompt available" 'grep -qx "first-run-keeps-unsent-prompt" <<<"$out"' "$out"
 check "Ctrl+Enter queues messages separately from approvals and questions" 'grep -qx "queued-while-streaming" <<<"$out"' "$out"
 check "Enter guides the next model call and Ctrl+Enter queues the next user turn" 'grep -qx "enter-guides-ctrl-enter-queues" <<<"$out"' "$out"
 check "pasting keeps one editable draft and sends terminal images as attachments" 'grep -qx "paste-stays-in-draft" <<<"$out"' "$out"
+check "switching models preserves the cursor and images, and pasted code stays text" 'grep -qx "picker-restores-draft" <<<"$out"' "$out"
+check "a failed session or permission change pauses queued work for review" 'grep -qx "failed-switch-keeps-drafts" <<<"$out"' "$out"
 check "Enter during the final allowed model call preserves the message for a new turn" 'grep -qx "late-input-queued" <<<"$out"' "$out"
 check "Enter during manual compaction queues the next user turn" 'grep -qx "input-during-compaction" <<<"$out"' "$out"
 check "early input and tab-separated text cannot approve a pending write" 'grep -qx "approval-input-isolated" <<<"$out"' "$out"
 check "Rex restore commands preserve read-only sessions and task limits" 'grep -qx "resume-keeps-mode-and-limits" <<<"$out"' "$out"
-check "Ctrl+C interrupts usage and provider commands keep buffered input intact" '[[ $rc == 0 ]] && grep -qx "interrupt-local-command" <<<"$out"' "$out"
+check "Ctrl+C interrupts usage and failed login discards buffered credentials" '[[ $rc == 0 ]] && grep -qx "interrupt-local-command" <<<"$out"' "$out"
 
 # ---------------------------------------------------------------------------
+out=$(timeout 30 python3 -I "$ROOT/tests/fixtures/login_terminal.py" "$ADA" 2>&1); rc=$?
+check "login keeps prompts on the terminal, hides tokens and restores echo on Ctrl+C" '[[ $rc == 0 ]] && grep -qx "login-terminal" <<<"$out"' "$out"
+
 # MCP over streamable HTTP + OAuth (tests/fixtures/mcp_http.py). Self-contained:
 # its own workspace, fake server and a file-backed keychain (ADA_KEYCHAIN_FILE).
 section "MCP · streamable HTTP, OAuth, resources and prompts"
@@ -4348,13 +4354,13 @@ def closed_stdout(args):
 plain = closed_stdout(["-p", "Text prompt on a closed pipe."])
 assert plain.returncode == 0 and b"end_turn" in plain.stderr, (plain.returncode, plain.stderr)
 
-for args in (["--help"], ["--version"], ["sessions"], ["log"],
+for args in (["--help"], ["login", "help"], ["--version"], ["sessions"], ["log"],
              ["-p", "JSON prompt on a closed pipe.", "--output-format", "json"],
              ["-p", "Stream prompt on a closed pipe.", "--output-format", "stream-json"]):
     result = closed_stdout(args)
     assert result.returncode == 1 and result.stderr == b"error: WriteFailed\n", (args, result.returncode, result.stderr)
 
-for args in (["login", "help"], ["mcp", "resources"], ["mcp", "prompts"]):
+for args in (["mcp", "resources"], ["mcp", "prompts"]):
     result = closed_stdout(args)
     assert result.returncode == 0 and not result.stderr, (args, result.returncode, result.stderr)
 
@@ -4364,6 +4370,38 @@ with open(os.devnull, "rb") as out:
 
 tree = subprocess.check_output([ada, "log"], cwd=workspace, env=env, timeout=10)
 assert b"Stream prompt on a closed pipe." in tree and b"Reply through closed stdout." in tree, tree
+
+# A script must stop before doing more work if it can no longer deliver replies.
+reader, writer = os.pipe()
+os.close(reader)
+with os.fdopen(writer, "wb", buffering=0) as out:
+    result = subprocess.run([ada, "-i"], cwd=workspace, env=env, input=b"First request.\nDo not run.\n",
+                            stdout=out, stderr=subprocess.PIPE, timeout=10)
+assert result.returncode == 1 and result.stderr.endswith(b"error: WriteFailed\n"), result
+assert result.stderr.count(b"1 step") == 1, result.stderr
+
+# A file refusing a write is distinct from a pipe whose reader exited early.
+for args in (["-p", "Text output"], ["-i"], ["waits", "--json"]):
+    with open(os.devnull, "rb") as out:
+        result = subprocess.run([ada, *args], cwd=workspace, env=env, input=b"test\n" if args == ["-i"] else b"",
+                                stdout=out, stderr=subprocess.PIPE, timeout=10)
+    assert result.returncode == 1 and result.stderr.endswith(b"error: WriteFailed\n"), (args, result.stderr)
+    assert b"\x1b" not in result.stderr, result.stderr
+
+result = subprocess.run([ada, "-i"], cwd=workspace, env=env, input=b"/help\n/exit\n", capture_output=True, timeout=10)
+assert result.returncode == 0 and b"/status" in result.stderr and b"\x1b" not in result.stderr, result.stderr
+
+# Piped prompts are resolved after selecting the saved workspace.
+session = subprocess.check_output([ada, "sessions", "--all"], cwd=workspace, env=env, timeout=10).split()[0].decode()
+result = subprocess.run([ada, "-s", session], cwd=root, env=env, input=b"Resume from this pipe.\n",
+                        capture_output=True, timeout=10)
+assert result.returncode == 0 and b"Reply through closed stdout." in result.stdout, result
+assert f"ada: resuming in {workspace.resolve()}\n".encode() in result.stderr and b"\x1b" not in result.stderr, result.stderr
+
+# Help is available before storage is initialized, including on a broken installation.
+for arg in ("help", "--help"):
+    result = with_stdout(["login", arg, "--db", str(script / "impossible.db")], subprocess.PIPE)
+    assert result.returncode == 0 and b"ada login" in result.stdout and not result.stderr, result
 PY
 
 python3 - "$ADA" "$T" "$W" <<'PY' && ok "SIGINT interrupts piped prompts and secret input before EOF" || bad "SIGINT while reading stdin"

@@ -37,7 +37,7 @@ type browser struct {
 }
 
 func (b *browser) remember(prompt string) bool {
-	if strings.HasPrefix(prompt, "/") || len(prompt) > 8192 || b.kernel.Config.Redact(prompt) != prompt {
+	if commandPrefix(prompt) || len(prompt) > 8192 || b.kernel.Config.Redact(prompt) != prompt {
 		return false
 	}
 	if n := len(b.history); n != 0 && b.history[n-1] == prompt {
@@ -82,7 +82,7 @@ func (b *browser) panel(ctx context.Context, key rune, draft string) (*panel, er
 	case key == readline.CharBckSearch:
 		p.title, query, filter = "History", draft, true
 		for i := len(b.history) - 1; i >= 0; i-- {
-			rows = append(rows, choice{lineLabel(b.history[i], 512), b.history[i]})
+			rows = append(rows, choice{lineLabel(draftLabels.Replace(b.history[i]), 512), b.history[i]})
 		}
 	case key == readline.CharNext || strings.HasPrefix(draft, "/resume ") && key == readline.CharPrev:
 		p.title = "Sessions"
@@ -103,38 +103,80 @@ func (b *browser) panel(ctx context.Context, key rune, draft string) (*panel, er
 	return p, err
 }
 
+func (p *panel) queryLine(width int) string {
+	marker := "/"
+	if !p.review {
+		// Reserve up to half a narrow row for the filter. The gap after
+		// the title and the cursor need three more cells.
+		queryWidth := max(2, ansi.StringWidth(string(p.query.text)))
+		if room := width - min(queryWidth, width/2, 8) - 3; room >= 3 {
+			marker = ansi.Truncate(p.title, room, "…") + "  "
+		}
+	}
+	return promptLine(marker, p.query, width).text + "▏"
+}
+
+func panelText(width int, options ...string) string {
+	for _, text := range options {
+		if ansi.StringWidth(text) <= width {
+			return text
+		}
+	}
+	return ""
+}
+
+func replyBody(pager viewport.Model) string {
+	if x := pager.XOffset(); x > 0 {
+		// The viewport keeps both cells of a glyph cut by the left edge.
+		// Blank it before highlighting to preserve columns and avoid wrapping.
+		clip := lipgloss.NewStyle().Transform(func(line string) string {
+			if ansi.StringWidth(ansi.Cut(line, x, x+1)) > 1 {
+				return ansi.Truncate(line, x, "") + "  " + ansi.TruncateLeft(line, x+1, "")
+			}
+			return line
+		})
+		pager.StyleLineFunc = func(int) lipgloss.Style { return clip }
+	}
+	return pager.View()
+}
+
 func (p *panel) view(width, height int) string {
 	bodyHeight := max(1, height-2)
-	header, footer := p.title, "↑↓ select · Enter fill · Esc cancel"
-	var body string
+	var header, body, footer string
 	if p.review {
 		p.pager.SetWidth(width)
 		p.pager.SetHeight(bodyHeight)
-		body = p.pager.View()
-		header += fmt.Sprintf("  %.0f%%", p.pager.ScrollPercent()*100)
-		footer = "↑↓←→ scroll · / search · n/N next/previous · q close"
+		body = replyBody(p.pager)
+		progress := fmt.Sprintf("%.0f%%", p.pager.ScrollPercent()*100)
+		header = p.title + "  " + progress
+		footer = panelText(width, "↑↓←→ scroll · / search · n/N next/previous · q close",
+			"↑↓←→ · / search · n/N · q close", "↑↓←→ / n/N q", "/ n/N q")
 		if p.searching {
-			footer = "/" + string(p.query.text) + "▏"
+			footer = p.queryLine(width)
 		} else if len(p.query.text) > 0 {
-			switch {
-			case p.more:
-				header += fmt.Sprintf("  %d+ matches", p.matches)
-			case p.matches == 1:
-				header += "  1 match"
-			default:
-				header += fmt.Sprintf("  %d matches", p.matches)
+			count := fmt.Sprint(p.matches)
+			if p.more {
+				count += "+"
 			}
+			matches := count + " matches"
+			if p.matches == 1 && !p.more {
+				matches = "1 match"
+			}
+			header = panelText(width, header+"  "+matches, progress+"  "+matches, matches, "/ "+count)
 		}
 	} else {
 		p.picker.SetSize(width, bodyHeight)
+		p.picker.Styles.NoItems = p.picker.Styles.NoItems.MaxWidth(width)
 		body = p.picker.View()
-		header += "  " + string(p.query.text) + "▏"
+		header = p.queryLine(width)
+		footer = panelText(width, "↑↓ select · Enter fill · Esc cancel",
+			"↑↓ · Enter fill · Esc cancel", "↑↓ Enter Esc", "Enter Esc", "↵ Esc")
 	}
 	style := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
-	return style.Render(ansi.Truncate(header, width, "…")) + "\n" + body + "\n" + ansi.Truncate(footer, width, "…")
+	return style.Render(ansi.Truncate(header, width, "…")) + "\n" + body + "\n" + footer
 }
 
-func (p *panel) key(k rune, draft *lineBuffer) bool {
+func (p *panel) key(k rune, fill func(string)) bool {
 	// Keep the entire paste in the panel. Pasted newlines and shortcuts must
 	// never select an item, send a draft or reach the next dialog.
 	if p.pasting {
@@ -169,8 +211,7 @@ func (p *panel) key(k rune, draft *lineBuffer) bool {
 	switch k {
 	case readline.CharCtrlJ, readline.CharEnter:
 		if selected, ok := p.picker.SelectedItem().(choice); ok {
-			draft.Reset()
-			draft.WriteString(selected.value)
+			fill(selected.value)
 		}
 		return true
 	case keyUp, readline.CharPrev:
@@ -217,12 +258,24 @@ func (p *panel) filter() {
 // second terminal reader here would race approvals and bracketed paste.
 func (e *lineEditor) openPanel(ctx context.Context, key rune) error {
 	e.setPrompt(promptRow{})
-	p, err := e.browse.panel(ctx, key, draftLabels.Replace(draftText(e.draft.text)))
+	text := draftText(e.draft.preview().text)
+	p, err := e.browse.panel(ctx, key, draftLabels.Replace(text))
 	if err != nil {
 		fmt.Fprintln(promptWriter{e, e.tty}, plain(ada.Redact(err.Error())))
 		return nil
 	}
 	defer e.drawPanel("")
+	fill := func(value string) {
+		// History replaces a draft. A picker command temporarily takes its
+		// place, preserving the cursor, attachments and cut buffer.
+		command := commandPrefix(strings.TrimLeft(text, terminalWhitespace)) && e.draft.breaks == 0 && len(e.draft.images) == 0
+		if key != readline.CharBckSearch && text != "" && !command && e.savedDraft == nil {
+			e.savedDraft, e.draft = e.draft, newDraft()
+		} else {
+			e.draft.Reset()
+		}
+		e.draft.WriteString(value)
+	}
 	first := true
 	for ctx.Err() == nil {
 		k, n := decodeKey(e.input)
@@ -266,7 +319,7 @@ func (e *lineEditor) openPanel(ctx context.Context, key rune) error {
 		if k == readline.CharCtrlJ && previousCR {
 			continue
 		}
-		if p.key(k, e.draft) {
+		if p.key(k, fill) {
 			return nil
 		}
 	}

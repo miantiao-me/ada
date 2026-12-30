@@ -158,6 +158,9 @@ func parse(args []string) (options, error) {
 	case help.Len() > 0:
 		o.command, o.help = "help", help.String()
 		return o, nil
+	case o.command == "login" && len(o.args) == 1 && o.args[0] == "help":
+		o.command, o.help = "help", subscriptionUsageText
+		return o, nil
 	case version:
 		o.command = "version"
 		return o, nil
@@ -354,7 +357,7 @@ func (o *options) addCommands(root *cobra.Command) {
 	// ACP v1 clients append terminal auth arguments to the agent command.
 	add(acp, login.Use, login.Short, login.Args).Run = login.Run
 	add(root, "logout [provider]", "List accounts or remove a named sign-in", cobra.MaximumNArgs(1))
-	add(root, "usage [provider]", "Show usage, limits and balances", cobra.MaximumNArgs(1), commandSpec{allowJSON: true})
+	add(root, "usage [provider]", "Show usage, limits and balances", cobra.MaximumNArgs(1), commandSpec{allowJSON: true, checkWrites: true})
 	models := add(root, "models [query]", "List available models", cobra.MaximumNArgs(1), commandSpec{allowJSON: true, checkWrites: true})
 	models.Flags().BoolVar(&o.all, "all", false, "Include disconnected providers")
 	models.Flags().BoolVar(&o.refresh, "refresh", false, "Refresh the model catalog")
@@ -366,11 +369,11 @@ func (o *options) addCommands(root *cobra.Command) {
 	sessions := add(root, "sessions", "List recent conversations in this workspace", cobra.NoArgs, commandSpec{run: management.sessions, allowJSON: true, checkWrites: true})
 	sessions.Flags().BoolVar(&o.live, "live", false, "Only show live sessions")
 	sessions.Flags().BoolVar(&o.all, "all", false, "Include every workspace")
-	add(root, "waits", "Show tasks waiting for time or input", cobra.NoArgs, commandSpec{run: management.waits, allowJSON: true}).GroupID = "tasks"
+	add(root, "waits", "Show tasks waiting for time or input", cobra.NoArgs, commandSpec{run: management.waits, allowJSON: true, checkWrites: true}).GroupID = "tasks"
 	log := add(root, "log [session]", "Show a session's event tree", cobra.MaximumNArgs(1), commandSpec{run: management.log, allowJSON: true, checkWrites: true})
 	log.Flags().BoolVar(&o.all, "all", false, "Use the latest session across workspaces")
-	add(root, "fork <session> [event]", "Copy a conversation up to an event", cobra.RangeArgs(1, 2), commandSpec{run: management.branch})
-	add(root, "clone <session>", "Copy all conversation branches", cobra.ExactArgs(1), commandSpec{run: management.branch})
+	add(root, "fork <session> [event]", "Copy a conversation up to an event", cobra.RangeArgs(1, 2), commandSpec{run: management.branch, checkWrites: true})
+	add(root, "clone <session>", "Copy all conversation branches", cobra.ExactArgs(1), commandSpec{run: management.branch, checkWrites: true})
 	add(root, "export <session> [markdown|json|html]", "Export a conversation", cobra.RangeArgs(1, 2), commandSpec{run: management.export, allowJSON: true, checkWrites: true})
 	rewind := o.rewindCommand()
 	rewind.GroupID = group

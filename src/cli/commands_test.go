@@ -590,6 +590,32 @@ func TestOneShotJSONWritesSmallCostsInDecimal(t *testing.T) {
 	}
 }
 
+type failFirstWrite struct{ calls int }
+
+func (w *failFirstWrite) Write(p []byte) (int, error) {
+	w.calls++
+	if w.calls == 1 {
+		return 0, io.ErrClosedPipe
+	}
+	return len(p), nil
+}
+
+func TestOneShotStreamWriteFailure(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	script := filepath.Join(t.TempDir(), "reply.jsonl")
+	if err := os.WriteFile(script, []byte(`{"text":"Reply."}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ADA_MOCK_SCRIPT", script)
+	var out failFirstWrite
+	var stderr strings.Builder
+	code := Run(t.Context(), []string{"--no-save", "--output-format", "stream-json", "-p", "hi"}, nil, &out, &stderr)
+	if code != 1 || stderr.String() != "error: WriteFailed\n" || out.calls != 1 {
+		t.Fatalf("exit=%d, writes=%d, stderr=%q", code, out.calls, stderr.String())
+	}
+}
+
 func TestOneShotMockScriptValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, script, answer, problem string

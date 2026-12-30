@@ -141,6 +141,9 @@ func (e *lineEditor) setPromptLocked(prompt promptRow) {
 
 func (e *lineEditor) commit(marker, line string) {
 	if marker == lineMarker {
+		if label := hiddenLogin(line); label != "" {
+			line = label
+		}
 		width := e.width()
 		if n := strings.Count(line, "\n"); n > 0 {
 			line = fmt.Sprintf("[%d lines] %s", n+1, strings.ReplaceAll(line, "\n", "↵"))

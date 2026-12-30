@@ -100,6 +100,52 @@ func TestLineInputDuringTurn(t *testing.T) {
 			t.Fatalf("recovered draft = %q", got)
 		}
 	})
+	t.Run("keyboard batch before unsent draft", func(t *testing.T) {
+		e := newLineEditor(nil, tty)
+		e.state = new(readline.State)
+		e.keys = make(chan string, 2)
+		e.keys <- "second\r"
+		e.wake = func() { e.keys <- "" }
+		e.unsent = []inputLine{{text: "retry later"}}
+		if line, err := e.next(t.Context()); err != nil || line.text != "second" {
+			t.Fatalf("keyboard input merged with unsent draft: %q, %v", line, err)
+		}
+		e.wake = nil
+		close(e.keys)
+		resume(t, e)
+		if got := e.draft.Reset(); got != "retry later" {
+			t.Fatalf("recovered draft = %q", got)
+		}
+	})
+	t.Run("pause before a sign-in", func(t *testing.T) {
+		e := newLineEditor(nil, tty)
+		e.state = new(readline.State)
+		e.input = "/provider connected\r/login invalid\rprivate\r/login another\rlater"
+		e.pauseQueue(t.Context())
+		if len(e.unsent) != 1 || e.unsent[0].text != "/provider connected" || len(e.pending) != 0 || len(e.draft.text) != 0 {
+			t.Fatal("restored typeahead after the first possible sign-in")
+		}
+	})
+	t.Run("sign-in across keyboard reads", func(t *testing.T) {
+		e := newLineEditor(nil, tty)
+		e.state = new(readline.State)
+		e.enqueue(inputLine{text: "/provider connected"})
+		e.enqueue(inputLine{text: "/login invalid"})
+		if _, err := e.next(t.Context()); err != nil || e.loginAt != 1 {
+			t.Fatalf("lost the following sign-in: %d, %v", e.loginAt, err)
+		}
+		e.input = ansi.BracketedPasteStart + "private-"
+		e.keys = make(chan string, 3)
+		e.wake = func() {
+			e.keys <- ""
+			e.keys <- "tail" + ansi.BracketedPasteEnd + "\r"
+			e.keys <- "fresh\r"
+		}
+		e.discardLoginInput(t.Context())
+		if line, err := e.next(t.Context()); err != nil || line.text != "fresh" {
+			t.Fatalf("credential crossed into conversation: %q, %v", line, err)
+		}
+	})
 	t.Run("draft larger than steering limit", func(t *testing.T) {
 		e := newLineEditor(nil, tty)
 		e.keys = make(chan string)

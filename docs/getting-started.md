@@ -99,7 +99,9 @@ Paste multiple lines into [one draft](integrations.md#cli). Use **â†‘** and **â†
 
 While Ada works, press **Enter** to add instructions to the next model call in the current task. Press **Ctrl+Enter** to [queue a separate turn](integrations.md#cli). Use **Ctrl+J** if your terminal cannot distinguish Ctrl+Enter. Messages with images queue as separate turns while Ada works. At an idle prompt, all three keys send your message immediately.
 
-In a list, type to filter and use the arrow keys to move. Enter fills the prompt. Review it and press Enter again to submit. Esc or Ctrl+C closes the list and keeps your draft.
+At an idle prompt, **Ctrl+C** clears the current draft. With an empty prompt it exits. While Ada works, **Ctrl+C** cancels the current turn. Use `/exit` or press **Ctrl+D** at an empty prompt to quit.
+
+In a list, type to filter and use the arrow keys to move. Enter fills the prompt. Review it and press Enter again to submit. Esc or Ctrl+C closes the list and keeps your draft. If you choose a model while writing, your draft returns after the command runs, with the cursor and attachments in place.
 
 | Shortcut | Action |
 | --- | --- |

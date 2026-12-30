@@ -170,13 +170,16 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, opt op
 	var jsonLine bytes.Buffer
 	enc := json.NewEncoder(&jsonLine)
 	enc.SetEscapeHTML(false)
-	emitJSON := func(value any) error {
-		jsonLine.Reset()
-		if err := enc.Encode(value); err != nil {
-			return err
+	// A later result cannot make up for a missing event in the stream.
+	stream := commandOutput{Writer: out}
+	emitJSON := func(value any) {
+		if stream.err != nil {
+			return
 		}
-		_, err := io.WriteString(out, wire.EscapeJSONControls(jsonLine.String()))
-		return err
+		jsonLine.Reset()
+		if stream.err = enc.Encode(value); stream.err == nil {
+			io.WriteString(&stream, wire.EscapeJSONControls(jsonLine.String()))
+		}
 	}
 	var printMu sync.Mutex
 	finished := false
@@ -195,7 +198,7 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, opt op
 			return
 		}
 		if format == "stream-json" {
-			_ = emitJSON(streamEvent(u))
+			emitJSON(streamEvent(u))
 		}
 		if format == "text" && (u.Kind != "error" || u.ParentSessionID != "") {
 			client.emit(u)
@@ -233,12 +236,12 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, opt op
 		if !strings.HasPrefix(model, "router/") && len(k.Config.Routes.Fallback) == 0 && k.Config.Routes.Vision == "" && k.Config.Task.Profile == "" {
 			r.Model = model
 		}
-		writeErr := emitJSON(struct {
+		emitJSON(struct {
 			ada.Result
 			Cost json.Number `json:"cost_usd"`
 		}{Result: r, Cost: decimalJSON(r.Cost)})
-		if writeErr != nil {
-			return outputStatus(stderr, "error:", writeErr)
+		if stream.err != nil {
+			return outputStatus(stderr, "error:", stream.err)
 		}
 	} else {
 		client.endTurn()

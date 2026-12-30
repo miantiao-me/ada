@@ -35,7 +35,8 @@ type lineEditor struct {
 	pasteDialog bool
 	paste       strings.Builder // held across keyboard reads and turn boundaries
 	draft       *lineBuffer
-	unsent      []inputLine // failed submissions, restored for editing only at an idle prompt
+	savedDraft  *lineBuffer // held while reviewing a command selected from a picker
+	unsent      []inputLine // paused submissions, restored for editing only at an idle prompt
 	pending     []inputLine
 	commandAt   int // lines after a command must run in its resulting session
 	loginAt     int // last queued command that might prompt for credentials
@@ -54,6 +55,7 @@ type lineEditor struct {
 type runningInput struct {
 	interrupt context.CancelFunc
 	steer     func(string) error // nil while executing a local command
+	drain     bool               // stop at the keyboard wake, before accepting fresh input
 }
 
 type lineDialog struct {
@@ -135,19 +137,128 @@ func maySignIn(command, arg string) bool {
 	return command == "/login" || command == "/provider" && arg != ""
 }
 
-// Only a validated sign-in takes over the tty. Text following it can contain
-// credentials, including lines already queued while another turn was running.
-func (e *lineEditor) startLogin() {
-	e.close()
-	e.input, e.pending, e.unsent, e.draft = "", nil, nil, newDraft()
+// Only a provider name belongs on a sign-in command. Extra arguments and
+// pasted lines may contain a token, so omit them from the draft and scrollback.
+func hiddenLogin(text string) string {
+	command, arg := splitCommand(strings.TrimLeft(text, terminalWhitespace))
+	if maySignIn(command, arg) {
+		if _, extra := splitCommand(arg); extra != "" || strings.Contains(text, "\n") {
+			return command + " [arguments hidden]"
+		}
+	}
+	return ""
+}
+
+func (b *lineBuffer) preview() *lineBuffer {
+	for i, r := range b.text {
+		if strings.ContainsRune(terminalWhitespace, r) {
+			continue
+		}
+		if r == '/' && i+1 < len(b.text) && (b.text[i+1] == 'l' || b.text[i+1] == 'p') {
+			if label := hiddenLogin(string(b.text)); label != "" {
+				masked := editBuffer()
+				masked.WriteString(label)
+				return masked
+			}
+		}
+		break
+	}
+	return b
+}
+
+// A wake marks the end of input already readable on the terminal, including
+// a batch the keyboard goroutine is waiting to deliver. Reuse a pending wake
+// if the previous turn stopped while opening a dialog.
+func (e *lineEditor) wakeKeyboard() {
+	if !e.waiting && e.wake != nil {
+		e.waiting = true
+		e.wake()
+	}
+}
+
+func (e *lineEditor) readBatch(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case chunk, ok := <-e.keys:
+		if chunk == "" {
+			e.waiting = false
+		}
+		e.input += chunk
+		return ok
+	}
+}
+
+// Typeahead after a sign-in may contain credentials even if validation fails.
+// Drop it without echoing or parsing paths. A paste split across the wake
+// belongs entirely to the old reader, including the part after the wake.
+func (e *lineEditor) discardLoginInput(ctx context.Context) {
+	e.pending, e.draft = nil, newDraft()
 	e.commandAt, e.loginAt = 0, 0
 	e.paste.Reset()
-	e.pasting, e.pasteDialog, e.lastCR = false, false, false
+	if e.state != nil {
+		e.wakeKeyboard()
+		for ctx.Err() == nil {
+			key, n := decodeKey(e.input)
+			if n == 0 {
+				partial := len(e.input) > 1 && strings.HasPrefix(ansi.BracketedPasteStart, e.input)
+				if !e.waiting && !e.pasting && !partial {
+					break
+				}
+				if !e.readBatch(ctx) {
+					break
+				}
+				continue
+			}
+			e.input = e.input[n:]
+			switch key {
+			case pasteStart:
+				e.pasting = true
+			case pasteEnd:
+				e.pasting = false
+			}
+		}
+	}
+	e.input, e.pasting, e.pasteDialog, e.lastCR = "", false, false, false
+}
+
+// Finish decoding typeahead before reintroducing a previous draft or pausing
+// queued turns. An incomplete key or paste stays with the current draft.
+func (e *lineEditor) drain(ctx context.Context) {
+	if e.state == nil {
+		return
+	}
+	e.wakeKeyboard()
+	_, _ = e.read(ctx, e.draft, lineMarker, &runningInput{drain: true}, false)
+}
+
+func (e *lineEditor) pauseQueue(ctx context.Context) {
+	e.drain(ctx)
+	if len(e.pending) == 0 {
+		return
+	}
+	if e.loginAt > 0 {
+		// Only input through the first sign-in command is safe to redisplay.
+		for _, line := range e.pending {
+			e.unsent = append(e.unsent, line)
+			if maySignIn(splitCommand(line.prompt())) {
+				break
+			}
+		}
+		e.discardLoginInput(ctx)
+	} else {
+		e.unsent = append(e.unsent, e.pending...)
+		e.pending, e.commandAt = nil, 0
+	}
+	fmt.Fprintln(promptWriter{e, e.tty}, "Queue paused. Review each draft and press Enter to send or Ctrl+C to discard.")
 }
 
 func (e *lineEditor) next(ctx context.Context) (inputLine, error) {
 	if err := e.open(); err != nil {
 		return inputLine{}, err
+	}
+	if len(e.pending) == 0 && (e.savedDraft != nil || len(e.unsent) > 0) && len(e.draft.text) == 0 && !e.pasting {
+		e.drain(ctx)
 	}
 	if len(e.pending) != 0 {
 		line := e.pending[0]
@@ -159,17 +270,22 @@ func (e *lineEditor) next(ctx context.Context) (inputLine, error) {
 		return line, nil
 	}
 	// Do not join a failed submission to the next line or retry it automatically.
-	if len(e.unsent) > 0 && len(e.draft.text) == 0 && e.input == "" && !e.pasting {
-		e.draft.restore(e.unsent[0])
-		e.unsent[0] = inputLine{}
-		e.unsent = e.unsent[1:]
+	if len(e.draft.text) == 0 && e.input == "" && !e.pasting {
+		switch {
+		case e.savedDraft != nil:
+			e.draft, e.savedDraft = e.savedDraft, nil
+		case len(e.unsent) > 0:
+			e.draft.restore(e.unsent[0])
+			e.unsent[0] = inputLine{}
+			e.unsent = e.unsent[1:]
+		}
 	}
 	return e.read(ctx, e.draft, lineMarker, nil, false)
 }
 
 func (e *lineEditor) enqueue(line inputLine) {
 	e.pending = append(e.pending, line)
-	if prompt := line.prompt(); strings.HasPrefix(prompt, "/") {
+	if prompt := line.prompt(); commandPrefix(prompt) {
 		e.commandAt = len(e.pending)
 		if maySignIn(splitCommand(prompt)) {
 			e.loginAt = e.commandAt
@@ -179,7 +295,7 @@ func (e *lineEditor) enqueue(line inputLine) {
 
 func (e *lineEditor) submitRunning(active *runningInput, key rune, line inputLine, prompt string) {
 	// The running task accepts text only. Images need a full user turn.
-	if key != readline.CharEnter || len(line.images) != 0 || active.steer == nil || e.commandAt != 0 || strings.HasPrefix(prompt, "/") {
+	if key != readline.CharEnter || len(line.images) != 0 || active.steer == nil || e.commandAt != 0 || commandPrefix(prompt) {
 		e.enqueue(line)
 		return
 	}
@@ -242,6 +358,12 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 	for ctx.Err() == nil {
 		key, n := decodeKey(e.input)
 		if n == 0 {
+			if active != nil && active.drain {
+				if !e.waiting || !e.readBatch(ctx) {
+					break
+				}
+				continue
+			}
 			// Never transfer an in-flight paste or a partially decoded key to
 			// a dialog. A wake arrives after all earlier tty reads.
 			var dialogs <-chan lineDialog
@@ -282,6 +404,8 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				e.setPrompt(promptRow{})
 			case active != nil && e.loginAt > 0:
 				e.setPrompt(promptLine(prefix, editBuffer(), e.width()))
+			case marker == lineMarker:
+				e.setPrompt(promptLine(prefix, buf.preview(), e.width()))
 			default:
 				e.setPrompt(promptLine(prefix, buf, e.width()))
 			}
@@ -291,8 +415,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 			case <-e.resize:
 			case q := <-dialogs:
 				question = &q
-				e.waiting = true
-				e.wake()
+				e.wakeKeyboard()
 			case chunk, ok := <-e.keys:
 				if !ok {
 					return inputLine{}, io.EOF
@@ -352,6 +475,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				if err := e.openPanel(ctx, key); err != nil {
 					return inputLine{}, err
 				}
+				buf = e.draft
 			}
 		case pasteStart:
 			e.pasting, e.pasteDialog = true, marker != lineMarker
@@ -401,9 +525,17 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 			e.submitRunning(active, key, line, prompt)
 		case readline.CharInterrupt:
 			e.pasting = false
-			if active != nil {
+			if active != nil && !active.drain {
 				active.interrupt()
 				return inputLine{}, ctx.Err()
+			}
+			if marker == lineMarker && (len(buf.text) != 0 || active != nil) {
+				buf.Reset()
+				if active != nil {
+					continue
+				}
+				e.commit(marker, "^C")
+				return inputLine{}, nil
 			}
 			e.commit(marker, buf.Reset()+"^C")
 			return inputLine{}, readline.ErrInterrupt

@@ -27,7 +27,9 @@ func TestReplHelpStylesAndAlignsCommands(t *testing.T) {
 		"https://ada.agi.li/",
 		"Enter guides the next model call",
 		"Ctrl+Enter or Ctrl+J queues a new turn",
-		"Ctrl+C cancels a turn · Ctrl+D exits",
+		"Run local commands on a line of their own",
+		"In a list, Enter fills the prompt · Press Enter again to submit",
+		"Ctrl+C clears a draft, exits an empty prompt or cancels a turn · Ctrl+D exits",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help missing %q\n%s", want, help)

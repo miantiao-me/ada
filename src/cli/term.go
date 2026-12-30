@@ -19,6 +19,26 @@ import (
 	"golang.org/x/term"
 )
 
+// Wait for an in-flight cancellation before releasing the reader or restoring
+// terminal settings. The file itself stays open for the caller.
+func interruptibleReader(ctx context.Context, file *os.File) (io.Reader, func(), error) {
+	reader, err := cancelreader.NewReader(file)
+	if err != nil {
+		return nil, nil, err
+	}
+	cancelled := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		reader.Cancel()
+		close(cancelled)
+	})
+	return reader, func() {
+		if !stop() {
+			<-cancelled
+		}
+		reader.Close()
+	}, nil
+}
+
 // Prompt only on an attached terminal. A pipe may contain the next prompt,
 // so it must never supply an approval.
 func cliApproval(stdin *os.File, activity io.Writer) ada.Approve {
@@ -63,21 +83,11 @@ func terminalApproval(stdin *os.File, activity io.Writer, editor *lineEditor) ad
 		} else {
 			return ada.Deny
 		}
-		reader, err := cancelreader.NewReader(tty)
+		reader, release, err := interruptibleReader(ctx, tty)
 		if err != nil {
 			return ada.Deny
 		}
-		defer reader.Close()
-		cancelled := make(chan struct{})
-		stop := context.AfterFunc(ctx, func() {
-			reader.Cancel()
-			close(cancelled)
-		})
-		defer func() {
-			if !stop() {
-				<-cancelled
-			}
-		}()
+		defer release()
 
 		fmt.Fprint(activity, preview, message)
 		delimiter := byte('\n')

@@ -25,39 +25,103 @@ func TestPickerUsesStableValues(t *testing.T) {
 		choice{"解决👩‍💻登录", "second"},
 	}
 	p := &panel{query: editBuffer(), picker: newPicker(rows)}
-	draft := editBuffer()
-	draft.WriteString("keep")
+	draft := "keep"
+	fill := func(value string) { draft = value }
 	for _, k := range "mode" {
-		p.key(k, draft)
+		p.key(k, fill)
 	}
 	if got := p.picker.SelectedItem().(choice).value; got != "/mode " {
 		t.Errorf("exact command lost to prefix: %q", got)
 	}
-	p.key(readline.CharCtrlU, draft)
+	p.key(readline.CharCtrlU, fill)
 	for _, k := range "💻登" {
-		p.key(k, draft)
+		p.key(k, fill)
 	}
 	if view := ansi.Strip(p.view(30, 6)); !strings.Contains(view, "👩‍💻登录") {
 		t.Fatalf("split a grapheme: %q", view)
 	}
-	p.key(keyDown, draft)
-	if !p.key(readline.CharEnter, draft) || draft.Reset() != "second" {
+	p.key(keyDown, fill)
+	if !p.key(readline.CharEnter, fill) || draft != "second" {
 		t.Fatal("duplicate labels lost original value")
 	}
-	p.key(readline.CharCtrlU, draft)
+	p.key(readline.CharCtrlU, fill)
 	if got := p.picker.SelectedItem().(choice).value; got != "/model " {
 		t.Fatalf("clearing filter changed order: %q", got)
 	}
 	for _, k := range "nomatch" {
-		p.key(k, draft)
+		p.key(k, fill)
 	}
 	for _, k := range []rune{keyDown, pageDown, pageUp, readline.CharLineEnd, keyUp} {
-		p.key(k, draft)
+		p.key(k, fill)
 		p.view(10, 3)
 	}
-	draft.WriteString("unchanged")
-	if !p.key(readline.CharEnter, draft) || draft.Reset() != "unchanged" {
+	draft = "unchanged"
+	if !p.key(readline.CharEnter, fill) || draft != "unchanged" {
 		t.Fatal("empty selection replaced draft")
+	}
+}
+
+func TestNarrowPanelSearch(t *testing.T) {
+	query := strings.Repeat("中文", 8) + "search👩‍💻尾"
+	b := browser{history: []string{query}, reply: "a" + query + "\nsecond row"}
+	for _, key := range []rune{readline.CharBckSearch, ctrlO} {
+		p, err := b.panel(t.Context(), key, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		view := func(width int) []string {
+			t.Helper()
+			lines := strings.Split(ansi.Strip(p.view(width, 4)), "\n")
+			if len(lines) != 4 {
+				t.Fatalf("%s at width %d: wrapped rows %q", p.title, width, lines)
+			}
+			for _, line := range lines {
+				if ansi.StringWidth(line) > width {
+					t.Errorf("%s at width %d: row too wide %q", p.title, width, line)
+				}
+			}
+			return lines
+		}
+		row := 0
+		if key == ctrlO {
+			p.key('/', nil)
+			row = 3
+		} else if line := view(12)[0]; !strings.Contains(line, "History") {
+			t.Errorf("hid the title when it fits: %q", line)
+		}
+		for _, k := range query {
+			p.key(k, nil)
+		}
+		for width := 7; width <= 24; width++ {
+			line := view(width)[row]
+			if !strings.HasSuffix(line, "👩‍💻尾▏") || key == ctrlO && !strings.HasPrefix(line, "/") {
+				t.Errorf("%s at width %d: missing query tail or cursor %q", p.title, width, line)
+			}
+		}
+		if line := view(80)[row]; !strings.HasSuffix(line, query+"▏") {
+			t.Errorf("%s lost query after resize: %q", p.title, line)
+		}
+		controls := []string{"Enter", "Esc"}
+		if key == ctrlO {
+			p.key(readline.CharEnter, nil)
+			if header := view(7)[0]; !strings.Contains(header, "1 match") {
+				t.Errorf("missing search result count: %q", header)
+			}
+			p.key(readline.CharForward, nil) // Scroll into the middle of a wide glyph.
+			if lines := view(7); !strings.Contains(lines[2], "row") {
+				t.Errorf("horizontal scroll displaced next line: %q", lines)
+			}
+			controls = []string{"/", "n/N", "q"}
+		} else {
+			p.key('!', nil)
+			view(7) // The empty list must also fit.
+		}
+		footer := view(16)[3]
+		for _, control := range controls {
+			if !strings.Contains(footer, control) {
+				t.Errorf("%s missing %q in %q", p.title, control, footer)
+			}
+		}
 	}
 }
 
@@ -254,6 +318,20 @@ func TestBrowserUsesOnlyCurrentWorkspaceAndLocalConfig(t *testing.T) {
 	p, err := b.panel(t.Context(), readline.CharPrev, "/resume ")
 	if err != nil || len(p.picker.VisibleItems()) != 1 {
 		t.Fatalf("wrong session list: %v", err)
+	}
+	id := strings.TrimPrefix(p.picker.SelectedItem().(choice).value, "/resume ")
+	if view := ansi.Strip(p.view(12, 3)); !strings.Contains(view, ada.ShortID(id)) {
+		t.Errorf("narrow list hides untitled session ID: %q", view)
+	}
+	if err := k.Store.Title(id, "修复登录失败"); err != nil {
+		t.Fatal(err)
+	}
+	p, err = b.panel(t.Context(), readline.CharNext, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view := ansi.Strip(p.view(12, 3)); !strings.Contains(view, "修复登录") {
+		t.Errorf("narrow session list hides title: %q", view)
 	}
 	p, err = b.panel(t.Context(), readline.CharBell, "")
 	if err != nil || !strings.HasPrefix(p.picker.SelectedItem().(choice).value, "/model openai/") || k.Config.Model != cfg.Model {
