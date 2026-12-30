@@ -44,7 +44,7 @@ func terminalApproval(stdin *os.File, activity io.Writer, editor *lineEditor) ad
 		status := terminalStatus(activity)
 		status.blocked("permission")
 		defer status.report("working")
-		preview, message := approvalPrompt(q)
+		preview, message := terminalApprovalPrompt(q, terminalColors(activity))
 		if editor != nil {
 			// A long diff may take time to render. Collect input as normal
 			// until the preview is complete and the decision prompt is ready.
