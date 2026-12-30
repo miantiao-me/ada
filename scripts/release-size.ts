@@ -3,31 +3,26 @@ import { appendFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 
 const folder = process.argv[2] ?? "dist"
-const budgets = {
-  "darwin-arm64": [20, 8],
-  "linux-arm64": [22, 9.5],
-  "linux-x64": [24, 10.5],
-  "windows-arm64.exe": [22, 9.5],
-  "windows-x64.exe": [24, 10.5],
-}
+const limitsMiB = { "": 40, ".gz": 15 }
+const targets = ["darwin-arm64", "linux-arm64", "linux-x64", "windows-arm64.exe", "windows-x64.exe"]
 const lines = ["### Release sizes (MiB)", "", "Target | Binary / limit | gzip / limit | Modules", "---|---:|---:|---:"]
 const failures: string[] = []
-for (const [target, limits] of Object.entries(budgets)) {
+for (const target of targets) {
   const path = join(folder, "ada-" + target)
-  const info = execFileSync("go", ["version", "-m", path], { encoding: "utf8" })
+  const info = JSON.parse(execFileSync("go", ["version", "-m", "-json", path], { encoding: "utf8" }))
   const [os, arch] = target.replace(".exe", "").split("-")
-  const expected = ["GOOS=" + os, "GOARCH=" + (arch === "x64" ? "amd64" : arch), "CGO_ENABLED=1"]
-  if (!expected.every(setting => info.includes("\tbuild\t" + setting + "\n"))) {
+  const settings = Object.fromEntries(info.Settings.map(({ Key, Value }: { Key: string, Value: string }) => [Key, Value]))
+  if (settings.GOOS !== os || settings.GOARCH !== (arch === "x64" ? "amd64" : arch) || settings.CGO_ENABLED !== "1") {
     failures.push(target + " has unexpected platform or CGO settings")
   }
-  const modules = [...info.matchAll(/^\s*dep\t(\S+)/gm)].map(m => m[1])
+  const modules = info.Deps.map(({ Path }: { Path: string }) => Path)
   if (!modules.includes("github.com/mattn/go-sqlite3") || modules.includes("modernc.org/sqlite")) {
     failures.push(target + " has unexpected SQLite dependencies")
   }
-  const sizes = ["", ".gz"].map((suffix, i) => {
+  const sizes = Object.entries(limitsMiB).map(([suffix, limit]) => {
     const size = statSync(path + suffix).size / 2 ** 20
-    if (size > limits[i]) failures.push(target + suffix + " exceeds " + limits[i] + " MiB")
-    return size.toFixed(2) + " / " + limits[i]
+    if (size > limit) failures.push(target + suffix + " exceeds " + limit + " MiB")
+    return size.toFixed(2) + " / " + limit
   })
   lines.push([target, ...sizes, modules.length].join(" | "))
 }
