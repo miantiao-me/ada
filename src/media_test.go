@@ -218,6 +218,34 @@ func TestDecodeAttachmentData(t *testing.T) {
 	}
 }
 
+func TestUnknownBinaryAttachmentMIME(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	cwd := t.TempDir()
+	data := []byte("SQLite format 3\x00")
+	if err := os.WriteFile(filepath.Join(cwd, "backup.bin"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	local, err := Attachment(cwd, "backup.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := rpcPromptInput([]any{wire.Object{"type": "resource", "resource": wire.Object{
+		"uri": "file:///backup", "mimeType": "application/octet-stream",
+		"blob": base64.StdEncoding.EncodeToString(data),
+	}}}, environment(nil))
+	if err != nil || len(prompt.Blocks) != 1 {
+		t.Fatalf("upload = %+v, %v", prompt, err)
+	}
+	for _, got := range []wire.Block{local, prompt.Blocks[0]} {
+		if got.Type != "text" || !strings.Contains(got.Text, `media_type="application/vnd.sqlite3" bytes="16" binary="true"`) {
+			t.Errorf("SQLite label = %+v", got)
+		}
+	}
+	if got := binaryMIME("archive.zip", "", data); got != "application/zip" {
+		t.Errorf("known extension changed to %q", got)
+	}
+}
+
 func TestBinaryUploadKeepsDeclaredMediaType(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	env := environment(nil)

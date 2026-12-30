@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/gabriel-vasile/mimetype"
 	"github.com/miantiao-me/ada/src/wire"
 )
 
@@ -199,7 +200,7 @@ func Attachment(cwd, path string) (wire.Block, error) {
 		}
 		return textAttachment("path", name, r.Content, 0, 0), nil
 	}
-	return binaryAttachment(name, "", int64(len(b))), nil
+	return binaryAttachment(name, binaryMIME(name, "", b), int64(len(b))), nil
 }
 
 func nativeAttachmentType(kind string) string {
@@ -239,6 +240,7 @@ func AttachmentBytes(name, kind string, b []byte) (wire.Block, error) {
 		kind = sniffed
 	}
 	if bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
+		kind = binaryMIME(name, kind, b)
 		text := fmt.Sprintf("<attachment path=\"%s\" media_type=\"%s\" binary=\"true\" bytes=\"%d\">\n%s\n</attachment>", name, kind, len(b), base64.StdEncoding.EncodeToString(b))
 		return wire.Block{Type: "text", Text: taint("file", text)}, nil
 	}
@@ -326,6 +328,22 @@ func binaryAttachment(path, kind string, size int64) wire.Block {
 		taintEscapes.Replace(path), taintEscapes.Replace(kind), size)}
 }
 
+// Only refine the label of an already classified binary attachment. Never
+// reopen a file or promote a detector guess to a native media block.
+func binaryMIME(name, kind string, data []byte) string {
+	if kind == "" {
+		kind = attachmentMIME(name)
+	}
+	if !strings.EqualFold(kind, "application/octet-stream") || filepath.Ext(name) == filepath.Base(name) {
+		return kind
+	}
+	detected := mediaTypeEssence(mimetype.Detect(data[:min(len(data), mediaProbeBytes)]).String())
+	if nativeAttachmentType(detected) != "" || strings.HasPrefix(detected, "text/") {
+		return kind
+	}
+	return detected
+}
+
 func attachmentMIME(name string) string {
 	ext := filepath.Ext(name)
 	if ext != filepath.Base(name) {
@@ -409,7 +427,7 @@ func (env environment) uploadAttachment(name, declared string, data []byte) (wir
 		return wire.Block{}, errors.New("cannot save upload")
 	}
 	if nativeAttachmentType(kind) == "" {
-		kind = mediaTypeEssence(declared)
+		kind = binaryMIME(name, mediaTypeEssence(declared), data)
 	}
 	return binaryAttachment(path, kind, int64(len(data))), nil
 }
