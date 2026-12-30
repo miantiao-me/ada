@@ -3,13 +3,13 @@ package wire
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"io"
 	"maps"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 type Object = map[string]any
@@ -422,76 +422,10 @@ func NewExactDecoder(reader io.Reader) *json.Decoder {
 
 // ValidJSONDocument checks JSON text, including Unicode escapes and unique object keys.
 func ValidJSONDocument(data []byte) bool {
-	if !ValidJSONText(data) {
-		return false
-	}
-	decoder := NewExactDecoder(bytes.NewReader(data))
-	return readJSONValue(decoder)
+	return jsontext.Value(data).IsValid()
 }
 
-// ValidJSONText checks JSON syntax and Unicode encoding.
+// ValidJSONText checks syntax and Unicode while preserving duplicate-name semantics.
 func ValidJSONText(data []byte) bool {
-	return utf8.Valid(data) && json.Valid(data) && pairedJSONSurrogates(data)
-}
-
-func readJSONValue(decoder *json.Decoder) bool {
-	token, err := decoder.Token()
-	if err != nil {
-		return false
-	}
-	delimiter, composite := token.(json.Delim)
-	if !composite {
-		return true
-	}
-	var names map[string]struct{}
-	if delimiter == '{' {
-		names = map[string]struct{}{}
-	}
-	for decoder.More() {
-		if names != nil {
-			key, err := decoder.Token()
-			if err != nil {
-				return false
-			}
-			name := key.(string)
-			if _, exists := names[name]; exists {
-				return false
-			}
-			names[name] = struct{}{}
-		}
-		if !readJSONValue(decoder) {
-			return false
-		}
-	}
-	_, err = decoder.Token()
-	return err == nil
-}
-
-// The standard decoder replaces a lone UTF-16 surrogate with U+FFFD.
-func pairedJSONSurrogates(data []byte) bool {
-	for i := 0; i < len(data); i++ {
-		if data[i] != '\\' {
-			continue
-		}
-		i++
-		if data[i] != 'u' {
-			continue
-		}
-		unit, _ := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
-		i += 4
-		switch {
-		case unit >= 0xd800 && unit <= 0xdbff:
-			if i+6 >= len(data) || data[i+1] != '\\' || data[i+2] != 'u' {
-				return false
-			}
-			low, _ := strconv.ParseUint(string(data[i+3:i+7]), 16, 16)
-			if low < 0xdc00 || low > 0xdfff {
-				return false
-			}
-			i += 6
-		case unit >= 0xdc00 && unit <= 0xdfff:
-			return false
-		}
-	}
-	return true
+	return jsontext.Value(data).IsValid(jsontext.AllowDuplicateNames(true))
 }

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -57,7 +56,9 @@ func (k *Kernel) callPlugin(ctx context.Context, s Scope, b wire.Block, p *plane
 
 func jsResult(out json.RawMessage) ToolResult {
 	text := string(out)
-	if len(out) == 0 || out[0] != '"' && out[0] != '{' || !utf8.Valid(out) || hasLoneJSONSurrogate(text) {
+	// Preserve raw bytes when decoding would replace invalid UTF-8 or a lone surrogate.
+	if len(out) == 0 || out[0] != '"' && out[0] != '{' || !utf8.Valid(out) ||
+		strings.Contains(text, `\u`) && !wire.ValidJSONText(out) {
 		return ToolResult{Content: text}
 	}
 	if out[0] == '"' {
@@ -83,37 +84,6 @@ func jsResult(out json.RawMessage) ToolResult {
 		}
 	}
 	return ToolResult{Content: text}
-}
-
-// A JSON string can represent a lone UTF-16 surrogate. Ada preserves the raw
-// result when decoding would replace that code unit.
-func hasLoneJSONSurrogate(text string) bool {
-	for {
-		i := strings.IndexByte(text, '\\')
-		if i < 0 || i+1 == len(text) {
-			return false
-		}
-		text = text[i+1:]
-		if text[0] != 'u' || len(text) < 5 {
-			text = text[1:]
-			continue
-		}
-		unit, _ := strconv.ParseUint(text[1:5], 16, 16)
-		text = text[5:]
-		if 0xdc00 <= unit && unit <= 0xdfff {
-			return true
-		}
-		if 0xd800 <= unit && unit <= 0xdbff {
-			if len(text) < 6 || text[:2] != `\u` {
-				return true
-			}
-			low, _ := strconv.ParseUint(text[2:6], 16, 16)
-			if low < 0xdc00 || low > 0xdfff {
-				return true
-			}
-			text = text[6:]
-		}
-	}
 }
 
 type pluginToolResult struct {
