@@ -3,8 +3,6 @@ package ada
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -28,6 +26,7 @@ import (
 	"github.com/miantiao-me/ada/plugins"
 	"github.com/miantiao-me/ada/src/wire"
 	"github.com/zalando/go-keyring"
+	"golang.org/x/oauth2"
 )
 
 var subscriptions = plugins.Subscriptions
@@ -196,12 +195,6 @@ func (env environment) providerSubscription(name string) (plugins.Subscription, 
 	return s, nil
 }
 
-func randomToken() string {
-	b := make([]byte, 32)
-	rand.Read(b)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
 func SignIn(ctx context.Context, c Config, name string, out io.Writer) error {
 	return signIn(ctx, c, name, out, nil)
 }
@@ -229,14 +222,16 @@ func signIn(ctx context.Context, c Config, name string, out io.Writer, notice fu
 	defer ln.Close()
 	port := ln.Addr().(*net.TCPAddr).Port
 	redirect := fmt.Sprintf("http://%s:%d%s", s.Host, port, s.Callback)
-	state, verifier := randomToken(), randomToken()
-	challenge := sha256.Sum256([]byte(verifier))
-	a := url.Values{"client_id": {s.Client}, "redirect_uri": {redirect}, "response_type": {"code"}, "scope": {s.Scope}, "state": {state}, "code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"}}
+	state, verifier := oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
+	a := url.Values{
+		"client_id": {s.Client}, "redirect_uri": {redirect}, "response_type": {"code"}, "scope": {s.Scope},
+		"state": {state}, "code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "code_challenge_method": {"S256"},
+	}
 	for k, v := range s.Params {
 		a.Set(k, v)
 	}
 	if s.Nonce {
-		a.Set("nonce", randomToken())
+		a.Set("nonce", oauth2.GenerateVerifier())
 	}
 	authorize := s.Issuer + s.Auth + "?" + a.Encode()
 	type response struct {
