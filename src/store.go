@@ -633,14 +633,20 @@ func (s *Store) appendEvent(ctx context.Context, tx *sql.Tx, e *Event) error {
 	return err
 }
 
+const insertEventSQL = `INSERT INTO events (id,parent_id,session_id,ts_ns,kind,tokens_in,tokens_out,tainted,payload,plugin_id)
+	VALUES (?,?,?,?,?,?,?,?,?,?)`
+
+func (e Event) insertArgs() []any {
+	return []any{e.ID, optionalStoreText(e.Parent), e.Session, e.Time, e.Kind,
+		e.TokensIn, e.TokensOut, e.Tainted, []byte(e.Payload), optionalStoreText(e.PluginID)}
+}
+
 func (s *Store) insertEvent(ctx context.Context, tx *sql.Tx, e Event, keepExisting bool) (bool, error) {
-	query := `INSERT INTO events (id,parent_id,session_id,ts_ns,kind,tokens_in,tokens_out,tainted,payload,plugin_id)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`
+	query := insertEventSQL
 	if keepExisting {
 		query += " ON CONFLICT(id) DO NOTHING"
 	}
-	result, err := tx.ExecContext(ctx, query, e.ID, optionalStoreText(e.Parent), e.Session, e.Time, e.Kind,
-		e.TokensIn, e.TokensOut, e.Tainted, []byte(e.Payload), optionalStoreText(e.PluginID))
+	result, err := tx.ExecContext(ctx, query, e.insertArgs()...)
 	if err != nil || !keepExisting {
 		return err == nil, err
 	}
@@ -690,14 +696,17 @@ func (s *Store) eventPathIDs(head string) (map[string]bool, error) {
 	return onHead, rows.Err()
 }
 
+// Follow parent IDs across forked sessions, nearest ancestor first.
+const headEventsByKind = `WITH RECURSIVE branch(id,depth) AS (
+	SELECT head,0 FROM sessions WHERE id=?
+	UNION ALL SELECT e.parent_id,b.depth+1 FROM events e JOIN branch b ON e.id=b.id
+	WHERE e.parent_id IS NOT NULL
+) SELECT ` + eventColumns + `
+	FROM branch b JOIN events e ON b.id=e.id
+	WHERE e.kind=? ORDER BY b.depth`
+
 func (s *Store) latestEventOnHeadPath(sid, kind string) (Event, error) {
-	return scanEvent(s.db.QueryRow(`WITH RECURSIVE branch(id,depth) AS (
-		SELECT head,0 FROM sessions WHERE id=?
-		UNION ALL SELECT e.parent_id,b.depth+1 FROM events e JOIN branch b ON e.id=b.id
-		WHERE e.parent_id IS NOT NULL
-	) SELECT `+eventColumns+`
-		FROM branch b JOIN events e ON b.id=e.id
-		WHERE e.kind=? ORDER BY b.depth LIMIT 1`, sid, kind))
+	return scanEvent(s.db.QueryRow(headEventsByKind+" LIMIT 1", sid, kind))
 }
 
 func (s *Store) eventBranch(anchor, id string, previous []Event) ([]Event, error) {

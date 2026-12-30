@@ -44,24 +44,12 @@ func (k *Kernel) stateValue(ctx context.Context, s Scope, plugin string, in wire
 		}
 		return read(st.pluginState[id])
 	case "branch":
-		events, err := k.Store.Events(space, true)
+		state, err := k.Store.branchState(ctx, space, plugin, key)
 		if err != nil {
 			return nil, err
 		}
-		for i := len(events) - 1; i >= 0; i-- {
-			if events[i].Kind != "plugin_state" {
-				continue
-			}
-			v := wire.ParseExact(events[i].Payload)
-			if v["plugin"] == plugin && v["key"] == key {
-				if !write || wire.JSON(v["value"]) == raw {
-					return v["value"], nil
-				}
-				break
-			}
-		}
-		if !write {
-			return nil, nil
+		if !write || state != nil && wire.JSON(state["value"]) == raw {
+			return state["value"], nil
 		}
 		_, err = k.Store.Append(ctx, space, "plugin_state", wire.Object{"plugin": plugin, "key": key, "value": val}, 0, 0, false)
 		return val, err
@@ -82,6 +70,26 @@ func (k *Kernel) stateValue(ctx context.Context, s Scope, plugin string, in wire
 	}
 	_, err = db.ExecContext(ctx, "INSERT INTO ada_state VALUES (?,?,?,?) ON CONFLICT(space,plugin,key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value", space, plugin, key, raw)
 	return val, err
+}
+
+// Close rows before stateValue appends on the store's single writer connection.
+func (s *Store) branchState(ctx context.Context, sid, plugin, key string) (wire.Object, error) {
+	rows, err := s.db.QueryContext(ctx, headEventsByKind, sid, "plugin_state")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		state := wire.ParseExact(e.Payload)
+		if state["plugin"] == plugin && state["key"] == key {
+			return state, nil
+		}
+	}
+	return nil, rows.Err()
 }
 
 func (k *Kernel) lifecycle(ctx context.Context, s Scope, event string, data wire.Object) {

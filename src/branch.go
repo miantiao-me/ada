@@ -69,6 +69,11 @@ func (k *Kernel) Branch(ctx context.Context, id, target string, clone, summary b
 	if _, err = st.insertSession(ctx, tx, dest, false); err != nil {
 		return Session{}, err
 	}
+	stmt, err := tx.PrepareContext(ctx, insertEventSQL)
+	if err != nil {
+		return Session{}, err
+	}
+	defer stmt.Close()
 	for _, e := range events {
 		e.Session, e.Parent, e.ID = dest.ID, ids[e.Parent], ids[e.ID]
 		if snapshotChangeEvent(e.Kind) || e.Kind == "compaction" || e.Kind == "user" || e.Kind == "agent_spawn" {
@@ -91,7 +96,7 @@ func (k *Kernel) Branch(ctx context.Context, id, target string, clone, summary b
 			}
 			e.Payload = []byte(wire.JSON(v))
 		}
-		if _, err = st.insertEvent(ctx, tx, e, false); err != nil {
+		if _, err = stmt.ExecContext(ctx, e.insertArgs()...); err != nil {
 			return Session{}, err
 		}
 	}
