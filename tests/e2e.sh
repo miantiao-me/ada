@@ -44,7 +44,7 @@ PY
 
 # ---------------------------------------------------------------------------
 section "M1 · native loop, gate, taint, redaction"
-check "license list is available offline" 'test "$("$ADA" --licenses)" = "$(printf "MIT\nApache-2.0\nUnicode-3.0\nICU\nBSD-3-Clause")"'
+check "license IDs and notices are available offline" '"$ADA" --licenses >"$T/licenses" && grep -Fxq "BSD-2-Clause" "$T/licenses" && grep -Fq "Copyright (c) 2011 Andy Balholm" "$T/licenses"'
 W="$T/w1"; mkdir -p "$W"
 mock s1 <<'EOF'
 {"text":"Creating.","tool":"write","input":{"path":"hello.txt","content":"hello\nline two\n"}}

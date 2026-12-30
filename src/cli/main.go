@@ -49,7 +49,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	case "version":
 		return printCommandOutput(out, stderr, "ada "+ada.Version+"\n")
 	case "licenses":
-		return printCommandOutput(out, stderr, "MIT\nApache-2.0\nUnicode-3.0\nICU\nBSD-3-Clause\n")
+		return printCommandOutput(out, stderr, licenseText())
 	case "help":
 		return printCommandOutput(out, stderr, opt.help)
 	}
