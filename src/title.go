@@ -66,19 +66,10 @@ func (k *Kernel) nameSession(s Scope, prompt, command string) func() {
 }
 
 func (k *Kernel) drainTitles() {
-	done := make(chan struct{})
-	go func() {
-		k.titleJobs.Wait()
-		close(done)
-	}()
-	timer := time.NewTimer(1500 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-	}
+	timer := time.AfterFunc(1500*time.Millisecond, k.cancelTitles)
+	k.titleJobs.Wait()
+	timer.Stop()
 	k.cancelTitles()
-	<-done
 	k.flushTitles(nil)
 }
 
