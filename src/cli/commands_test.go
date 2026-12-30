@@ -153,6 +153,9 @@ func TestCLIPromptRouting(t *testing.T) {
 		{[]string{"--mode", "ask", "-p", "help", "--json"}, "help", "ask", "json"},
 		{[]string{"--read-only", "--", "models", "--all"}, "models --all", "read-only", "text"},
 		{[]string{"--mode=auto", "-y", "--print=version"}, "version", "auto", "text"},
+		{[]string{"--read-only", "--mode=read-only", "--json", "--output-format=json", "hello"}, "hello", "read-only", "json"},
+		{[]string{"--yes=false", "--mode=read-only", "--json=false", "--output-format=text", "hello"}, "hello", "read-only", "text"},
+		{[]string{"--no-save=false", "--db", "save.db", "hello"}, "hello", "", "text"},
 		{[]string{"write", "tests"}, "write tests", "", "text"},
 		{[]string{"hello"}, "hello", "", "text"},
 		{[]string{"report", "the", "results"}, "report the results", "", "text"},
@@ -160,6 +163,33 @@ func TestCLIPromptRouting(t *testing.T) {
 		o, err := parse(tc.args)
 		if err != nil || o.command != "" || o.prompt != tc.prompt || o.mode != tc.mode || o.output != tc.output {
 			t.Errorf("%v: command %q, prompt %q, mode %q, output %q, err %v", tc.args, o.command, o.prompt, o.mode, o.output, err)
+		}
+	}
+}
+
+func TestCLIManagementOutput(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	for _, tc := range []struct {
+		args, message string
+		status        int
+	}{
+		{"--json sessions --all", "", 0},
+		{"sessions --live --json", "", 0},
+		{"waits --output-format=json", "", 0},
+		{"mcp list --json", "", 0},
+		{"log --json", "no such session", 1},
+		{"mcp resources --json", "usage: ada mcp list [--json]", 2},
+		{"checkpoint export s --json", "checkpoint does not support JSON output", 2},
+		{"export s html --json", "conflicting output formats", 2},
+		{"sessions --output-format=stream-json", "use --json for management commands", 2},
+	} {
+		var out, stderr strings.Builder
+		args := append([]string{"--no-save", "--no-plugins"}, strings.Fields(tc.args)...)
+		code := Run(t.Context(), args, nil, &out, &stderr)
+		if code != tc.status || code == 0 && !json.Valid([]byte(out.String())) ||
+			code != 0 && (out.Len() != 0 || !strings.Contains(stderr.String(), tc.message)) {
+			t.Errorf("%s: exit=%d, stdout=%q, stderr=%q", tc.args, code, &out, &stderr)
 		}
 	}
 }

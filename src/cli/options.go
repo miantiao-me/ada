@@ -16,12 +16,20 @@ import (
 
 const websiteURL = "https://ada.agi.li/"
 
+// Cobra selects a handler before configuration and the session store are opened.
+type commandSpec struct {
+	run         func(management) error
+	allowJSON   bool
+	checkWrites bool
+}
+
 type options struct {
+	commandSpec
 	defaults                                *ada.Config
 	interactive, inline                     bool
 	steerStdin                              bool
 	recover                                 bool
-	command                                 string
+	command, subcommand                     string
 	args                                    []string
 	session                                 string
 	prompt                                  string
@@ -95,20 +103,12 @@ func parse(args []string) (options, error) {
 	var help strings.Builder
 	var inline, files, modes, formats []string
 	var version, licenses, auto, yolo, readOnly, structured bool
-	run := func(cmd *cobra.Command, args []string) {
-		o.args = args
-		if cmd.HasParent() {
-			o.command = cmd.Name()
-			if cmd.Parent() != cmd.Root() {
-				o.command, o.args = cmd.Parent().Name(), append([]string{cmd.Name()}, args...)
-			}
-		}
-	}
 	root := &cobra.Command{
 		Use: "ada [flags] [--] [prompt]", Short: "Run a task or read a complete prompt from stdin",
 		Long:    "Run a task or read a complete prompt from stdin.\n\nAda website and documentation: " + websiteURL,
 		Example: "  ada \"Explain this project\"\n  git diff | ada --read-only --json \"Review this diff\"\n  ada -c \"Run the tests\"\n  ada -- help",
-		Args:    cobra.ArbitraryArgs, Run: run, SilenceErrors: true, SilenceUsage: true,
+		Args:    cobra.ArbitraryArgs, SilenceErrors: true, SilenceUsage: true,
+		Run: func(_ *cobra.Command, args []string) { o.args = args },
 	}
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetOut(&help)
@@ -164,9 +164,9 @@ func parse(args []string) (options, error) {
 	case licenses:
 		o.command = "licenses"
 		return o, nil
-	case o.command == "secret" && len(o.args) == 0:
+	case o.command == "secret" && o.subcommand == "":
 		return o, errors.New("usage: ada secret set <name> (value is read from stdin)")
-	case o.command == "checkpoint" && len(o.args) == 0:
+	case o.command == "checkpoint" && o.subcommand == "":
 		return o, errors.New("usage: ada checkpoint export <session> [file] | ada checkpoint import <file>")
 	case o.command == "serve":
 		addr, err := serveAddress(o.args)
@@ -268,18 +268,14 @@ func parse(args []string) (options, error) {
 		if o.output == "stream-json" {
 			return o, errors.New("use --json for management commands")
 		}
-		switch o.command {
-		case "waits", "doctor", "models", "sessions", "log", "usage":
-		case "export":
-			if len(o.args) > 1 && o.args[1] != "json" {
-				return o, errors.New("conflicting output formats")
-			}
-		case "mcp":
-			if len(o.args) != 0 && o.args[0] != "list" {
+		if !o.allowJSON {
+			if o.command == "mcp" {
 				return o, errors.New("usage: ada mcp list [--json]")
 			}
-		default:
 			return o, fmt.Errorf("%s does not support JSON output", o.command)
+		}
+		if o.command == "export" && len(o.args) > 1 && o.args[1] != "json" {
+			return o, errors.New("conflicting output formats")
 		}
 	}
 	return o, nil
@@ -319,8 +315,20 @@ func (o *options) addCommands(root *cobra.Command) {
 	)
 	root.SetHelpCommandGroupID("system")
 	group := "system"
-	add := func(parent *cobra.Command, use, desc string, args cobra.PositionalArgs) *cobra.Command {
-		cmd := &cobra.Command{Use: use, Short: desc, Args: args, Run: root.Run}
+	bind := func(cmd *cobra.Command, spec ...commandSpec) {
+		cmd.Run = func(_ *cobra.Command, args []string) {
+			if len(spec) > 0 {
+				o.commandSpec = spec[0]
+			}
+			o.command, o.args = cmd.Name(), args
+			if cmd.Parent() != root {
+				o.command, o.subcommand = cmd.Parent().Name(), cmd.Name()
+			}
+		}
+	}
+	add := func(parent *cobra.Command, use, desc string, args cobra.PositionalArgs, spec ...commandSpec) *cobra.Command {
+		cmd := &cobra.Command{Use: use, Short: desc, Args: args}
+		bind(cmd, spec...)
 		if parent == root {
 			cmd.GroupID = group
 		}
@@ -344,39 +352,42 @@ func (o *options) addCommands(root *cobra.Command) {
 	login.Flags().BoolVar(&o.device, "device", false, "Sign in from another device")
 	login.SetHelpFunc(func(cmd *cobra.Command, _ []string) { cmd.Print(subscriptionUsageText) })
 	// ACP v1 clients append terminal auth arguments to the agent command.
-	add(acp, login.Use, login.Short, login.Args).Run = func(_ *cobra.Command, args []string) { root.Run(login, args) }
+	add(acp, login.Use, login.Short, login.Args).Run = login.Run
 	add(root, "logout [provider]", "List accounts or remove a named sign-in", cobra.MaximumNArgs(1))
-	add(root, "usage [provider]", "Show usage, limits and balances", cobra.MaximumNArgs(1))
-	models := add(root, "models [query]", "List available models", cobra.MaximumNArgs(1))
+	add(root, "usage [provider]", "Show usage, limits and balances", cobra.MaximumNArgs(1), commandSpec{allowJSON: true})
+	models := add(root, "models [query]", "List available models", cobra.MaximumNArgs(1), commandSpec{allowJSON: true, checkWrites: true})
 	models.Flags().BoolVar(&o.all, "all", false, "Include disconnected providers")
 	models.Flags().BoolVar(&o.refresh, "refresh", false, "Refresh the model catalog")
 	group = "system"
-	add(root, "doctor [area ...]", "Check models, MCP, plugins, skills, sandbox, sessions and runtime", cobra.ArbitraryArgs).Flags().BoolVar(&o.deep, "deep", false, "Connect to servers and run plugins")
+	doctor := add(root, "doctor [area ...]", "Check models, MCP, plugins, skills, sandbox, sessions and runtime", cobra.ArbitraryArgs, commandSpec{allowJSON: true, checkWrites: true})
+	doctor.Flags().BoolVar(&o.deep, "deep", false, "Connect to servers and run plugins")
 
 	group = "sessions"
-	sessions := add(root, "sessions", "List recent conversations in this workspace", cobra.NoArgs)
+	sessions := add(root, "sessions", "List recent conversations in this workspace", cobra.NoArgs, commandSpec{run: management.sessions, allowJSON: true, checkWrites: true})
 	sessions.Flags().BoolVar(&o.live, "live", false, "Only show live sessions")
 	sessions.Flags().BoolVar(&o.all, "all", false, "Include every workspace")
-	add(root, "waits", "Show tasks waiting for time or input", cobra.NoArgs).GroupID = "tasks"
-	add(root, "log [session]", "Show a session's event tree", cobra.MaximumNArgs(1)).Flags().BoolVar(&o.all, "all", false, "Use the latest session across workspaces")
-	add(root, "fork <session> [event]", "Copy a conversation up to an event", cobra.RangeArgs(1, 2))
-	add(root, "clone <session>", "Copy all conversation branches", cobra.ExactArgs(1))
-	add(root, "export <session> [markdown|json|html]", "Export a conversation", cobra.RangeArgs(1, 2))
+	add(root, "waits", "Show tasks waiting for time or input", cobra.NoArgs, commandSpec{run: management.waits, allowJSON: true}).GroupID = "tasks"
+	log := add(root, "log [session]", "Show a session's event tree", cobra.MaximumNArgs(1), commandSpec{run: management.log, allowJSON: true, checkWrites: true})
+	log.Flags().BoolVar(&o.all, "all", false, "Use the latest session across workspaces")
+	add(root, "fork <session> [event]", "Copy a conversation up to an event", cobra.RangeArgs(1, 2), commandSpec{run: management.branch})
+	add(root, "clone <session>", "Copy all conversation branches", cobra.ExactArgs(1), commandSpec{run: management.branch})
+	add(root, "export <session> [markdown|json|html]", "Export a conversation", cobra.RangeArgs(1, 2), commandSpec{run: management.export, allowJSON: true, checkWrites: true})
 	rewind := o.rewindCommand()
 	rewind.GroupID = group
-	rewind.Run = root.Run
+	bind(rewind, commandSpec{checkWrites: true})
 	root.AddCommand(rewind)
 	checkpoint := add(root, "checkpoint", "Save or restore a complete session", cobra.NoArgs)
-	add(checkpoint, "export <session> [file]", "Save a session", cobra.RangeArgs(1, 2))
-	add(checkpoint, "import <file>", "Restore a saved session", cobra.ExactArgs(1))
-	replay := add(root, "replay <session>", "Replay a recorded session against other plugins", cobra.ExactArgs(1))
+	add(checkpoint, "export <session> [file]", "Save a session", cobra.RangeArgs(1, 2), commandSpec{run: management.saveCheckpoint, checkWrites: true})
+	add(checkpoint, "import <file>", "Restore a saved session", cobra.ExactArgs(1), commandSpec{run: management.restoreCheckpoint, checkWrites: true})
+	replay := add(root, "replay <session>", "Replay a recorded session against other plugins", cobra.ExactArgs(1), commandSpec{checkWrites: true})
 	replay.GroupID = "tasks"
 	replay.Flags().StringArrayVar(&o.vs, "vs", nil, "Compare with a plugin `file` (repeatable)")
 	replay.Flags().BoolVar(&o.deep, "deep", false, "Replay sub-agents too")
 
 	group = "integrations"
-	mcp := add(root, "mcp", "Manage MCP servers and resources", cobra.NoArgs)
-	add(mcp, "list", "List servers", cobra.NoArgs)
+	mcpList := commandSpec{run: management.mcpList, allowJSON: true}
+	mcp := add(root, "mcp", "Manage MCP servers and resources", cobra.NoArgs, mcpList)
+	add(mcp, "list", "List servers", cobra.NoArgs, mcpList)
 	add(mcp, "logout <server>", "Forget OAuth tokens", cobra.ExactArgs(1))
 	add(mcp, "resources [server]", "List resources", cobra.MaximumNArgs(1))
 	add(mcp, "read <server> <uri>", "Read a resource", cobra.ExactArgs(2))

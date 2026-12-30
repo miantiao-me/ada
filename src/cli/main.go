@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +10,6 @@ import (
 	"strings"
 
 	ada "github.com/miantiao-me/ada/src"
-	"github.com/miantiao-me/ada/src/wire"
 )
 
 func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writer) (status int) {
@@ -104,8 +102,7 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	if err != nil {
 		return usageError(err)
 	}
-	switch opt.command {
-	case "secret":
+	if opt.command == "secret" {
 		data, err := io.ReadAll(io.LimitReader(in, 1<<20+1))
 		if err != nil || len(data) > 1<<20 {
 			return finish(errors.New("could not read stdin"))
@@ -114,18 +111,17 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		if value == "" {
 			return finish(errors.New("empty secret"))
 		}
-		path, err := ada.SaveSecret(opt.args[1], value)
+		path, err := ada.SaveSecret(opt.args[0], value)
 		if err != nil {
 			return finish(errors.New("could not store the secret: the OS keychain refused it and the fallback file is not writable"))
 		}
 		if path == "" {
 			path = "the OS keychain"
 		}
-		fmt.Fprintf(stderr, "stored %s in %s\n", opt.args[1], path)
+		fmt.Fprintf(stderr, "stored %s in %s\n", opt.args[0], path)
 		return 0
 	}
-	switch opt.command {
-	case "export", "sessions", "log", "rewind", "checkpoint", "doctor", "models", "replay":
+	if opt.checkWrites {
 		checkedOutput = &commandOutput{Writer: out}
 		out = checkedOutput
 		defer func() {
@@ -207,9 +203,8 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 	defer k.Close()
 	k.PluginPaths = opt.plugins
 	k.DisablePlugins = opt.noPlugins
-	scope := cwd
-	if opt.all {
-		scope = ""
+	if opt.run != nil {
+		return finish(opt.run(management{options: opt, ctx: ctx, k: k, out: out, stderr: stderr}))
 	}
 	switch opt.command {
 	case "login", "logout", "usage":
@@ -247,49 +242,6 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 		unsubscribe := startPlugins(ctx, k, stderr)
 		defer unsubscribe()
 		return finish(k.RPC(ctx, in, out))
-	case "export":
-		format := "markdown"
-		if opt.output == "json" {
-			format = "json"
-		} else if len(opt.args) == 2 {
-			format = opt.args[1]
-		}
-		text, err := k.ExportSession(opt.args[0], format)
-		if err != nil {
-			return finish(err)
-		}
-		_, err = fmt.Fprintln(out, text)
-		return finish(err)
-	case "sessions":
-		if opt.live {
-			return finish(liveSessions(k, scope, out, opt.output == "json"))
-		}
-		if opt.output == "json" {
-			return finish(sessionJSON(k, scope, out))
-		}
-		return finish(listSessions(k.Store, scope, out, stderr))
-	case "waits":
-		waits, err := k.Store.Waiting(ctx)
-		if err != nil {
-			return finish(err)
-		}
-		if opt.output == "json" {
-			return finish(json.NewEncoder(out).Encode(waits))
-		}
-		for _, w := range waits {
-			fmt.Fprintln(out, w["sessionId"], plain(wire.Str(w["reason"])), plain(wire.Str(w["until"])))
-		}
-		return 0
-	case "fork", "clone":
-		target := ""
-		if len(opt.args) == 2 {
-			target = opt.args[1]
-		}
-		next, err := k.Branch(ctx, opt.args[0], target, opt.command == "clone", false)
-		if err == nil {
-			fmt.Fprintln(out, next.ID)
-		}
-		return finish(err)
 	case "rewind":
 		target := opt.args[0]
 		event, err := k.Store.ResolveEvent(target)
@@ -320,23 +272,9 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			return 1
 		}
 		return 0
-	case "log":
-		id := opt.session
-		if len(opt.args) > 0 {
-			id = opt.args[0]
-		}
-		if opt.output == "json" {
-			return finish(logJSON(k, scope, id, out))
-		}
-		return finish(printTree(k.Store, scope, id, out))
-	case "checkpoint":
-		return finish(checkpoint(ctx, k, opt.args, opt.db, out, stderr))
 	case "models":
 		return listModels(ctx, k.Config, opt, out, stderr)
 	case "mcp":
-		if opt.output == "json" {
-			return finish(json.NewEncoder(out).Encode(k.MCPServers()))
-		}
 		return runMCPCommand(ctx, k, opt, out, finish)
 	case "replay":
 		if err := k.Replay(ctx, opt.args[0], opt.plugins, opt.vs, opt.deep, out); err != nil {

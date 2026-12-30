@@ -18,11 +18,7 @@ import (
 	ada "github.com/miantiao-me/ada/src"
 )
 
-func listSessions(store *ada.Store, cwd string, out, stderr io.Writer) error {
-	rows, err := store.Recent(cwd, 30)
-	if err != nil {
-		return err
-	}
+func listSessions(rows []ada.Session, out, stderr io.Writer) {
 	if len(rows) == 0 {
 		fmt.Fprintln(stderr, "no sessions yet")
 	}
@@ -33,7 +29,6 @@ func listSessions(store *ada.Store, cwd string, out, stderr io.Writer) error {
 		}
 		fmt.Fprintf(out, "%s  %s  %+4d events  %s%s  %s\n", s.ID, formatDate(s.LastActivity), s.Events, title, strings.Repeat(" ", max(0, 40-ansi.StringWidth(title))), s.CWD)
 	}
-	return nil
 }
 
 func formatDate(ns int64) string {
@@ -70,67 +65,67 @@ func printTree(store *ada.Store, cwd, id string, out io.Writer) error {
 	return err
 }
 
-func checkpoint(ctx context.Context, k *ada.Kernel, args []string, db string, out, stderr io.Writer) error {
-	switch args[0] {
-	case "export":
-		s, err := resolveSession(k.Store, k.CWD, args[1])
-		if err != nil {
-			return err
-		}
-		p, err := k.Store.Checkpoint(s.ID)
-		if err != nil {
-			return err
-		}
-		data, err := p.MarshalJSON()
-		if err != nil {
-			return err
-		}
-		if len(args) < 3 {
-			_, err := out.Write(data)
-			return err
-		}
-		path := args[2]
-		if runtime.GOOS == "windows" && path == "" {
-			path = "."
-		}
-		// Preserve parent components so both operations follow symlinks before resolving "..".
-		dir, _ := filepath.Split(strings.TrimRightFunc(path, func(r rune) bool { return r == '/' || r == filepath.Separator }))
-		if dir != "" {
-			_ = os.MkdirAll(dir, 0700)
-		}
-		if err := os.WriteFile(path, data, 0600); err != nil {
-			return fmt.Errorf("write failed: %w", ada.FileErrorReason(err))
-		}
-		fmt.Fprintf(stderr, "exported %s → %s (%d bytes)\n", s.ID, args[2], len(data))
-	case "import":
-		data, err := readCheckpointFile(args[1])
-		if err != nil {
-			return fmt.Errorf("read failed: %s", args[1])
-		}
-		var p ada.Checkpoint
-		if err := json.Unmarshal(data, &p); err != nil {
-			switch {
-			case errors.Is(err, ada.ErrCheckpointSessionID):
-				return errors.New("NoSessionId")
-			case errors.Is(err, ada.ErrInvalidCheckpoint), !json.Valid(data):
-				return errors.New("not an ada checkpoint")
-			default:
-				return err
-			}
-		}
-		id, err := k.Store.ImportAt(ctx, p, k.CWD)
-		if errors.Is(err, ada.ErrInvalidCheckpoint) {
-			return errors.New("not an ada checkpoint")
-		}
-		if err != nil {
-			return err
-		}
-		message := "imported " + plain(id)
-		if command := sessionResumeCommand(db, id); command != "" {
-			message += " — resume with: " + command
-		}
-		fmt.Fprintln(out, message)
+func (m management) saveCheckpoint() error {
+	s, err := resolveSession(m.k.Store, m.k.CWD, m.args[0])
+	if err != nil {
+		return err
 	}
+	p, err := m.k.Store.Checkpoint(s.ID)
+	if err != nil {
+		return err
+	}
+	data, err := p.MarshalJSON()
+	if err != nil {
+		return err
+	}
+	if len(m.args) == 1 {
+		_, err := m.out.Write(data)
+		return err
+	}
+	path := m.args[1]
+	if runtime.GOOS == "windows" && path == "" {
+		path = "."
+	}
+	// Preserve parent components so both operations follow symlinks before resolving "..".
+	dir, _ := filepath.Split(strings.TrimRightFunc(path, func(r rune) bool { return r == '/' || r == filepath.Separator }))
+	if dir != "" {
+		_ = os.MkdirAll(dir, 0700)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return fmt.Errorf("write failed: %w", ada.FileErrorReason(err))
+	}
+	fmt.Fprintf(m.stderr, "exported %s → %s (%d bytes)\n", s.ID, m.args[1], len(data))
+	return nil
+}
+
+func (m management) restoreCheckpoint() error {
+	data, err := readCheckpointFile(m.args[0])
+	if err != nil {
+		return fmt.Errorf("read failed: %s", m.args[0])
+	}
+	var p ada.Checkpoint
+	if err := json.Unmarshal(data, &p); err != nil {
+		switch {
+		case errors.Is(err, ada.ErrCheckpointSessionID):
+			return errors.New("NoSessionId")
+		case errors.Is(err, ada.ErrInvalidCheckpoint), !json.Valid(data):
+			return errors.New("not an ada checkpoint")
+		default:
+			return err
+		}
+	}
+	id, err := m.k.Store.ImportAt(m.ctx, p, m.k.CWD)
+	if errors.Is(err, ada.ErrInvalidCheckpoint) {
+		return errors.New("not an ada checkpoint")
+	}
+	if err != nil {
+		return err
+	}
+	message := "imported " + plain(id)
+	if command := sessionResumeCommand(m.db, id); command != "" {
+		message += " — resume with: " + command
+	}
+	fmt.Fprintln(m.out, message)
 	return nil
 }
 

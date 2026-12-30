@@ -11,17 +11,19 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
-func runMCPCommand(ctx context.Context, k *ada.Kernel, opt options, out io.Writer, fail func(error) int) int {
-	command, args := "list", opt.args
-	if len(args) > 0 {
-		command, args = args[0], args[1:]
+func (m management) mcpList() error {
+	if m.output == "json" {
+		return json.NewEncoder(m.out).Encode(m.k.MCPServers())
 	}
+	m.k.MCPList(m.out)
+	return nil
+}
+
+func runMCPCommand(ctx context.Context, k *ada.Kernel, opt options, out io.Writer, fail func(error) int) int {
+	command, args := opt.subcommand, opt.args
 	var result wire.Object
 	var err error
 	switch command {
-	case "list":
-		k.MCPList(out)
-		return 0
 	case "login":
 		if err := k.MCPLogin(ctx, args[0], strings.Fields(opt.scopes), out); err != nil {
 			return fail(fmt.Errorf("login failed: %w", err))

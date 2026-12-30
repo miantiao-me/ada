@@ -8,7 +8,62 @@ import (
 	"slices"
 
 	ada "github.com/miantiao-me/ada/src"
+	"github.com/miantiao-me/ada/src/wire"
 )
+
+type management struct {
+	options
+	ctx         context.Context
+	k           *ada.Kernel
+	out, stderr io.Writer
+}
+
+func (m management) scope() string {
+	if m.all {
+		return ""
+	}
+	return m.k.CWD
+}
+
+func (m management) export() error {
+	format := "markdown"
+	if m.output == "json" {
+		format = "json"
+	} else if len(m.args) == 2 {
+		format = m.args[1]
+	}
+	text, err := m.k.ExportSession(m.args[0], format)
+	if err == nil {
+		_, err = fmt.Fprintln(m.out, text)
+	}
+	return err
+}
+
+func (m management) branch() error {
+	var target string
+	if len(m.args) == 2 {
+		target = m.args[1]
+	}
+	next, err := m.k.Branch(m.ctx, m.args[0], target, m.command == "clone", false)
+	if err == nil {
+		fmt.Fprintln(m.out, next.ID)
+	}
+	return err
+}
+
+func (m management) waits() error {
+	waits, err := m.k.Store.Waiting(m.ctx)
+	if err != nil {
+		return err
+	}
+	if m.output == "json" {
+		return json.NewEncoder(m.out).Encode(waits)
+	}
+	for _, w := range waits {
+		fmt.Fprintln(m.out, w["sessionId"], plain(wire.Str(w["reason"])), plain(wire.Str(w["until"])))
+	}
+	return nil
+}
 
 func runDoctor(ctx context.Context, k *ada.Kernel, opt options, out, stderr io.Writer) int {
 	deep, areas := opt.deep, opt.args
@@ -53,34 +108,48 @@ func liveSessions(k *ada.Kernel, cwd string, out io.Writer, structured bool) err
 	return nil
 }
 
-func sessionJSON(k *ada.Kernel, cwd string, out io.Writer) error {
-	rows, err := k.Store.Recent(cwd, 30)
+func (m management) sessions() error {
+	if m.live {
+		return liveSessions(m.k, m.scope(), m.out, m.output == "json")
+	}
+	rows, err := m.k.Store.Recent(m.scope(), 30)
 	if err != nil {
 		return err
+	}
+	if m.output != "json" {
+		listSessions(rows, m.out, m.stderr)
+		return nil
 	}
 	items := make([]map[string]any, 0, len(rows))
 	for _, s := range rows {
-		items = append(items, map[string]any{"id": s.ID, "cwd": k.Config.Redact(s.CWD), "title": k.Config.Redact(s.Title), "head": s.Head, "events": s.Events, "created_ns": s.Created, "last_activity_ns": s.LastActivity})
+		items = append(items, map[string]any{"id": s.ID, "cwd": m.k.Config.Redact(s.CWD), "title": m.k.Config.Redact(s.Title), "head": s.Head, "events": s.Events, "created_ns": s.Created, "last_activity_ns": s.LastActivity})
 	}
-	return json.NewEncoder(out).Encode(items)
+	return json.NewEncoder(m.out).Encode(items)
 }
 
-func logJSON(k *ada.Kernel, cwd, id string, out io.Writer) error {
-	s, err := resolveSession(k.Store, cwd, id)
+func (m management) log() error {
+	id := m.session
+	if len(m.args) > 0 {
+		id = m.args[0]
+	}
+	if m.output != "json" {
+		return printTree(m.k.Store, m.scope(), id, m.out)
+	}
+	s, err := resolveSession(m.k.Store, m.scope(), id)
 	if err != nil {
 		return err
 	}
-	tree, err := k.Store.TreeData(s)
+	tree, err := m.k.Store.TreeData(s)
 	if err != nil {
 		return err
 	}
 	items := make([]map[string]any, 0, len(tree.Events))
 	for _, e := range tree.Events {
-		items = append(items, map[string]any{"id": e.ID, "parent": e.Parent, "kind": e.Kind, "on_branch": tree.OnHead[e.ID], "summary": k.Config.Redact(ada.EventSummaryWithLimit(e, 120))})
+		items = append(items, map[string]any{"id": e.ID, "parent": e.Parent, "kind": e.Kind, "on_branch": tree.OnHead[e.ID], "summary": m.k.Config.Redact(ada.EventSummaryWithLimit(e, 120))})
 	}
 	children := make([]string, 0, len(tree.Children))
 	for _, c := range tree.Children {
 		children = append(children, c.ID)
 	}
-	return json.NewEncoder(out).Encode(map[string]any{"session_id": s.ID, "head": s.Head, "events": items, "children": children})
+	return json.NewEncoder(m.out).Encode(map[string]any{"session_id": s.ID, "head": s.Head, "events": items, "children": children})
 }
