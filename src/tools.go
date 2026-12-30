@@ -404,6 +404,9 @@ func (k *Kernel) changeFile(ctx context.Context, s Scope, b wire.Block, op strin
 		pathErr = errors.New("path is required")
 	}
 
+	if err := ctx.Err(); err != nil {
+		return failure(err)
+	}
 	content, hasContent := a["content"].(string)
 	after := []byte(content)
 	var info os.FileInfo
@@ -423,10 +426,13 @@ func (k *Kernel) changeFile(ctx context.Context, s Scope, b wire.Block, op strin
 		case fileErr != nil:
 			prepareErr = fileErr
 		case editing:
-			after, message, prepareErr = official().byName[b.Name].applyEdit(before, label, wire.Str(a["old_string"]), wire.Str(a["new_string"]), a["replace_all"] == true)
+			after, message, prepareErr = applyEdit(ctx, before, label, wire.Str(a["old_string"]), wire.Str(a["new_string"]), a["replace_all"] == true)
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return failure(err)
+	}
 	snapshot := (!exists || loaded) && len(before) <= maxFileSnapshot && len(after) <= maxFileSnapshot
 	previewPath := searchLabel(s.Session.approvalCWD(), path)
 	if previewPath == "." {
@@ -443,7 +449,8 @@ func (k *Kernel) changeFile(ctx context.Context, s Scope, b wire.Block, op strin
 			previewPath = searchLabel(s.Session.approvalCWD(), file.recorded)
 		}
 		preview := loaded && fileErr == nil && len(before) < maxApprovalFileBytes
-		if preview && (!editing || prepareErr == nil) {
+		// A small input can expand into millions of lines during replace_all.
+		if preview && (!editing || prepareErr == nil && len(after) < maxApprovalFileBytes) {
 			diff = approvalDiff(previewPath, before, after, true)
 		} else if !editing {
 			diff = approvalDiff(previewPath, nil, after, false)
@@ -493,6 +500,9 @@ func (k *Kernel) changeFile(ctx context.Context, s Scope, b wire.Block, op strin
 		if err != nil || !bytes.Equal(now, before) {
 			return failure(errors.New("file changed before update"))
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return failure(err)
 	}
 	if exists {
 		err = replaceWorkspaceFile(path, current, aliases, before, after, loaded)

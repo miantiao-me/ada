@@ -1,8 +1,11 @@
 package ada
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"unicode/utf8"
 
@@ -139,22 +142,58 @@ func planOperation(b wire.Block, timeout int) (string, wire.Object, error) {
 	return op, args, nil
 }
 
-func (t toolRegistration) applyEdit(before []byte, label, old, replacement string, all bool) ([]byte, string, error) {
+// Matches are non-overlapping and count is positive. Check the exclusive
+// file limit before multiplying so even an extreme replace_all cannot wrap.
+func editResultSize(size, count, oldLen, newLen int) (int, bool) {
+	unmatched := size - count*oldLen
+	if newLen > (maxEditBytes-1-unmatched)/count {
+		return 0, false
+	}
+	return unmatched + count*newLen, true
+}
+
+func applyEdit(ctx context.Context, before []byte, label, old, replacement string, all bool) ([]byte, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	if !utf8.Valid(before) {
 		return nil, "", errors.New("cannot edit a non-UTF-8 file")
 	}
-	raw, err := t.module.Call("fs.transform", wire.JSON(wire.Object{
-		"before": string(before), "path": label, "old_string": old, "new_string": replacement, "replace_all": all,
-	}))
-	if err != nil {
+	if old == "" {
+		return nil, "", errors.New("old_string must not be empty (use write to create files)")
+	}
+	if old == replacement {
+		return nil, "", errors.New("old_string and new_string are identical")
+	}
+	needle := []byte(old)
+	prefix, rest, found := bytes.Cut(before, needle)
+	if !found {
+		return nil, "", fmt.Errorf("old_string not found in %s. Read the file and copy the exact text, including whitespace", label)
+	}
+	count := 1 + bytes.Count(rest, needle)
+	suffix := ""
+	if count > 1 {
+		if !all {
+			return nil, "", fmt.Errorf("old_string matches %d places in %s; add surrounding context to make it unique or set replace_all", count, label)
+		}
+		suffix = "s"
+	}
+	size, ok := editResultSize(len(before), count, len(needle), len(replacement))
+	if !ok {
+		return nil, "", fmt.Errorf("edit result must be smaller than %d MiB", maxEditBytes>>20)
+	}
+	line := 1 + bytes.Count(prefix, []byte{'\n'})
+	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
-	var edited struct{ Content, Message, Error string }
-	if err := json.Unmarshal([]byte(raw), &edited); err != nil {
-		return nil, "", err
+	after := make([]byte, 0, size)
+	after = append(after, prefix...)
+	for part := range bytes.SplitSeq(rest, needle) {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		after = append(after, replacement...)
+		after = append(after, part...)
 	}
-	if edited.Error != "" {
-		return nil, "", errors.New(edited.Error)
-	}
-	return []byte(edited.Content), edited.Message, nil
+	return after, fmt.Sprintf("Edited %s: %d replacement%s (first at line %d)", label, count, suffix, line), nil
 }
