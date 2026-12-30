@@ -121,16 +121,25 @@ func (k *Kernel) interact(ctx context.Context, s Scope, op string, a wire.Object
 }
 
 func (r *rpc) question(ctx context.Context, params wire.Object) (wire.Object, error) {
-	id := NewID("question")
-	ch := make(chan wire.Object, 1)
+	return r.requestHost(ctx, NewID("question"), "_ada/question", params, false)
+}
+
+func (r *rpc) requestHost(ctx context.Context, id, method string, params wire.Object, skipCanceled bool) (wire.Object, error) {
 	r.mu.Lock()
+	// Questions are sent and withdrawn even if canceled before dispatch.
+	// A canceled tool must never be started by the client.
+	if skipCanceled && ctx.Err() != nil {
+		r.mu.Unlock()
+		return nil, ctx.Err()
+	}
 	if r.toolReplies == nil {
 		r.toolReplies = map[string]chan wire.Object{}
 	}
+	ch := make(chan wire.Object, 1)
 	r.toolReplies[id] = ch
+	r.write(wire.Object{"method": method, "id": id, "params": params})
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); delete(r.toolReplies, id); r.mu.Unlock() }()
-	r.send(wire.Object{"method": "_ada/question", "id": id, "params": params})
 	select {
 	case result := <-ch:
 		return result, nil

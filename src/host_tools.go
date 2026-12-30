@@ -37,30 +37,18 @@ func (r *rpc) initHost(meta wire.Object) error {
 	}
 	if len(defs) > 0 {
 		r.host = &hostTools{defs, validators, r.callHost}
-		r.toolReplies = map[string]chan wire.Object{}
 	}
 	return nil
 }
 
 func (r *rpc) callHost(ctx context.Context, sid string, b wire.Block) ToolResult {
-	id := NewID("host")
-	reply := make(chan wire.Object, 1)
-	r.mu.Lock()
-	r.toolReplies[id] = reply
-	r.mu.Unlock()
-	defer func() { r.mu.Lock(); delete(r.toolReplies, id); r.mu.Unlock() }()
-	if ctx.Err() != nil {
+	params := wire.Object{"sessionId": sid, "executionId": b.ExecutionID, "name": b.Name, "input": b.Input}
+	result, err := r.requestHost(ctx, NewID("host"), "_ada/tool", params, true)
+	if err != nil {
 		return failure(context.Cause(ctx))
 	}
-	r.send(wire.Object{"method": "_ada/tool", "id": id, "params": wire.Object{"sessionId": sid, "executionId": b.ExecutionID, "name": b.Name, "input": b.Input}})
-	select {
-	case <-ctx.Done():
-		r.send(wire.Object{"method": "$/cancel_request", "params": wire.Object{"requestId": id}})
-		return failure(context.Cause(ctx))
-	case result := <-reply:
-		if result == nil {
-			return failure(errors.New("host tool failed"))
-		}
-		return ToolResult{Content: wire.Str(result["content"]), IsError: result["isError"] == true}
+	if result == nil {
+		return failure(errors.New("host tool failed"))
 	}
+	return ToolResult{Content: wire.Str(result["content"]), IsError: result["isError"] == true}
 }
