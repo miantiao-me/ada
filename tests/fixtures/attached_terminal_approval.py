@@ -482,6 +482,33 @@ for switch, busy in ((b"/resume missing", True), (b"/mode typo", False)):
         assert prompts == (["initial"] if busy else []) + ["second draft edited"], prompts
         os.write(master, b"/exit\r")
         assert proc.wait(timeout=3) == 0
+# A paused /new still needs confirmation. Its successor must survive the
+# session change and wait for a separate edit and submission.
+record.unlink(missing_ok=True)
+script.write_text('{"text":"Reviewed"}\n{"text":"Recalled"}\n')
+with terminal("--no-save", env=env) as (proc, master, display):
+    os.write(master, b"/mode typo\r/new\rthird draft\r")
+    wait_for(master, display, lambda: b"state=error:" in display and b"/new" in display.split(b"state=error:")[-1])
+    assert b"Queue paused" in display and b"/new" in display.split(b"state=error:")[-1], display
+    display.clear()
+    os.write(master, b"\r")
+    wait_for(master, display, lambda: b"third draft" in display)
+    assert b"third draft" in display and not record.exists(), display
+    os.write(master, b" edited\r")
+    wait_for(master, display, lambda: b"state=done:" in display)
+    assert b"Reviewed" in display, display
+    # A separate Ctrl+J after accepting a history entry is an explicit send.
+    display.clear()
+    os.write(master, b"\x12\r")
+    wait_for(master, display, lambda: b"\x1b[?1049l" in display and b"third draft edited" in display.split(b"\x1b[?1049l")[-1])
+    assert b"third draft edited" in display.split(b"\x1b[?1049l")[-1] and b"state=working:" not in display, display
+    os.write(master, b"\n")
+    wait_for(master, display, lambda: b"state=done:" in display)
+    assert b"Recalled" in display, display
+    prompts = [json.loads(line)["messages"][-1]["content"][-1]["text"] for line in record.read_text().splitlines()]
+    assert prompts == ["third draft edited"] * 2, prompts
+    os.write(master, b"/exit\r")
+    assert proc.wait(timeout=3) == 0
 print("failed-switch-keeps-drafts")
 
 
@@ -648,9 +675,22 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
             os.write(master, b"\r")
             wait_for(master, display, lambda: b"usage: /login" in display and marker in display.split(b"usage: /login")[-1])
             assert b"usage: /login" in display and b"private-fixture-token" not in display, display
-            os.write(master, b"alpha\tbeta\r/exit\r")
+            # A leading image must not expose sign-in arguments in the draft or scrollback.
+            display.clear()
+            os.write(master, b"\x1b[200~" + path + b"\x1b[201~/login magpie private-fixture-token")
+            wait_for(master, display, lambda: b"[arguments hidden]" in display)
+            assert b"[arguments hidden]" in display and b"private-fixture-token" not in display, display
+            os.write(master, b"\r")
+            wait_for(master, display, lambda: b"on its own line" in display)
+            assert b"on its own line" in display and b"private-fixture-token" not in display, display
+            # A lone ESC cannot block validation, but may still begin a paste.
+            display.clear()
+            os.write(master, b"/login invalid\r\x1b")
+            wait_for(master, display, lambda: b"usage: /login" in display and marker in display.split(b"usage: /login")[-1])
+            assert b"usage: /login" in display and marker in display.split(b"usage: /login")[-1], display
+            os.write(master, b"[200~private-fixture-token\r\x1b[201~alpha\tbeta\r/exit\r")
             wait_for(master, display, lambda: b"state=clear:" in display)
-            assert proc.wait(timeout=3) == 0 and b"state=done:" in display, display
+            assert proc.wait(timeout=3) == 0 and b"state=done:" in display and b"private-fixture-token" not in display, display
             [request] = record.read_text().splitlines()
             assert json.loads(request)["messages"][-1]["content"][-1]["text"] == "alpha\tbeta", request
     finally:
@@ -663,6 +703,16 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
 record.unlink(missing_ok=True)
 script.write_text('{"text":"Wait here.","delay_ms":500}\n{"text":"After login."}\n')
 with terminal("--no-save", env=env) as (proc, master, display):
+    os.write(master, b"/login magpie\r\x1b")
+    wait_for(master, display, lambda: b"Base URL" in display)
+    assert b"Base URL" in display, display
+    os.write(master, b"[200~discard-fixture-secret\r\x1b[201~invalid\r")
+    wait_for(master, display, lambda: b"API Token" in display)
+    assert b"invalid" in display and b"API Token" in display and b"fixture-secret" not in display, display
+    os.write(master, b"\x03")
+    wait_for(master, display, lambda: b"[cancelled]" in display and marker in display.split(b"[cancelled]")[-1])
+    assert b"[cancelled]" in display and not record.exists(), display
+    display.clear()
     os.write(master, b"start\r")
     wait_for(master, display, lambda: b"Wait here." in display)
     os.write(master, b"/login magpie\runread-fixture-secret\rdraft-fixture-secret")

@@ -61,6 +61,45 @@ func toolOutputDir(dataDir, session string) string {
 	return filepath.Join(dataDir, "tool-output", session)
 }
 
+var hashedSessionName = regexp.MustCompile(`(?i)^session\.[a-f0-9]{64}$`)
+
+// Older previews point at the literal session ID. Never grant a checkpoint
+// access to a hashed directory or to another spelling of a directory on disk.
+func toolOutputReader(dataDir, session string) func(string) bool {
+	current := toolOutputDir(dataDir, session)
+	if current == "" || filepath.Base(current) == session || hashedSessionName.MatchString(session) {
+		return func(path string) bool { return current != "" && contained(current, path) }
+	}
+	root := filepath.Dir(current)
+	legacy := filepath.Join(root, session)
+	valid := sync.OnceValue(func() bool {
+		if info, err := os.Lstat(root); err != nil || !info.IsDir() {
+			return false
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return false
+		}
+		for _, entry := range entries {
+			if entry.Name() != session || !entry.IsDir() {
+				continue
+			}
+			// A native ID may also write here on a case-insensitive volume.
+			if lower := strings.ToLower(session); portableSessionName.MatchString(lower) {
+				if native, err := os.Stat(filepath.Join(root, lower)); !os.IsNotExist(err) {
+					old, statErr := entry.Info()
+					return err == nil && statErr == nil && !os.SameFile(native, old)
+				}
+			}
+			return true
+		}
+		return false
+	})
+	return func(path string) bool {
+		return contained(current, path) || contained(legacy, path) && valid()
+	}
+}
+
 func (r *ToolResult) spill(s Scope, callID, name string, save bool) (batchFile string) {
 	content := r.Content
 	limit := s.previewLimit()

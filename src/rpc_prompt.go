@@ -26,6 +26,7 @@ type rpcSession struct {
 	held       []rpcPrompt
 	turn       *rpcTurn
 	waiting    bool
+	standalone bool // An imported agent may later rejoin its parent.
 	closing    chan struct{}
 }
 
@@ -99,7 +100,7 @@ func (r *rpc) activate(ctx context.Context, session Session, commandCWD string, 
 	ctx, cancel := context.WithCancel(ctx)
 	r.k.AttachSession(session.ID)
 	r.sessions[session.ID] = &rpcSession{
-		ctx: ctx, cancel: cancel, commandCWD: commandCWD, base: cfg,
+		ctx: ctx, cancel: cancel, commandCWD: commandCWD, base: cfg, standalone: session.SpawnEvent != "",
 		config: Prompt{Model: model, Mode: cfg.PermissionMode, Effort: cfg.Effort, Fast: &fast},
 	}
 	if resume {
@@ -127,7 +128,32 @@ func (r *rpc) closeSession(ctx context.Context, sid string) {
 	}
 }
 
+func (r *rpc) isChild(sid string) (bool, error) {
+	var child bool
+	err := r.readStore().db.QueryRow(`SELECT COALESCE(parent_session,'')<>'' FROM sessions WHERE id=?`, sid).Scan(&child)
+	return child, err
+}
+
+// An idle standalone agent can rejoin its parent through an import here or
+// in another Store. Discard its editor state without cancelling its new work.
+func (r *rpc) releaseRejoinedAgent(sid string) {
+	active := r.sessions[sid]
+	if active == nil || !active.standalone {
+		return
+	}
+	if child, _ := r.isChild(sid); child {
+		r.releaseActivation(sid, active)
+		r.k.clearGrants(sid)
+	}
+}
+
 func (r *rpc) deactivate(sid string, session *rpcSession) {
+	r.releaseActivation(sid, session)
+	r.k.DetachSession(sid)
+	r.k.cancelSessionAndChildren(sid)
+}
+
+func (r *rpc) releaseActivation(sid string, session *rpcSession) {
 	r.dropHeld(session, "the session was closed")
 	if turn := session.turn; turn != nil {
 		if turn.version == 1 {
@@ -140,8 +166,6 @@ func (r *rpc) deactivate(sid string, session *rpcSession) {
 		session.wake.Stop()
 	}
 	delete(r.sessions, sid)
-	r.k.DetachSession(sid)
-	r.k.cancelSessionAndChildren(sid)
 	session.cancel()
 	r.mu.Lock()
 	for call := range r.agentCalls {
@@ -344,6 +368,25 @@ func rpcPromptInput(blocks []any, env environment) (Prompt, error) {
 
 // startPrompt returns false only when the kernel became busy and the request can be retried.
 func (r *rpc) startPrompt(sid string, session *rpcSession, request *rpcPrompt) bool {
+	if session.standalone {
+		// A queued prompt can outlive the original ownership check. Exclude
+		// checkpoint reconnection until the turn holds its own reference.
+		unlock, err := r.k.Store.lockSession(sid)
+		if err != nil {
+			r.fail(request.id, -32602, Redact(err.Error()), nil)
+			return true
+		}
+		defer unlock()
+		child, err := r.isChild(sid)
+		if err != nil {
+			r.fail(request.id, -32603, Redact(err.Error()), nil)
+			return true
+		}
+		if child {
+			r.fail(request.id, -32602, "not permitted for a sub-agent session", nil)
+			return true
+		}
+	}
 	if request.input == nil {
 		parsed, err := rpcPromptInput(request.blocks, r.k.Config.env)
 		if err != nil {

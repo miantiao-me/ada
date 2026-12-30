@@ -159,11 +159,12 @@ func rpcRegistrationKey(name string, s rpcServer) string {
 }
 
 func (k *Kernel) sessionRPCServers(s Session) (string, map[string]rpcServer) {
-	k.mu.Lock()
-	servers := k.rpcMCP[s.ID]
-	k.mu.Unlock()
-	if servers != nil || s.ParentSession == "" {
-		return s.ID, servers
+	// An imported agent may still have a standalone registration in this
+	// process after a different host has reattached it to its parent.
+	if s.ParentSession == "" {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		return s.ID, k.rpcMCP[s.ID]
 	}
 	parent, err := k.Store.Session(s.ParentSession)
 	if err != nil {

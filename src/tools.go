@@ -200,6 +200,14 @@ func (k *Kernel) hostOperation(ctx context.Context, s Scope, b wire.Block, op st
 			}
 			result = s.loadSkill(name, path.resolved)
 		} else {
+			// Only this read was approved. Keep Ask rules specific to directory
+			// entries, including restrictions on aliases and symlink targets.
+			if ask := s.Config.Permissions.Ask; len(ask) != 0 {
+				call := permissionCall{tool: b.Name, arg: p, cwd: s.Session.CWD, path: path.resolved, env: s.Config.env}
+				s.Config.Permissions.Ask = slices.DeleteFunc(slices.Clone(ask), func(rule string) bool {
+					return call.matchingRule([]string{rule}, true) != ""
+				})
+			}
 			result = s.readFile(ctx, path.resolved, p, a)
 		}
 		if warning != "" {
@@ -661,6 +669,7 @@ func (s Scope) readPage(ctx context.Context, path, label string, offset, limit, 
 		protected := s.readGuard()
 		blocked := func(p string) bool { return protected(p) || searchRuleBlocks(s, "read", p) }
 		requested := s.Config.env.absoluteFilePath(s.Session.CWD, label)
+		skipped := 0
 		names := make([]string, 0, len(items))
 		for _, e := range items {
 			if err := ctx.Err(); err != nil {
@@ -668,6 +677,7 @@ func (s Scope) readPage(ctx context.Context, path, label string, offset, limit, 
 			}
 			entry := filepath.Join(path, e.Name())
 			if blocked(entry) || requested != path && blocked(filepath.Join(requested, e.Name())) {
+				skipped++
 				continue
 			}
 			mode, err := directoryEntryMode(entry, e)
@@ -676,6 +686,7 @@ func (s Scope) readPage(ctx context.Context, path, label string, offset, limit, 
 			}
 			if mode&os.ModeSymlink != 0 {
 				if target, err := ResolveExistingPath(entry); err == nil && blocked(canonicalFileSpelling(target)) {
+					skipped++
 					continue
 				}
 			}
@@ -690,6 +701,7 @@ func (s Scope) readPage(ctx context.Context, path, label string, offset, limit, 
 		for _, name := range names {
 			out.WriteString(name + "\n")
 		}
+		out.WriteString(searchNote(skipped))
 		return ToolResult{Content: out.String()}
 	}
 	if !info.Mode().IsRegular() {

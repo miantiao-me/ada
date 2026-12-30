@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -178,6 +180,85 @@ func TestHighlightReplyViewportStartsInsideTemplate(t *testing.T) {
 		} else if line != "const x = 42;" {
 			t.Errorf("plain viewport: %q", line)
 		}
+	}
+}
+
+func TestHistorySubmitAfterEnter(t *testing.T) {
+	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	for _, keys := range []string{"\x12\r", "\x12\r\x1b[106;5u", "\x12\x1b[13u\n"} {
+		e := newLineEditor(nil, tty)
+		e.browse = &browser{history: []string{"hello"}}
+		e.input = keys
+		e.keys = make(chan string, 2)
+		e.wake = func() {
+			e.keys <- ""
+			e.keys <- "\n" // Ctrl+J after the selection was accepted.
+			close(e.keys)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		line, err := e.read(ctx, e.draft, lineMarker, nil, false)
+		cancel()
+		if err != nil || line.text != "hello" {
+			t.Errorf("history keys %q: line %q, draft %q, %v", keys, line, e.draft.text, err)
+		}
+	}
+}
+
+func TestHistoryConsumesCancelledDialogWake(t *testing.T) {
+	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	synctest.Test(t, func(t *testing.T) {
+		e := newLineEditor(nil, tty)
+		e.browse = &browser{history: []string{"hello"}}
+		e.state = new(readline.State)
+		e.keys = make(chan string, 3)
+		ask := func(keys ...string) (string, error) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			e.wake = func() {
+				for _, batch := range keys {
+					e.keys <- batch
+				}
+			}
+			stop := e.collect(ctx, runningInput{interrupt: cancel})
+			defer stop()
+			return e.dialog(ctx, "Allow?\n", true)
+		}
+		// Cancel the task and open history before the first wake is delivered.
+		if _, err := ask("\x03\x12", "", "\x03second\r"); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if line, err := e.next(t.Context()); err != nil || line.text != "second" {
+			t.Fatalf("next line = %q, %v", line, err)
+		}
+		if answer, err := ask("", "n\r"); err != nil || answer != "n" {
+			t.Fatalf("second approval = %q, %v, waiting = %v", answer, err, e.waiting)
+		}
+	})
+}
+
+func TestReplyResizeClampsOffsets(t *testing.T) {
+	b := browser{reply: "first\nsecond\nthird\nfourth\nlast " + strings.Repeat("x", 35)}
+	p, err := b.panel(t.Context(), ctrlO, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.view(32, 4)
+	p.key('G', nil)
+	p.key(readline.CharForward, nil)
+	if p.pager.XOffset() == 0 || p.pager.YOffset() == 0 {
+		t.Fatal("did not scroll to the bottom right")
+	}
+	view := ansi.Strip(p.view(80, 12))
+	if !strings.Contains(view, "first") || !strings.Contains(view, "last "+strings.Repeat("x", 35)) {
+		t.Fatalf("reply after resize = %q", view)
 	}
 }
 

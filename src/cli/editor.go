@@ -38,8 +38,9 @@ type lineEditor struct {
 	savedDraft  *lineBuffer // held while reviewing a command selected from a picker
 	unsent      []inputLine // paused submissions, restored for editing only at an idle prompt
 	pending     []inputLine
-	commandAt   int // lines after a command must run in its resulting session
-	loginAt     int // last queued command that might prompt for credentials
+	commandAt   int    // lines after a command must run in its resulting session
+	loginAt     int    // last queued command that might prompt for credentials
+	loginPrefix string // possible start of a paste split by the sign-in wake
 	dialogs     chan lineDialog
 	browse      *browser
 
@@ -140,9 +141,14 @@ func maySignIn(command, arg string) bool {
 // Only a provider name belongs on a sign-in command. Extra arguments and
 // pasted lines may contain a token, so omit them from the draft and scrollback.
 func hiddenLogin(text string) string {
+	// An attachment separates words just as it does in the submitted prompt.
+	mixed := strings.ContainsRune(text, '\x00')
+	if mixed {
+		text = strings.ReplaceAll(text, "\x00", " ")
+	}
 	command, arg := splitCommand(strings.TrimLeft(text, terminalWhitespace))
 	if maySignIn(command, arg) {
-		if _, extra := splitCommand(arg); extra != "" || strings.Contains(text, "\n") {
+		if _, extra := splitCommand(arg); mixed || extra != "" || strings.Contains(text, "\n") {
 			return command + " [arguments hidden]"
 		}
 	}
@@ -151,11 +157,11 @@ func hiddenLogin(text string) string {
 
 func (b *lineBuffer) preview() *lineBuffer {
 	for i, r := range b.text {
-		if strings.ContainsRune(terminalWhitespace, r) {
+		if r < 0 || strings.ContainsRune(terminalWhitespace, r) {
 			continue
 		}
 		if r == '/' && i+1 < len(b.text) && (b.text[i+1] == 'l' || b.text[i+1] == 'p') {
-			if label := hiddenLogin(string(b.text)); label != "" {
+			if label := hiddenLogin(draftText(b.text)); label != "" {
 				masked := editBuffer()
 				masked.WriteString(label)
 				return masked
@@ -176,15 +182,41 @@ func (e *lineEditor) wakeKeyboard() {
 	}
 }
 
+// Every reader must acknowledge the wake, even when a cancelled dialog
+// leaves it for a picker. A CRLF can span several reads before the wake.
+func (e *lineEditor) acceptBatch(chunk string) {
+	if chunk == "" {
+		e.waiting = false
+		if !e.pasting {
+			e.lastCR = false
+		}
+	}
+	e.input += chunk
+}
+
+// When Enter leaves a draft to edit, distinguish an already readable LF
+// from a fresh Ctrl+J typed after the draft appears.
+func (e *lineEditor) checkCRLF() {
+	if e.lastCR && e.input == "" {
+		e.wakeKeyboard()
+	}
+}
+
+// Match the raw bytes so explicitly encoded Enter and Ctrl+J stay independent.
+func (e *lineEditor) consumeKey(n int) bool {
+	ch := e.input[0]
+	e.input = e.input[n:]
+	skip := e.lastCR && ch == '\n'
+	e.lastCR = ch == '\r'
+	return !skip
+}
+
 func (e *lineEditor) readBatch(ctx context.Context) bool {
 	select {
 	case <-ctx.Done():
 		return false
 	case chunk, ok := <-e.keys:
-		if chunk == "" {
-			e.waiting = false
-		}
-		e.input += chunk
+		e.acceptBatch(chunk)
 		return ok
 	}
 }
@@ -195,14 +227,25 @@ func (e *lineEditor) readBatch(ctx context.Context) bool {
 func (e *lineEditor) discardLoginInput(ctx context.Context) {
 	e.pending, e.draft = nil, newDraft()
 	e.commandAt, e.loginAt = 0, 0
+	e.lastCR, e.pasteDialog = false, false
 	e.paste.Reset()
 	if e.state != nil {
 		e.wakeKeyboard()
 		for ctx.Err() == nil {
 			key, n := decodeKey(e.input)
 			if n == 0 {
-				partial := len(e.input) > 1 && strings.HasPrefix(ansi.BracketedPasteStart, e.input)
-				if !e.waiting && !e.pasting && !partial {
+				if !e.waiting {
+					// Never wait for another key before reporting an error or
+					// starting authentication. Keep only a possible paste marker.
+					if e.pasting {
+						e.loginPrefix = ansi.BracketedPasteStart
+						e.pasting = false
+						if strings.HasPrefix(ansi.BracketedPasteEnd, e.input) {
+							return
+						}
+					} else if strings.HasPrefix(ansi.BracketedPasteStart, e.input) {
+						e.loginPrefix = e.input
+					}
 					break
 				}
 				if !e.readBatch(ctx) {
@@ -220,6 +263,29 @@ func (e *lineEditor) discardLoginInput(ctx context.Context) {
 		}
 	}
 	e.input, e.pasting, e.pasteDialog, e.lastCR = "", false, false, false
+}
+
+// Resolve the prefix only after the next prompt is visible. Leave all new
+// input untouched on a mismatch, including any bytes that partly matched.
+func (e *lineEditor) finishLoginPaste(ctx context.Context, marker string) {
+	partial := e.loginPrefix
+	e.loginPrefix = ""
+	if !e.continuesPaste(ctx, partial, marker) {
+		return
+	}
+	e.input = e.input[len(ansi.BracketedPasteStart)-len(partial):]
+	for {
+		if _, rest, ok := strings.Cut(e.input, ansi.BracketedPasteEnd); ok {
+			e.input = rest
+			return
+		}
+		// Only the final bytes could be part of a split end marker.
+		e.input = e.input[max(0, len(e.input)-len(ansi.BracketedPasteEnd)+1):]
+		if !e.readBatch(ctx) {
+			e.input = ""
+			return
+		}
+	}
 }
 
 // Finish decoding typeahead before reintroducing a previous draft or pausing
@@ -256,6 +322,9 @@ func (e *lineEditor) pauseQueue(ctx context.Context) {
 func (e *lineEditor) next(ctx context.Context) (inputLine, error) {
 	if err := e.open(); err != nil {
 		return inputLine{}, err
+	}
+	if e.loginPrefix != "" {
+		e.finishLoginPaste(ctx, lineMarker)
 	}
 	if len(e.pending) == 0 && (e.savedDraft != nil || len(e.unsent) > 0) && len(e.draft.text) == 0 && !e.pasting {
 		e.drain(ctx)
@@ -301,6 +370,7 @@ func (e *lineEditor) submitRunning(active *runningInput, key rune, line inputLin
 	}
 	e.setPrompt(promptRow{})
 	if len(prompt) > ada.MaxSteerBytes {
+		e.checkCRLF()
 		fmt.Fprintln(promptWriter{e, e.tty}, "ada: guidance exceeds 64 KiB. Use Ctrl+Enter or Ctrl+J to queue this draft as one turn.")
 		e.draft.restore(line)
 		return
@@ -381,7 +451,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				e.input = ""
 				e.setPrompt(promptRow{})
 				fmt.Fprint(promptWriter{e, e.tty}, q.message)
-				if e.continuesPaste(q.ctx, partial) {
+				if e.continuesPaste(q.ctx, partial, "> ") {
 					e.input = partial + e.input
 					q.message = "" // The question is already visible above the draft.
 					continue
@@ -420,10 +490,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				if !ok {
 					return inputLine{}, io.EOF
 				}
-				if chunk == "" {
-					e.waiting = false
-				}
-				e.input += chunk
+				e.acceptBatch(chunk)
 			}
 			continue
 		}
@@ -459,14 +526,14 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 			e.input, e.lastCR = e.input[n:], false
 			continue
 		}
-		e.input = e.input[n:]
+		if !e.consumeKey(n) {
+			continue
+		}
 		// Pasted control characters must not trigger editor shortcuts.
 		if e.pasting && key != pasteEnd && key != '\r' && key != '\n' {
 			invalid = approval
 			continue
 		}
-		previousCR := e.lastCR
-		e.lastCR = key == readline.CharEnter
 		switch key {
 		case readline.CharPrev, readline.CharNext, readline.CharBckSearch, readline.CharBell, ctrlO:
 			if approval {
@@ -496,9 +563,6 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				invalid = approval
 				continue
 			}
-			if key == readline.CharCtrlJ && previousCR {
-				continue
-			}
 			if e.pasting && !e.pasteDialog {
 				e.appendPaste("\n")
 				continue
@@ -512,7 +576,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 			}
 			line := buf.take()
 			prompt := line.prompt()
-			if marker == lineMarker && prompt == "" {
+			if marker == lineMarker && prompt == "" && len(line.images) == 0 {
 				continue
 			}
 			if active == nil {
@@ -567,21 +631,17 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 
 // A wake can split a paste marker. Show the prompt even for a lone ESC,
 // then look ahead just far enough to decide which reader owns the next bytes.
-func (e *lineEditor) continuesPaste(ctx context.Context, partial string) bool {
+func (e *lineEditor) continuesPaste(ctx context.Context, partial, marker string) bool {
 	tail, ok := strings.CutPrefix(ansi.BracketedPasteStart, partial)
 	if !ok || partial == "" {
 		return false
 	}
-	e.setPrompt(promptLine("> ", editBuffer(), e.width()))
+	if marker != "" {
+		e.setPrompt(promptLine(marker, editBuffer(), e.width()))
+	}
 	for len(e.input) < len(tail) && strings.HasPrefix(tail, e.input) {
-		select {
-		case <-ctx.Done():
+		if !e.readBatch(ctx) {
 			return false
-		case chunk, ok := <-e.keys:
-			if !ok {
-				return false
-			}
-			e.input += chunk
 		}
 	}
 	return strings.HasPrefix(e.input, tail)

@@ -160,6 +160,67 @@ func TestSavedOutputWithAliasedDataDirectory(t *testing.T) {
 	}
 }
 
+func TestSavedOutputReadsPreUpgradeDirectory(t *testing.T) {
+	k, dir := mockKernel(t, "")
+	const id = "s_archive.v1"
+	s := Scope{Session: Session{ID: id, CWD: dir}, Config: k.Config, state: &scopeState{}}
+	data := s.Config.env.dataDir()
+	root := filepath.Join(data, "tool-output")
+	old := filepath.Join(root, id, "old.txt")
+	writeConfigFixture(t, old, "first\narchived line\n")
+	fresh, err := saveToolOutput(data, id, "fresh", "new output")
+	if err != nil || filepath.Dir(fresh) != filepath.Join(root, "session."+snapshotHash([]byte(id))) {
+		t.Fatalf("new output = %q, %v", fresh, err)
+	}
+	for _, call := range []wire.Block{
+		{Name: "read", Input: wire.Object{"path": old, "offset": 2, "limit": 1}},
+		{Name: "grep", Input: wire.Object{"path": filepath.Dir(old), "pattern": "archived", "output_mode": "content"}},
+	} {
+		if result := k.dispatch(t.Context(), s, call); result.IsError || !strings.Contains(result.Content, "archived line") {
+			t.Errorf("%s of legacy output: %s", call.Name, result.Content)
+		}
+	}
+	for _, other := range []string{"s_other.v1", "s_Archive.v1", "../" + id, filepath.Base(filepath.Dir(fresh))} {
+		guard := s.Config.env.workspaceGuard(dir, other)
+		if !guard(old) || !guard(fresh) || !guard(filepath.Join(root, other, "old.txt")) {
+			t.Errorf("session %q can read another session's output", other)
+		}
+	}
+	createTestSymlink(t, filepath.Dir(old), filepath.Join(root, "s_link.v1"))
+	if !s.Config.env.workspaceGuard(dir, "s_link.v1")(filepath.Join(root, "s_link.v1", "old.txt")) {
+		t.Error("accepted redirected legacy directory")
+	}
+	if result := k.dispatch(t.Context(), s, wire.Block{Name: "write", Input: wire.Object{"path": old, "content": "replacement"}}); !result.IsError {
+		t.Error("legacy output was writable")
+	}
+	s.Config.Permissions.Deny = []string{"read(**/old.txt)"}
+	if result := k.dispatch(t.Context(), s, wire.Block{Name: "read", Input: wire.Object{"path": old}}); !result.IsError {
+		t.Error("legacy output bypassed read denial")
+	}
+	t.Setenv("ADA_KEYCHAIN_FILE", old)
+	if !s.readGuard()(old) {
+		t.Error("legacy output bypassed keychain protection")
+	}
+}
+
+func TestSavedOutputRejectsLegacyAliases(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "tool-output")
+	for _, pair := range [][2]string{{"s_own", "s_Own"}, {"s_Café.v1", "s_Cafe\u0301.v1"}, {"s_Archive.v1", "s_archive.v1"}} {
+		original, alias := pair[0], pair[1]
+		file := filepath.Join(root, original, "old.txt")
+		writeConfigFixture(t, file, "old")
+		if toolOutputReader(dir, alias)(filepath.Join(root, alias, "old.txt")) {
+			t.Errorf("legacy reader for %q accepted a spelling of %q", alias, original)
+		}
+	}
+	// An old non-native directory can also alias a current native session.
+	writeConfigFixture(t, filepath.Join(root, "s_Upper", "old.txt"), "old")
+	if _, err := os.Stat(filepath.Join(root, "s_upper")); err == nil && toolOutputReader(dir, "s_Upper")(filepath.Join(root, "s_Upper", "old.txt")) {
+		t.Error("legacy reader accepted a directory shared with a native ID")
+	}
+}
+
 func TestSavedOutputSeparatesSessionSpellings(t *testing.T) {
 	dir := t.TempDir()
 	first, err := saveToolOutput(dir, "s_owned", "first", "first")

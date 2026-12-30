@@ -148,13 +148,18 @@ func AbsoluteFilePath(cwd, path string) string {
 }
 
 func (env environment) absoluteFilePath(cwd, path string) string {
+	return filepath.Clean(env.filePathSpelling(cwd, path))
+}
+
+// Keep parent components until callers that open an existing file resolve its links.
+func (env environment) filePathSpelling(cwd, path string) string {
 	if path == "" {
 		path = "."
 	}
 	if relative, ok := strings.CutPrefix(path, "~/"); ok {
-		path = filepath.Join(env.home(), relative)
+		path = joinPathSpelling(env.home(), relative)
 	}
-	return filepath.Clean(HostWorkspacePath(cwd, path))
+	return HostWorkspacePath(cwd, path)
 }
 
 // HostWorkspacePath anchors a literal workspace to an absolute host cwd while preserving path components.
@@ -259,10 +264,10 @@ func (env environment) workspaceGuard(cwd, readSession string) func(string) bool
 	}
 	dataDirs = add(dataDirs, env.dataDir())
 	keys = add(keys, env.get("ADA_KEYCHAIN_FILE"))
-	var outputs []string
+	var outputs []func(string) bool
 	if readSession != "" {
 		for _, data := range dataDirs {
-			outputs = append(outputs, toolOutputDir(data, readSession))
+			outputs = append(outputs, toolOutputReader(data, readSession))
 		}
 	}
 	// Embedded clients can have private paths alongside the host defaults.
@@ -284,7 +289,7 @@ func (env environment) workspaceGuard(cwd, readSession string) func(string) bool
 			if contained(filepath.Join(data, "worktrees"), cwd) && contained(cwd, path) {
 				continue
 			}
-			if i < len(outputs) && outputs[i] != "" && contained(outputs[i], path) {
+			if i < len(outputs) && outputs[i](path) {
 				// A nested output directory still has to pass the host's rules.
 				continue
 			}

@@ -136,7 +136,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 			return 1
 		}
 		prompt := line.prompt()
-		if prompt == "" {
+		if prompt == "" && len(line.images) == 0 {
 			continue
 		}
 		if commandPrefix(prompt) {
@@ -247,7 +247,8 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 				}
 			}
 			if editor != nil && (previous != id || err == nil && (command == "/new" || command == "/rewind")) {
-				editor.draft.cut, editor.unsent, editor.savedDraft = nil, nil, nil
+				// Paused submissions still need individual review after a switch.
+				editor.draft.cut, editor.savedDraft = nil, nil
 				if editor.browse != nil {
 					editor.browse.kernel = k
 					editor.browse.history, editor.browse.reply = nil, ""
@@ -285,7 +286,6 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 				editor.pauseQueue(ctx)
 				continue
 			}
-			p.Text = strings.Trim(strings.ReplaceAll(line.text, "\x00", " "), terminalWhitespace)
 		}
 		terminal.report("working")
 		if id == "" {
@@ -386,7 +386,7 @@ func printBanner(ctx context.Context, k *ada.Kernel, id string, ephemeral, short
 func (line inputLine) mixedCommand(ctx context.Context, k *ada.Kernel, command, arg string) bool {
 	switch command {
 	case "/exit":
-		return arg != "" || strings.Contains(line.text, "\n")
+		return arg != "" || len(line.images) != 0 || strings.Contains(line.text, "\n")
 	case "/compact":
 		return len(line.images) != 0
 	}
@@ -563,12 +563,17 @@ func (in loginInput) lineSignIn(ctx context.Context, k *ada.Kernel, cfg ada.Conf
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
 		defer stop()
 	}
+	gateway := cfg.ExternalProvider(provider) || ada.IsGatewayLogin(provider)
 	if in.editor != nil {
 		in.editor.discardLoginInput(ctx)
-		in.editor.close()
+		// Keep echo disabled for a split paste until the first login prompt
+		// has read its answer. Browser sign-in does not read a terminal line.
+		if !gateway || in.editor.loginPrefix == "" {
+			in.editor.close()
+		}
 	}
 	terminalStatus(out).blocked("auth")
-	if cfg.ExternalProvider(provider) || ada.IsGatewayLogin(provider) {
+	if gateway {
 		if err := signInError(provider, in.gateway(ctx, cfg, provider, out)); err != nil {
 			return err
 		}

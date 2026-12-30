@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -218,6 +219,25 @@ func (k *Kernel) Rewind(sid, id string, files, force bool) (RewindResult, error)
 	return r, k.moveBranch(s, id)
 }
 
+// A direct prompt can follow a rewind of the parent. Save the most recent
+// delegation on that branch now, since the parent can move again before undo.
+func (s *Store) parentAgentCall(ctx context.Context, child string) (string, error) {
+	var call string
+	// Stop at the first matching call. A fork's inherited history belongs to another session.
+	err := s.db.QueryRowContext(ctx, `WITH RECURSIVE branch(session,id,call) AS (
+		SELECT p.id,p.head,NULL FROM sessions c JOIN sessions p ON c.parent_session=p.id WHERE c.id=?
+		UNION SELECT b.session,e.parent_id,
+			CASE WHEN e.kind IN ('tool_result','inner_tool_call') AND json_valid(e.payload)
+				AND json_extract(e.payload,'$.child')=? THEN e.id END
+		FROM branch b JOIN events e ON e.id=b.id AND e.session_id=b.session
+		WHERE b.call IS NULL
+	) SELECT call FROM branch WHERE call IS NOT NULL`, child, child).Scan(&call)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return call, err
+}
+
 type rewindCall struct {
 	id, start string
 	time      int64
@@ -289,12 +309,25 @@ func (c *rewindChildren) index(s *Store, child Session) error {
 		return err
 	}
 	// A background call can return before doing any work. Split at delegated
-	// prompts in parent order, keeping direct turns (task_policy) and background
-	// work with the preceding call. A fork starts with a synthetic tool result.
+	// prompts in parent order. A fork starts with a synthetic tool result.
 	var prompts []int
+	var direct map[string]string
 	for j, e := range events {
-		if j == 0 && e.Kind == "tool_result" && e.Parent != "" || e.Kind == "user" && len(configObject(e.Payload)["task_policy"]) == 0 {
+		if j == 0 && e.Kind == "tool_result" && e.Parent != "" {
 			prompts = append(prompts, j)
+		}
+		if e.Kind != "user" {
+			continue
+		}
+		p := configObject(e.Payload)
+		start := rewindPromptStart(events, j, configString(p["turn_start"]))
+		if len(p["task_policy"]) == 0 {
+			prompts = append(prompts, start)
+		} else if call, ok := p["parent_call"]; ok {
+			if direct == nil {
+				direct = make(map[string]string)
+			}
+			direct[events[start].ID] = configString(call)
 		}
 	}
 	for i := len(calls) - 1; i > 0; i-- {
@@ -320,7 +353,46 @@ func (c *rewindChildren) index(s *Store, child Session) error {
 		}
 	}
 	c.turns[calls[0].id] = events
+	if len(direct) != 0 {
+		// Direct turns on an earlier branch belong to that branch's last
+		// delegation. Keep older recordings with the preceding call.
+		turns := make(map[string][]Event, len(calls))
+		for _, call := range calls {
+			turns[call.id] = nil
+		}
+		for _, call := range calls {
+			owner := call.id
+			for _, e := range c.turns[call.id] {
+				if target, ok := direct[e.ID]; ok {
+					owner = call.id
+					if _, valid := turns[target]; valid || target == "" {
+						owner = target
+					}
+				}
+				if owner != "" && snapshotChangeEvent(e.Kind) {
+					turns[owner] = append(turns[owner], e)
+				}
+			}
+		}
+		for id, turn := range turns {
+			c.turns[id] = turn
+		}
+	}
 	return nil
+}
+
+// Include lifecycle hooks that ran before the prompt. A stale or renamed
+// checkpoint ID must not move the boundary past a previous prompt.
+func rewindPromptStart(events []Event, prompt int, head string) int {
+	for i := prompt; head != ""; i-- {
+		if events[i].Parent == head {
+			return i
+		}
+		if i == 0 || events[i-1].Kind == "user" || events[i-1].ID != events[i].Parent {
+			break
+		}
+	}
+	return prompt
 }
 
 func (k *Kernel) rewindChanges(events []Event, workspaces map[string]string, childTurns *rewindChildren) ([]Change, error) {

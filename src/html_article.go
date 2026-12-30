@@ -2,6 +2,8 @@ package ada
 
 import (
 	"bytes"
+	"net/netip"
+	"strings"
 	"unicode/utf8"
 
 	"codeberg.org/readeck/go-readability/v2"
@@ -73,11 +75,41 @@ func articleMarkdown(data []byte, pageURL string) (title, text string) {
 		),
 		strikethrough.NewStrikethroughPlugin(strikethrough.WithDelimiter("~~")),
 	))
+	// Render the root once with URL handling inherited by the standard
+	// link and image renderers, including links that contain images.
+	md.Register.Renderer(func(ctx converter.Context, w converter.Writer, node *html.Node) converter.RenderStatus {
+		if _, wrapped := ctx.(articleURLContext); wrapped {
+			return converter.RenderTryNext
+		}
+		ctx.RenderNodes(articleURLContext{ctx}, w, node)
+		return converter.RenderSuccess
+	}, converter.PriorityEarly)
 	out, err := md.ConvertNode(article.Node)
 	if err != nil {
 		return "", ""
 	}
 	return title, string(bytes.TrimSpace(out))
+}
+
+// CommonMark escapes brackets throughout each destination. IPv6 host
+// brackets are URL delimiters and must remain literal in links and images.
+type articleURLContext struct{ converter.Context }
+
+func (c articleURLContext) WithValue(key, value any) converter.Context {
+	return articleURLContext{c.Context.WithValue(key, value)}
+}
+
+func (c articleURLContext) AssembleAbsoluteURL(ctx converter.Context, tag, raw string) string {
+	dst := c.Context.AssembleAbsoluteURL(ctx, tag, raw)
+	scheme, rest, ok := strings.Cut(dst, "://%5B")
+	if !ok || strings.ContainsAny(scheme, ":/?#") || !strings.Contains(raw, "://[") {
+		return dst
+	}
+	literal, tail, ok := strings.Cut(rest, "%5D")
+	if addr, err := netip.ParseAddr(literal); ok && err == nil && addr.Is6() {
+		return scheme + "://[" + literal + "]" + tail
+	}
+	return dst
 }
 
 // Check destinations after extraction, since Readeck can promote lazy image

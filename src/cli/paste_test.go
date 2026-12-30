@@ -49,6 +49,48 @@ func TestPasteDraft(t *testing.T) {
 	}
 }
 
+func TestImagePromptCommands(t *testing.T) {
+	for _, tc := range []struct {
+		text, want string
+		mixed      bool
+	}{
+		{"\x00/compact hello", "/compact hello", true},
+		{"/compact\x00hello", "/compact hello", true},
+		{" /compact hello\x00", "/compact hello", true},
+		{"\x00/exit", "/exit", true},
+		{"\x00compare /compact", "compare /compact", false},
+		{"\x00", "", false},
+	} {
+		line := inputLine{text: tc.text, images: []string{"image.png"}}
+		prompt := line.prompt()
+		if prompt != tc.want {
+			t.Errorf("%q submitted as %q, want %q", line.display(), prompt, tc.want)
+			continue
+		}
+		command, arg := splitCommand(prompt)
+		if mixed := commandPrefix(prompt) && line.mixedCommand(t.Context(), nil, command, arg); mixed != tc.mixed {
+			t.Errorf("%q: mixed command = %v", line.display(), mixed)
+		}
+	}
+}
+
+func TestImageLoginMasksPreviewAndSubmission(t *testing.T) {
+	for _, tc := range []struct{ text, command string }{
+		{"\x00/login magpie private-fixture", "/login"},
+		{" \x00 /provider magpie private-fixture", "/provider"},
+		{"/login\x00magpie private-fixture", "/login"},
+		{"/login magpie\x00private-fixture", "/login"},
+	} {
+		line := inputLine{text: tc.text, images: []string{"image.png"}}
+		draft := newDraft()
+		draft.restore(line)
+		want := tc.command + " [arguments hidden]"
+		if preview, display := draftText(draft.preview().text), draft.take().display(); preview != want || display != want {
+			t.Errorf("%s preview = %q, submitted display = %q", tc.command, preview, display)
+		}
+	}
+}
+
 func TestImagePaste(t *testing.T) {
 	tty, err := os.CreateTemp(t.TempDir(), "tty")
 	if err != nil {

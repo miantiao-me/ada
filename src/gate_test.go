@@ -194,6 +194,75 @@ func TestFileWritePermissionsHonorNarrowedRoots(t *testing.T) {
 	}
 }
 
+func TestDirectoryReadDistinguishesApprovedAndHiddenEntries(t *testing.T) {
+	_, s := globFixture(t, map[string]string{"src/demo.go": "package demo", "src/project/a.txt": "fixture"})
+	k := &Kernel{}
+	for _, tc := range []struct {
+		name      string
+		ask       []string
+		approvals int
+		want      string
+	}{
+		{"directory", []string{"read", "read(src/**)"}, 1, "demo.go\nproject/\n"},
+		{"children only", []string{"read(src/*)"}, 0, searchNote(2)},
+		{"specific child", []string{"read(src/demo.go)", "read"}, 1, "project/\n" + searchNote(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.Config.Permissions.Ask = tc.ask
+			var approvals int
+			s.Approve = func(context.Context, Ask) Answer {
+				approvals++
+				return Allow
+			}
+			r := k.dispatch(t.Context(), s, wire.Block{Name: "read", Input: wire.Object{"path": "src"}})
+			if r.IsError || r.Content != tc.want || approvals != tc.approvals {
+				t.Fatalf("read = %+v, approvals = %d, want %q and %d approvals", r, approvals, tc.want, tc.approvals)
+			}
+		})
+	}
+}
+
+func TestApprovedDirectoryReadKeepsChildRestrictions(t *testing.T) {
+	dir, s := globFixture(t, map[string]string{
+		"src/demo.go":        "package demo",
+		"src/project/a.txt":  "fixture",
+		"src/review.txt":     "fixture",
+		"src/denied.txt":     "fixture",
+		"src/.env":           "fixture",
+		"outside/secret.txt": "fixture",
+	})
+	createTestSymlink(t, filepath.Join(dir, "src"), filepath.Join(dir, "alias"))
+	createTestSymlink(t, filepath.Join(dir, "outside", "secret.txt"), filepath.Join(dir, "src", "link"))
+	s.Config.PermissionMode = "yolo"
+	k := &Kernel{}
+	for _, tt := range []struct{ path, rule string }{
+		{"src", "read"}, {"src", "*"}, {"src", "read(src/**)"}, {"alias", "read(alias/**)"}, {"alias", "read(src/**)"},
+	} {
+		t.Run(tt.path+"/"+tt.rule, func(t *testing.T) {
+			ask := []string{tt.rule, "read(" + tt.path + "/review.txt)", "read(outside/**)"}
+			s.Config.Permissions = Rules{Ask: slices.Clone(ask), Deny: []string{"read(src/denied.txt)"}}
+			var approvals int
+			s.Approve = func(context.Context, Ask) Answer {
+				approvals++
+				return Allow
+			}
+			read := func(path string) ToolResult {
+				return k.dispatch(t.Context(), s, wire.Block{Name: "read", Input: wire.Object{"path": path}})
+			}
+			result := read(tt.path)
+			if result.IsError || result.Content != "demo.go\nproject/\n"+searchNote(4) || approvals != 1 {
+				t.Fatalf("directory read = %+v, approvals = %d", result, approvals)
+			}
+			if !slices.Equal(s.Config.Permissions.Ask, ask) {
+				t.Fatalf("directory read changed configured rules: %v", s.Config.Permissions.Ask)
+			}
+			if r := read(tt.path + "/demo.go"); r.IsError || approvals != 2 {
+				t.Fatalf("file read = %+v, approvals = %d", r, approvals)
+			}
+		})
+	}
+}
+
 func TestFilePermissionPatternsAcrossFileTools(t *testing.T) {
 	dir, s := globFixture(t, map[string]string{
 		"src/direct.txt":     "fixture\n",

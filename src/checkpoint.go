@@ -530,8 +530,13 @@ func (s *Store) checkpoint(ctx context.Context, id string) (Checkpoint, error) {
 		}
 		return nil
 	}
+	seen := make(map[string]bool)
 	var collect func(Session) error
 	collect = func(info Session) error {
+		if seen[info.ID] {
+			return errors.New("checkpoint contains a session cycle")
+		}
+		seen[info.ID] = true
 		events, err := s.sessionEvents(tx, info.ID)
 		if err != nil {
 			return err
@@ -617,7 +622,7 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 		return "", err
 	}
 	imported := make([]CheckpointSession, 0, len(data))
-	var existing []CheckpointSession
+	existing := make(map[string]CheckpointSession)
 	for i, d := range data {
 		v := d.Session
 		v.originalCWD = nil
@@ -634,9 +639,7 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 			if i == 0 {
 				return "", errors.New("that session already exists in this store")
 			}
-			if v.SpawnEvent != "" && v.ParentSession != "" {
-				existing = append(existing, CheckpointSession{Session: v, Events: d.Events})
-			}
+			existing[v.ID] = CheckpointSession{Session: v, Events: d.Events}
 			continue
 		}
 		imported = append(imported, d)
@@ -650,6 +653,7 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 		}
 	}
 	eventParents := make(map[string]string)
+	var candidates []Session
 	for _, d := range imported {
 		for _, e := range d.Events {
 			if e.Session == "" {
@@ -670,8 +674,16 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 				return "", err
 			}
 			// A repeated ID keeps its stored parent. Only newly inserted events can introduce a cycle.
-			if inserted {
-				eventParents[e.ID] = e.Parent
+			if !inserted {
+				continue
+			}
+			eventParents[e.ID] = e.Parent
+			// Only a spawn actually added by this import can claim a standalone child.
+			if e.Kind == "agent_spawn" && len(existing) != 0 {
+				child := existing[configString(configObject(e.Payload)["child"])].Session
+				if child.ParentSession == e.Session && child.SpawnEvent == e.ID {
+					candidates = append(candidates, child)
+				}
 			}
 		}
 	}
@@ -693,41 +705,79 @@ func (s *Store) ImportAt(ctx context.Context, cp Checkpoint, cwd string) (string
 			return "", errors.New("checkpoint event references a missing parent")
 		}
 	}
-	for _, child := range existing {
-		// Only a spawn actually added by this import can claim a standalone child.
-		if _, added := eventParents[child.Session.SpawnEvent]; !added {
-			continue
+	if len(candidates) != 0 {
+		children := make(map[string][]string)
+		for _, d := range data {
+			parent := d.Session.ParentSession
+			children[parent] = append(children[parent], d.Session.ID)
 		}
-		unlock, err := s.lockIdleSession(child.Session.ID)
-		if errors.Is(err, ErrBusy) {
-			continue
+	reconnect:
+		for _, v := range candidates {
+			// Rewind traverses every descendant. Hold the whole unchanged tree
+			// idle through commit, including turns that haven't written an event yet.
+			pending := []string{v.ID}
+			for len(pending) > 0 {
+				id := pending[0]
+				pending = pending[1:]
+				part, ok := existing[id]
+				if !ok {
+					continue reconnect
+				}
+				unlock, err := s.lockIdleSession(id)
+				if errors.Is(err, ErrBusy) {
+					continue reconnect
+				}
+				if err != nil {
+					return "", err
+				}
+				defer unlock()
+				if id == v.ID {
+					part.Session.ParentSession = ""
+				}
+				match, err := s.matchesAgent(ctx, tx, part, len(children[id]))
+				if err != nil {
+					return "", err
+				}
+				if !match {
+					continue reconnect
+				}
+				pending = append(pending, children[id]...)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET parent_session=? WHERE id=?`, v.ParentSession, v.ID); err != nil {
+				return "", err
+			}
+			// An ACP client can no longer resume this session as a root.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM ada_activity WHERE session=? AND parent='' AND state='idle'`, v.ID); err != nil {
+				return "", err
+			}
 		}
-		if err != nil {
-			return "", err
-		}
-		defer unlock()
-		if err := s.reconnectAgent(ctx, tx, child); err != nil {
-			return "", err
-		}
+	}
+	if err := checkMergedSessionCycles(ctx, tx, imported); err != nil {
+		return "", err
 	}
 	return cp.Session.Session.ID, tx.Commit()
 }
 
-// Importing a child alone clears its parent, but keeps the original spawn ID.
-// Never transfer undo rights to a parent if either copy has since diverged.
-func (s *Store) reconnectAgent(ctx context.Context, tx *sql.Tx, child CheckpointSession) error {
+// Checking the count as well as each expected parent rules out extra local descendants.
+func (s *Store) matchesAgent(ctx context.Context, tx *sql.Tx, child CheckpointSession, children int) (bool, error) {
 	v := child.Session
-	stored, err := lookupSession(tx, v.ID)
-	if err != nil {
-		return err
+	stored, err := scanSession(tx.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM sessions
+		WHERE id=? AND parent_session IS ? AND (SELECT count(*) FROM sessions WHERE parent_session=?)=?
+		AND NOT EXISTS (SELECT 1 FROM ada_activity WHERE session=? AND state<>'idle')`,
+		v.ID, optionalStoreText(v.ParentSession), v.ID, children, v.ID))
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
 	}
-	if stored.ParentSession != "" || stored.SpawnEvent != v.SpawnEvent || stored.Agent != v.Agent ||
-		stored.CWD != v.CWD || stored.Head != v.Head || stored.Events != len(child.Events) {
-		return nil
+	if err != nil {
+		return false, err
+	}
+	if stored.SpawnEvent != v.SpawnEvent || stored.Agent != v.Agent || stored.CWD != v.CWD ||
+		stored.Head != v.Head || stored.Events != len(child.Events) {
+		return false, nil
 	}
 	events, err := s.sessionEvents(tx, v.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	byID := make(map[string]Event, len(events))
 	for _, e := range events {
@@ -739,15 +789,35 @@ func (s *Store) reconnectAgent(ctx context.Context, tx *sql.Tx, child Checkpoint
 		if !ok || err != nil || e.Session != "" && e.Session != v.ID || old.Parent != e.Parent || old.Time != e.Time ||
 			old.Kind != e.Kind || old.PluginID != e.PluginID || old.Tainted != e.Tainted ||
 			old.TokensIn != e.TokensIn || old.TokensOut != e.TokensOut || !bytes.Equal(old.Payload, payload) {
-			return nil
+			return false, nil
 		}
 		delete(byID, e.ID)
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE sessions SET parent_session=? WHERE id=? AND EXISTS (
-		SELECT 1 FROM events WHERE id=? AND session_id=? AND kind='agent_spawn' AND json_extract(payload,'$.child')=?
-	) AND NOT EXISTS (SELECT 1 FROM ada_activity WHERE session=? AND state<>'idle')`,
-		v.ParentSession, v.ID, v.SpawnEvent, v.ParentSession, v.ID, v.ID)
-	return err
+	return true, nil
+}
+
+// Existing IDs retain their stored parents, which may refer to a previously
+// missing session. Every new edge either starts or ends at an imported session.
+func checkMergedSessionCycles(ctx context.Context, tx *sql.Tx, imported []CheckpointSession) error {
+	parents := make(map[string]string, len(imported))
+	for _, d := range imported {
+		parents[d.Session.ID] = d.Session.ParentSession
+	}
+	for _, d := range imported {
+		for id := d.Session.ParentSession; id != ""; {
+			if _, seen := parents[id]; seen {
+				break
+			}
+			var parent string
+			err := tx.QueryRowContext(ctx, "SELECT COALESCE(parent_session,'') FROM sessions WHERE id=?", id).Scan(&parent)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			parents[id] = parent
+			id = parent
+		}
+	}
+	return checkCheckpointCycles(parents)
 }
 
 func checkCheckpointSessions(data []CheckpointSession) error {

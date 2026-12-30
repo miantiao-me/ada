@@ -15,6 +15,25 @@ func TestHTMLLinkDestinations(t *testing.T) {
 	}
 }
 
+func TestArticleIPv6Destinations(t *testing.T) {
+	data := []byte(`<article><p>` + strings.Repeat("A report from the city, published today. ", 16) +
+		`<a href="https://[2001:db8::42]/guide" title="Read this">Guide</a> ` +
+		`<a href="next[1]?q=[city]">Next</a> ` +
+		`<a href="photo"><img src="//[2001:db8::7]:8443/pic%5B2%5D.png" alt="Map"></a> ` +
+		`<code>https://%5B2001:db8::42%5D/guide</code></p></article>`)
+	_, got := articleMarkdown(data, "https://[2001:db8::1]:443/news/index.html")
+	for _, want := range []string{
+		`[Guide](https://[2001:db8::42]/guide "Read this")`,
+		`[Next](https://[2001:db8::1]:443/news/next%5B1%5D?q=%5Bcity%5D)`,
+		`[![Map](https://[2001:db8::7]:8443/pic%5B2%5D.png)](https://[2001:db8::1]:443/news/photo)`,
+		"`https://%5B2001:db8::42%5D/guide`",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("article missing %q in %q", want, got[max(0, len(got)-300):])
+		}
+	}
+}
+
 func TestHTMLLinkExpansionBudget(t *testing.T) {
 	// A long query makes each resolution scan the base without inflating the output.
 	const prefix = "https://example.org/news/?q="

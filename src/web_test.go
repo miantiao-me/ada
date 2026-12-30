@@ -360,18 +360,47 @@ func TestDuckDuckGoResults(t *testing.T) {
 	}
 }
 
+func TestDuckDuckGoRedirects(t *testing.T) {
+	spec := searchProviders.values["duckduckgo"].HTML
+	const query = "?uddg=https%3A%2F%2Ftarget.example%2Fguide"
+	for _, prefix := range []string{"https://duckduckgo.com/l/", "//html.duckduckgo.com/l/", "/l/", "l/", "../l/"} {
+		if got := spec.link(prefix + query); got != "https://target.example/guide" {
+			t.Errorf("redirect %q resolved to %q", prefix+query, got)
+		}
+	}
+	for _, direct := range []string{
+		"https://example.org/l/" + query,
+		"https://example.org/page?uddg=&a=1;b=2",
+		"https://duckduckgo.com.example.org/l/" + query,
+		"https://duckduckgo.com/news/" + query,
+		"https://example.org@duckduckgo.com/l/" + query,
+	} {
+		if got := spec.link(direct); got != direct {
+			t.Errorf("direct URL %q changed to %q", direct, got)
+		}
+	}
+}
+
 func TestDuckDuckGoPreservesSourceFragments(t *testing.T) {
 	page := `<a class="result__a" href="//duckduckgo.com/l/?uddg=">Empty redirect</a>
 <A class='link result__a' href='https://example.org/?notuddg=1&copy=2&amp;x=3'>Other link</A>
 <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%ZZ">Bad escape</a>
+<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org&amp;rut=%ZZ">Malformed redirect</a>
 <a class="result__snippet">Must not leak into a different hit</a>
 <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F100%25-off">Read <b>&ampx</b> &amp;copy;</a>
 <a class="result__snippet" href="/snippet">before <i>detail<p>after &amp;copy=2</a>
+<a class="result__a" href="https://example.org/page?a=1;b=2&amp;q=a+b#part">Direct</a>
+<a class="result__snippet">Original query</a>
+<a class="result__a" href="//example.org/l/?uddg=https%3A%2F%2Fother.example">Same parameter</a>
+<a class="result__a" href="//duckduckgo.com/l/?rut=test&amp;uddg=https%3A%2F%2Fexample.org%2Fpage%3Fa%3D1%3Bb%3D2">Wrapped</a>
 <a class="result__a" href="https://example.org/incomplete">Incomplete`
 	hits, err := searchProviders.values["duckduckgo"].HTML.hits(strings.NewReader(page))
 	want := []webHit{
 		{title: "Other link", link: "https://example.org/?notuddg=1&copy=2&x=3"},
 		{title: "Read &x &copy;", link: "https://example.org/100%-off", snippet: "before _detail  after &copy=2"},
+		{title: "Direct", link: "https://example.org/page?a=1;b=2&q=a+b#part", snippet: "Original query"},
+		{title: "Same parameter", link: "https://example.org/l/?uddg=https%3A%2F%2Fother.example"},
+		{title: "Wrapped", link: "https://example.org/page?a=1;b=2"},
 	}
 	if err != nil || !slices.Equal(hits, want) {
 		t.Fatalf("hits=%+v err=%v, want %+v", hits, err, want)

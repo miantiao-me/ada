@@ -136,6 +136,74 @@ func TestRewindRepeatedCallsToSameChild(t *testing.T) {
 	})
 }
 
+func TestRewindChildHooksAndDirectTurnsAcrossBranches(t *testing.T) {
+	k, dir := mockKernel(t, checkpointDelegate, func(c *Config) { c.Titles = false })
+	plugin := filepath.Join(dir, "lifecycle.js")
+	writeConfigFixture(t, plugin, `let starts = 0
+ada.on("agent_start", async ({session_id}) => {
+  if (++starts === 2) await ada.tools.call("write", {path: "second", content: "second"}, {session_id})
+})
+ada.on("agent_end", async ({session_id}) => {
+  if (starts === 1) await ada.tools.call("write", {path: "first", content: "first"}, {session_id})
+})`)
+	k.PluginPaths = []string{plugin}
+	parent, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := checkpointPrompt(t, k, parent.ID, "Ask a child")
+	child := checkpointOnlyChild(t, k, parent.ID)
+	writeConfigFixture(t, os.Getenv("ADA_MOCK_SCRIPT"), fmt.Sprintf(`{"tool":"agent","input":{"to":%q,"task":"Say bye"}}
+{"agent":"general","text":"Bye"}
+{"text":"Done"}
+{"tool":"write","input":{"path":"before","content":"before"}}
+{"text":"Edited before rewind"}
+{"tool":"write","input":{"path":"after","content":"after"}}
+{"text":"Edited after rewind"}`, child))
+	if err := k.llm.loadMockScript(); err != nil {
+		t.Fatal(err)
+	}
+	second := checkpointPrompt(t, k, parent.ID, "Ask again")
+	checkpointPrompt(t, k, child, "Make a direct edit")
+	check := func(dir string, names ...string) {
+		t.Helper()
+		for _, name := range []string{"first", "second", "before", "after"} {
+			data, err := os.ReadFile(filepath.Join(dir, name))
+			present := slices.Contains(names, name)
+			if present && (err != nil || string(data) != name) || !present && !os.IsNotExist(err) {
+				t.Errorf("%s = %q, %v, want present = %t", name, data, err, present)
+			}
+		}
+	}
+	rewind := func(k *Kernel, head string) {
+		t.Helper()
+		r, err := k.Rewind(parent.ID, head, true, false)
+		if err != nil || len(r.Conflicts)+len(r.Failed) != 0 {
+			t.Fatalf("rewind to %s = %+v, %v", head, r, err)
+		}
+	}
+	check(dir, "first", "second", "before")
+	rewind(k, first)
+	check(dir, "first")
+	checkpointPrompt(t, k, child, "Make another direct edit")
+	check(dir, "first", "after")
+	// The active branch at the time of each direct edit must survive a round trip.
+	cp := checkpointRoundTrip(t, k.Store, parent.ID)
+	other, workspace := mockKernel(t, "")
+	if _, err := other.Store.ImportAt(t.Context(), cp, workspace); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"first", "after"} {
+		writeConfigFixture(t, filepath.Join(workspace, name), name)
+	}
+	rewind(other, cp.Session.Events[0].ID)
+	check(workspace)
+	rewind(other, first)
+	check(workspace, "first", "after")
+	rewind(other, second)
+	check(workspace, "first", "second", "before", "after")
+}
+
 func TestCheckpointRewindsAdaChildChangesAtTheToolResult(t *testing.T) {
 	const sid, child = "s_parent", "s_child"
 	const start, result, end, childStart, write = "e_parent_start", "e_parent_result", "e_parent_end", "e_child_start", "e_child_write"

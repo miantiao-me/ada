@@ -146,6 +146,9 @@ func (p *panel) view(width, height int) string {
 	if p.review {
 		p.pager.SetWidth(width)
 		p.pager.SetHeight(bodyHeight)
+		// The viewport only clamps scroll offsets when setting them.
+		p.pager.SetYOffset(p.pager.YOffset())
+		p.pager.SetXOffset(p.pager.XOffset())
 		body = replyBody(p.pager)
 		progress := fmt.Sprintf("%.0f%%", p.pager.ScrollPercent()*100)
 		header = p.title + "  " + progress
@@ -306,20 +309,18 @@ func (e *lineEditor) openPanel(ctx context.Context, key rune) error {
 				if !ok {
 					return io.EOF
 				}
-				e.input += chunk
+				e.acceptBatch(chunk)
 			}
 			continue
 		}
 		if n == 1 && e.input[0] == '\x1b' {
 			k = readline.CharEsc
 		}
-		e.input = e.input[n:]
-		previousCR := e.lastCR
-		e.lastCR = k == readline.CharEnter
-		if k == readline.CharCtrlJ && previousCR {
+		if !e.consumeKey(n) {
 			continue
 		}
 		if p.key(k, fill) {
+			e.checkCRLF()
 			return nil
 		}
 	}

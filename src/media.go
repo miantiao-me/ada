@@ -158,10 +158,17 @@ func (c Config) PastedImages(cwd string, paths []string) ([]wire.Block, error) {
 	}
 	var blocks []wire.Block
 	for i, raw := range paths {
-		path, err := c.env.resolvePath(cwd, raw)
+		// Match the terminal's os.Stat on the original path. On Unix a link
+		// changes which directory a following ".." names.
+		spelling := c.env.filePathSpelling(cwd, raw)
+		if runtime.GOOS == "windows" {
+			spelling = filepath.Clean(spelling)
+		}
+		path, err := ResolveExistingPath(spelling)
 		if err != nil {
 			return nil, fmt.Errorf("cannot find pasted image %d", i+1)
 		}
+		path = canonicalFileSpelling(path)
 		if reason := c.attachmentDenial(cwd, raw, path); reason != "" {
 			return nil, fmt.Errorf("pasted image %d not attached (%s)", i+1, reason)
 		}

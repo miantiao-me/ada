@@ -284,10 +284,7 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 		return
 	}
 	sid := wire.Str(p["sessionId"])
-	isChild := func() bool {
-		session, err := r.readStore().Session(sid)
-		return err == nil && session.ID == sid && session.ParentSession != ""
-	}
+	r.releaseRejoinedAgent(sid)
 	notFound := func() {
 		r.fail(id, -32002, "unknown or inactive session", wire.Object{"sessionId": sid})
 	}
@@ -413,8 +410,10 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 		})
 	case "session/cancel":
 		session := r.sessions[sid]
-		if session == nil && !isChild() {
-			return
+		if session == nil {
+			if child, _ := r.isChild(sid); !child {
+				return
+			}
 		}
 		if session == nil || !session.turn.admitting() {
 			unlock := r.lockSessionTurn(sid)
@@ -434,7 +433,7 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 	case "session/set_config_option", "session/set_mode", "session/prompt":
 		session := r.sessions[sid]
 		if session == nil {
-			if isChild() {
+			if child, _ := r.isChild(sid); child {
 				r.fail(id, -32602, "not permitted for a sub-agent session", nil)
 			} else {
 				notFound()
@@ -564,6 +563,9 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 		if err != nil {
 			r.fail(id, -32602, err.Error(), nil)
 			return
+		}
+		for _, child := range cp.Children {
+			r.releaseRejoinedAgent(child.Session.ID)
 		}
 		r.result(id, wire.Object{"sessionId": sid})
 	}

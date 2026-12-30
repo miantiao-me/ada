@@ -385,7 +385,10 @@ func (s Scope) renderFetch(finalURL, contentType string, data []byte, truncated 
 	return ToolResult{Content: out.String()}
 }
 
-type htmlResults struct{ Anchor, Snippet, Redirect, Exclude string }
+type htmlResults struct {
+	Anchor, Snippet, Exclude             string
+	Redirect, RedirectHost, RedirectPath string
+}
 
 type searchProvider struct {
 	URL, Env, KeyHeader, Prefix, Wrapper, Snippet string
@@ -653,12 +656,24 @@ func searchAnchorText(tokens *html.Tokenizer) (string, bool) {
 	return "", false
 }
 
+func (spec htmlResults) isRedirect(u *url.URL) bool {
+	if u.User != nil || u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if u.Host == "" {
+		return !u.IsAbs() && path.Clean("/"+u.EscapedPath()) == spec.RedirectPath
+	}
+	return domainMatch(u.Hostname(), spec.RedirectHost) && strings.TrimSuffix(u.EscapedPath(), "/") == spec.RedirectPath
+}
+
 func (spec htmlResults) link(link string) string {
-	if spec.Redirect != "" {
-		u, err := url.Parse(link)
-		if err != nil {
-			return ""
-		}
+	u, err := url.Parse(link)
+	if err != nil {
+		return ""
+	}
+	// A direct result's query is opaque. It can contain semicolons or a
+	// parameter with the same name as the search engine's redirect target.
+	if spec.Redirect != "" && spec.isRedirect(u) {
 		query, err := url.ParseQuery(u.RawQuery)
 		if err != nil {
 			return ""

@@ -280,22 +280,41 @@ func (r *rpc) scheduleWake(sid string, session *rpcSession) {
 	if err != nil {
 		return
 	}
-	session.wake = time.AfterFunc(time.Until(at), func() {
+	const retry = 200 * time.Millisecond
+	var timer *time.Timer
+	timer = time.AfterFunc(time.Until(at), func() {
 		r.dispatchMu.Lock()
 		defer r.dispatchMu.Unlock()
-		if r.inputClosed || session.ctx.Err() != nil || r.sessions[sid] != session || session.turn != nil || len(session.held) != 0 {
+		if session.wake != timer || r.inputClosed || session.ctx.Err() != nil || r.sessions[sid] != session || session.turn != nil || len(session.held) != 0 {
 			return
 		}
-		fresh, err := r.readStore().Session(sid)
+		// Another host may still be finishing the turn that saved the wait.
+		// Check the original wait under the same lock the new turn will hold.
+		unlock, err := r.k.Store.lockSession(sid)
+		if errors.Is(err, errSessionLocked) {
+			timer.Reset(retry)
+			return
+		}
 		if err != nil {
+			return
+		}
+		defer unlock()
+		fresh, err := r.readStore().Session(sid)
+		if err != nil || fresh.ParentSession != "" {
 			return
 		}
 		latest, err := r.readStore().waitEvent(fresh.Head)
 		if err != nil || latest.ID != e.ID {
 			return
 		}
-		r.prompt(sid, session, nil, wire.Object{"prompt": []any{wire.Object{"type": "text", "text": ""}}, "_meta": wire.Object{"recover": true}})
+		// Don't queue a timer behind a local turn. Retry from the ownership
+		// and wait-event checks if that turn has not finished yet.
+		request := rpcPrompt{version: r.protocol, recover: true, blocks: []any{wire.Object{"type": "text", "text": ""}}}
+		if r.k.promptWait(sid, false) != nil || !r.startPrompt(sid, session, &request) {
+			timer.Reset(retry)
+		}
 	})
+	session.wake = timer
 }
 
 func (st *Store) Waiting(ctx context.Context) ([]wire.Object, error) {

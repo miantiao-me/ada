@@ -57,6 +57,19 @@ func (k *Kernel) appendPrompt(ctx context.Context, s Scope, p Prompt, typed stri
 			payload["executions"] = p.claim.executions
 		}
 	}
+	if s.Depth > 0 || s.Session.SpawnEvent != "" {
+		// Admission captured the head before turn_start and agent_start ran.
+		if s.Session.Head != "" {
+			payload["turn_start"] = s.Session.Head
+		}
+		if s.Depth == 0 {
+			call, err := k.Store.parentAgentCall(ctx, s.Session.ID)
+			if err != nil {
+				return err
+			}
+			payload["parent_call"] = call
+		}
+	}
 	if p.requestKey != "" {
 		payload["key"] = p.requestKey
 	}

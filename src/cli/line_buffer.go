@@ -58,6 +58,9 @@ func (line inputLine) display() string {
 	if len(line.images) == 0 {
 		return line.text
 	}
+	if label := hiddenLogin(line.text); label != "" {
+		return label
+	}
 	return strings.ReplaceAll(line.text, "\x00", "[Image]")
 }
 
@@ -69,7 +72,11 @@ func commandPrefix(text string) bool {
 // Preserve indentation and blank lines in multiline text. Commands and
 // single-line submissions still use the terminal's whitespace conventions.
 func (line inputLine) prompt() string {
-	text := line.display()
+	if len(line.images) != 0 {
+		// Check local commands against the exact text sent with the attachments.
+		return strings.Trim(strings.ReplaceAll(line.text, "\x00", " "), terminalWhitespace)
+	}
+	text := line.text
 	trimmed := strings.Trim(text, terminalWhitespace)
 	if trimmed != "" && !commandPrefix(trimmed) && strings.Contains(text, "\n") {
 		return text

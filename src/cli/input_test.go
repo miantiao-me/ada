@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/chzyer/readline"
@@ -70,6 +73,79 @@ func TestLineDialogOwnsPaste(t *testing.T) {
 		if err != nil || line.text != tc.want || e.pasting || e.input != "" || len(e.keys) != 1 {
 			t.Errorf("pasted %q returned %q, %v with %d chunks left", tc.pasted, line, err, len(e.keys))
 		}
+	}
+}
+
+func TestLoginPasteDoesNotDelayPrompt(t *testing.T) {
+	tty, err := os.CreateTemp(t.TempDir(), "tty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct{ keys, want string }{
+			{"fresh\r", "fresh"}, // ESC+f would otherwise be a shortcut.
+			{"[20ordinary\r", "[20ordinary"},
+			{"[200~private-fixture\r" + ansi.BracketedPasteEnd + "fresh\r", "fresh"},
+		} {
+			e := newLineEditor(nil, tty)
+			e.state = new(readline.State)
+			e.input = "\x1b"
+			e.keys = make(chan string, 1)
+			e.wake = func() { e.keys <- "" }
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			e.discardLoginInput(ctx)
+			if ctx.Err() != nil {
+				t.Fatal("sign-in cleanup blocked before the error or prompt")
+			}
+			cancel()
+			go func() {
+				time.Sleep(time.Hour)
+				e.mu.Lock()
+				if e.prompt.text != lineMarker {
+					t.Errorf("missing prompt before next input: %q", e.prompt.text)
+				}
+				e.mu.Unlock()
+				e.keys <- tc.keys
+				close(e.keys)
+			}()
+			if line, err := e.next(t.Context()); err != nil || line.text != tc.want {
+				t.Errorf("after ESC: line = %q, %v, want %q", line, err, tc.want)
+			}
+		}
+	})
+	if output, err := os.ReadFile(tty.Name()); err != nil || strings.Contains(string(output), "private-fixture") {
+		t.Fatalf("sign-in paste echoed: %q, %v", output, err)
+	}
+}
+
+func TestLoginPasteSplitAtKeyboardWake(t *testing.T) {
+	tty, err := os.CreateTemp(t.TempDir(), "tty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	for split := 1; split <= len(ansi.BracketedPasteStart); split++ {
+		e := newLineEditor(nil, tty)
+		e.state = new(readline.State)
+		e.input = ansi.BracketedPasteStart[:split]
+		tail := ansi.BracketedPasteStart[split:] + "private-fixture\r\n" + ansi.BracketedPasteEnd
+		e.keys = make(chan string, len(tail)+2)
+		e.wake = func() {
+			e.keys <- ""
+			for i := range len(tail) {
+				e.keys <- tail[i : i+1]
+			}
+			e.keys <- "fresh\r"
+			close(e.keys)
+		}
+		e.discardLoginInput(t.Context())
+		if line, err := e.next(t.Context()); err != nil || line.text != "fresh" {
+			t.Errorf("split at %d: next input = %q, %v", split, line, err)
+		}
+	}
+	if output, err := os.ReadFile(tty.Name()); err != nil || strings.Contains(string(output), "private-fixture") {
+		t.Fatalf("sign-in paste echoed: %q, %v", output, err)
 	}
 }
 
@@ -144,6 +220,32 @@ func TestLineInputDuringTurn(t *testing.T) {
 		e.discardLoginInput(t.Context())
 		if line, err := e.next(t.Context()); err != nil || line.text != "fresh" {
 			t.Fatalf("credential crossed into conversation: %q, %v", line, err)
+		}
+	})
+	t.Run("queue oversized guidance with Ctrl+J", func(t *testing.T) {
+		text := strings.Repeat("x", ada.MaxSteerBytes+1)
+		for _, submit := range []string{"\n", "\x1b[106;5u"} {
+			e := newLineEditor(nil, tty)
+			e.input = pasteKeys(text) + "\r"
+			e.keys = make(chan string, 2)
+			e.wake = func() {
+				e.keys <- ""
+				e.keys <- submit
+				close(e.keys)
+			}
+			active := &runningInput{steer: func(string) error {
+				t.Fatal("sent a truncated prompt")
+				return nil
+			}}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			_, err := e.read(ctx, e.draft, lineMarker, active, false)
+			cancel()
+			if err != io.EOF {
+				t.Fatal(err)
+			}
+			if len(e.pending) != 1 || e.pending[0].text != text || len(e.draft.text) != 0 {
+				t.Errorf("%q left %d draft characters and %d queued lines", submit, len(e.draft.text), len(e.pending))
+			}
 		}
 	})
 	t.Run("draft larger than steering limit", func(t *testing.T) {

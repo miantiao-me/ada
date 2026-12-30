@@ -157,6 +157,52 @@ func TestPastedImages(t *testing.T) {
 	}
 }
 
+func TestPastedImagesResolveSymlinkBeforeParentDirectory(t *testing.T) {
+	cwd, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	camera := filepath.Join(cwd, "photos", "camera")
+	if err := os.MkdirAll(camera, 0700); err != nil {
+		t.Fatal(err)
+	}
+	createTestSymlink(t, camera, filepath.Join(cwd, "link"))
+	writeConfigFixture(t, filepath.Join(cwd, "pic.jpg"), "\xff\xd8\xff\xe0root")
+	writeConfigFixture(t, filepath.Join(cwd, "photos", "pic.jpg"), "\xff\xd8\xff\xe0photos")
+	relative := filepath.FromSlash("link/../pic.jpg")
+	absolute := joinPathSpelling(cwd, relative)
+	want, err := os.ReadFile(absolute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{env: environment{"HOME": cwd, "USERPROFILE": cwd}}
+	for _, path := range []string{absolute, relative, "~/" + relative} {
+		blocks, err := cfg.PastedImages(cwd, []string{path})
+		if err != nil || len(blocks) != 1 || blocks[0].Source["data"] != base64.StdEncoding.EncodeToString(want) {
+			t.Fatalf("pasting %q returned %+v, %v, want the file opened by the OS", path, blocks, err)
+		}
+	}
+	rules := []string{"read(pic.jpg)"}
+	if runtime.GOOS != "windows" {
+		rules = append(rules, "read(photos/pic.jpg)")
+	}
+	for _, rule := range rules {
+		cfg.Permissions.Deny = []string{rule}
+		if blocks, err := cfg.PastedImages(cwd, []string{absolute}); err == nil || !strings.Contains(err.Error(), "denied by") || len(blocks) != 0 {
+			t.Fatalf("%s returned %+v, %v", rule, blocks, err)
+		}
+	}
+	// The intended file can disappear between a paste and submission.
+	// A similarly named file must never take its place.
+	cfg.Permissions.Deny = nil
+	if err := os.Remove(absolute); err != nil {
+		t.Fatal(err)
+	}
+	if blocks, err := cfg.PastedImages(cwd, []string{absolute}); err == nil || len(blocks) != 0 {
+		t.Fatalf("missing image returned %+v, %v", blocks, err)
+	}
+}
+
 func TestImageAttachmentSizeLimit(t *testing.T) {
 	// Headers at 8000x2 and 8001x2. Only the dimension metadata is needed.
 	for _, tc := range []struct{ name, accepted, rejected string }{

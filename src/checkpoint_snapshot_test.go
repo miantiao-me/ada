@@ -551,19 +551,7 @@ func TestCheckpointReunitesUnchangedStandaloneAgent(t *testing.T) {
 	if _, err := k.Prompt(ctx, parent.ID, Prompt{Text: "Delegate", Mode: "yolo"}); err != nil {
 		t.Fatal(err)
 	}
-	checkpoint := func(id string) Checkpoint {
-		t.Helper()
-		cp, err := k.Store.Checkpoint(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var decoded Checkpoint
-		if err := json.Unmarshal([]byte(wire.JSON(cp)), &decoded); err != nil {
-			t.Fatal(err)
-		}
-		return decoded
-	}
-	bundle := checkpoint(parent.ID)
+	bundle := checkpointRoundTrip(t, k.Store, parent.ID)
 	if len(bundle.Children) != 1 {
 		t.Fatal("missing child")
 	}
@@ -571,7 +559,7 @@ func TestCheckpointReunitesUnchangedStandaloneAgent(t *testing.T) {
 	for _, scenario := range []string{"matching", "busy", "continued", "different content", "different usage", "different workspace"} {
 		t.Run(scenario, func(t *testing.T) {
 			target, workspace := mockKernel(t, `{"text":"Done."}`)
-			standalone := checkpoint(child)
+			standalone := checkpointRoundTrip(t, k.Store, child)
 			location := workspace
 			switch scenario {
 			case "different usage":
@@ -582,6 +570,10 @@ func TestCheckpointReunitesUnchangedStandaloneAgent(t *testing.T) {
 				standalone.Session.Events[0].Payload = json.RawMessage(`{"text":"unrelated"}`)
 			}
 			if _, err := target.Store.ImportAt(ctx, standalone, location); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := target.Store.db.Exec(`INSERT INTO ada_activity(owner,pid,session,parent,state,anchor) VALUES
+				('client',1,?,'','idle',''), ('agent',2,?,?,'idle',''), ('other',3,'s_other','','idle','')`, child, child, parent.ID); err != nil {
 				t.Fatal(err)
 			}
 			if scenario == "continued" {
@@ -611,6 +603,14 @@ func TestCheckpointReunitesUnchangedStandaloneAgent(t *testing.T) {
 			if err != nil || (len(children) == 1) != (scenario == "matching") {
 				t.Fatalf("children = %v, %v", children, err)
 			}
+			var client, others int
+			if err := target.Store.db.QueryRow(`SELECT count(*) FILTER (WHERE owner='client'),
+				count(*) FILTER (WHERE owner IN ('agent','other')) FROM ada_activity`).Scan(&client, &others); err != nil {
+				t.Fatal(err)
+			}
+			if (client == 0) != (scenario == "matching") || others != 2 {
+				t.Fatalf("idle rows after import: client = %d, others = %d", client, others)
+			}
 			file := filepath.Join(workspace, "note")
 			writeConfigFixture(t, file, "created")
 			result, err := target.Rewind(parent.ID, bundle.Session.Events[0].ID, true, false)
@@ -618,6 +618,35 @@ func TestCheckpointReunitesUnchangedStandaloneAgent(t *testing.T) {
 				t.Fatalf("rewind = %+v, %v", result, err)
 			}
 		})
+	}
+}
+
+func TestRewindDirectEditWithoutActiveDelegation(t *testing.T) {
+	k, dir := mockKernel(t, checkpointDelegate+`{"tool":"write","input":{"path":"local","content":"keep"}}
+{"text":"Edited directly"}`, func(c *Config) { c.Titles = false })
+	parent, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := checkpointPrompt(t, k, parent.ID, "Delegate")
+	child := checkpointOnlyChild(t, k, parent.ID)
+	events, err := k.Store.Events(parent.ID, true)
+	if err != nil || len(events) == 0 {
+		t.Fatal(events, err)
+	}
+	start := events[0].ID
+	if _, err := k.Rewind(parent.ID, start, true, false); err != nil {
+		t.Fatal(err)
+	}
+	checkpointPrompt(t, k, child, "Write a local file")
+	for _, head := range []string{end, start} {
+		r, err := k.Rewind(parent.ID, head, true, false)
+		if err != nil || len(r.Restored)+len(r.Failed)+len(r.Conflicts) != 0 {
+			t.Fatalf("rewind to %s = %+v, %v", head, r, err)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, "local")); err != nil || string(data) != "keep" {
+			t.Fatalf("local file after parent rewind = %q, %v", data, err)
+		}
 	}
 }
 

@@ -73,6 +73,27 @@ type loginInput struct {
 	prompts io.Writer
 }
 
+// A login prompt can inherit a paste split across the editor's keyboard wake.
+// x/term writes the prompt before its first Read, even for a lone ESC.
+type loginKeyboard struct {
+	ctx context.Context
+	*lineEditor
+}
+
+func (k loginKeyboard) Read(buf []byte) (int, error) {
+	if k.loginPrefix != "" {
+		k.finishLoginPaste(k.ctx, "")
+	}
+	for k.input == "" {
+		if !k.readBatch(k.ctx) {
+			return 0, cmp.Or(k.ctx.Err(), io.EOF)
+		}
+	}
+	n := copy(buf, k.input)
+	k.input = k.input[n:]
+	return n, nil
+}
+
 type rawLoginTerminal struct {
 	io.Reader
 	io.Writer
@@ -99,24 +120,37 @@ func (in loginInput) read(ctx context.Context, out io.Writer, prompt string, sec
 		return scan(in.scan)
 	}
 
-	if secret {
-		// Disable echo before advertising the prompt. ReadPassword(fd) would
-		// block on the descriptor even after the context was cancelled.
-		fd := int(in.file.Fd())
-		state, err := term.MakeRaw(fd)
+	var reader io.Reader
+	var err error
+	raw := secret || runtime.GOOS == "windows"
+	if e := in.editor; e != nil && e.state != nil {
+		raw = true
+		reader = loginKeyboard{ctx, e}
+		defer func() {
+			e.close()
+			e.input = ""
+		}()
+	} else {
+		if secret {
+			// Disable echo before advertising the prompt. ReadPassword(fd) would
+			// block on the descriptor even after the context was cancelled.
+			fd := int(in.file.Fd())
+			state, err := term.MakeRaw(fd)
+			if err != nil {
+				return "", err
+			}
+			defer term.Restore(fd, state)
+		}
+		var release func()
+		reader, release, err = interruptibleReader(ctx, in.file)
 		if err != nil {
 			return "", err
 		}
-		defer term.Restore(fd, state)
+		defer release()
 	}
-	reader, release, err := interruptibleReader(ctx, in.file)
-	if err != nil {
-		return "", err
-	}
-	defer release()
 
 	var value string
-	if secret || runtime.GOOS == "windows" {
+	if raw {
 		// The Windows cancel reader also puts ordinary prompts in raw mode.
 		tty := term.NewTerminal(rawLoginTerminal{reader, out}, prompt)
 		if secret {
