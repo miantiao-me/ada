@@ -123,7 +123,8 @@ func (k *Kernel) recoveryPoint(id string, events []Event) (*recoveryClaim, error
 	if err := k.Store.db.QueryRow("SELECT anchor FROM ada_activity WHERE session=? AND owner=?", id, claim.owner).Scan(&claim.anchor); err != nil {
 		return nil, err
 	}
-	pending := map[string]bool{}
+	// Results can arrive out of order. Index only live calls so completed IDs can be reused.
+	pending := map[string]int{}
 	var ordered []wire.Block
 	claim.executions = map[string]string{}
 	found := false
@@ -172,7 +173,7 @@ func (k *Kernel) recoveryPoint(id string, events []Event) (*recoveryClaim, error
 				if b.Type != "tool_use" {
 					continue
 				}
-				if b.ID == "" || pending[b.ID] {
+				if _, active := pending[b.ID]; b.ID == "" || active {
 					return nil, errors.New("ambiguous interrupted call")
 				}
 				if _, bad := a.Invalid[b.ID]; bad {
@@ -182,16 +183,14 @@ func (k *Kernel) recoveryPoint(id string, events []Event) (*recoveryClaim, error
 				if b.ExecutionID == "" {
 					b.ExecutionID = e.ID + "." + b.ID
 				}
-				pending[b.ID] = true
+				pending[b.ID] = len(ordered)
 				ordered = append(ordered, b)
 			}
 		case "tool_result":
-			if result, ok := decodeStoredToolResult(e.Payload); ok && !result.Nested && pending[result.ID] {
-				delete(pending, result.ID)
-				for i := range ordered {
-					if ordered[i].ID == result.ID {
-						ordered[i].ID = ""
-					}
+			if result, ok := decodeStoredToolResult(e.Payload); ok && !result.Nested {
+				if i, active := pending[result.ID]; active {
+					ordered[i] = wire.Block{}
+					delete(pending, result.ID)
 				}
 			}
 		}
