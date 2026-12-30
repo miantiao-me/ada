@@ -9,34 +9,43 @@ import (
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
 )
 
+type hostTool struct {
+	wire.Tool
+	validator *jsonschema.Schema
+}
+
 type hostTools struct {
-	defs       map[string]wire.Tool
-	validators map[string]*jsonschema.Schema
-	call       func(context.Context, string, wire.Block) ToolResult
+	defs map[string]*hostTool
+	call func(context.Context, string, wire.Block) ToolResult
+}
+
+func (h *hostTools) lookup(name string) *hostTool {
+	if h == nil {
+		return nil
+	}
+	return h.defs[name]
 }
 
 func (r *rpc) initHost(meta wire.Object) error {
 	r.taskEvents = meta["taskEvents"] == true
 	r.questions = meta["questions"] == true
 	r.autoResume = meta["autoResume"] == true
-	defs := map[string]wire.Tool{}
-	validators := map[string]*jsonschema.Schema{}
+	defs := map[string]*hostTool{}
 	for _, raw := range wire.Arr(meta["tools"]) {
 		d := wire.Obj(raw)
 		name := wire.Str(d["name"])
 		schema := wire.Obj(d["inputSchema"])
-		if schema == nil || name == "" || len(name) > 64 || strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != "" || builtinTool(name) || strings.HasPrefix(name, "mcp__") || defs[name].Name != "" {
+		if schema == nil || name == "" || len(name) > 64 || strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != "" || builtinTool(name) || strings.HasPrefix(name, "mcp__") || defs[name] != nil {
 			return errors.New("invalid or reserved host tool: " + name)
 		}
 		v, err := (TaskOptions{Schema: []byte(wire.JSON(schema))}).validate()
 		if err != nil {
 			return err
 		}
-		validators[name] = v
-		defs[name] = wire.Tool{Name: name, Description: wire.Str(d["description"]), Schema: schema}
+		defs[name] = &hostTool{Tool: wire.Tool{Name: name, Description: wire.Str(d["description"]), Schema: schema}, validator: v}
 	}
 	if len(defs) > 0 {
-		r.host = &hostTools{defs, validators, r.callHost}
+		r.host = &hostTools{defs, r.callHost}
 	}
 	return nil
 }

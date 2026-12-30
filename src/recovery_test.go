@@ -1,6 +1,7 @@
 package ada
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,27 +12,35 @@ import (
 )
 
 func TestRecoveryDecisions(t *testing.T) {
-	for _, tc := range []struct {
-		event recoveryEvent
-		state recoveryState
-		want  recoveryAction
-	}{
-		{requestFailed, recoveryState{attempts: 1}, retryRequest},
-		{requestFailed, recoveryState{attempts: maxModelAttempts}, stopRecovery},
-		{requestFailed, recoveryState{after: 6 * time.Minute}, retryTooLate},
-		{contextExceeded, recoveryState{cancelled: true}, stopRecovery},
-		{contextExceeded, recoveryState{attempts: 1}, compactRequest},
-		{contextExceeded, recoveryState{attempts: 2}, stopRecovery},
-		{outputClipped, recoveryState{attempts: maxOutputCutoffs}, stopRecovery},
-		{emptyReply, recoveryState{attempts: 1}, stopRecovery},
-	} {
-		if got := tc.state.next(tc.event); got != tc.want {
-			t.Errorf("%+v: got %d want %d", tc.state, got, tc.want)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, limit := range []int{maxModelAttempts, maxContextOverflows, maxOutputCutoffs, maxEmptyRetries} {
+		if !canRetry(t.Context(), limit-1, limit) || canRetry(t.Context(), limit, limit) || canRetry(ctx, 0, limit) {
+			t.Errorf("unexpected retry at limit %d", limit)
 		}
 	}
-	if (recoveryState{attempts: 1, after: 2 * time.Second}).backoff(20) != 2400*time.Millisecond ||
-		(recoveryState{attempts: 2}).backoff(20) != 1600*time.Millisecond {
+	if retryBackoff(1, 2*time.Second, 20) != 2400*time.Millisecond || retryBackoff(2, 0, 20) != 1600*time.Millisecond {
 		t.Fatal("incorrect retry jitter")
+	}
+}
+
+func TestTurnStopsRetryingEmptyAndTruncatedReplies(t *testing.T) {
+	for _, tc := range []struct {
+		reply, stop string
+		steps       int
+	}{
+		{`{}`, "end_turn", 2},
+		{`{"text":"part","stop_reason":"max_tokens"}`, "max_tokens", 3},
+	} {
+		k, dir := mockKernel(t, strings.Repeat(tc.reply+"\n", tc.steps)+`{"text":"unexpected"}`, func(c *Config) { c.Titles = false })
+		s, err := k.NewSession(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := k.Prompt(t.Context(), s.ID, Prompt{Text: "go"})
+		if err != nil || result.Stop != tc.stop || result.Steps != tc.steps {
+			t.Errorf("reply %s stopped at %q after %d steps, err = %v", tc.reply, result.Stop, result.Steps, err)
+		}
 	}
 }
 

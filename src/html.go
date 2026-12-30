@@ -2,42 +2,12 @@ package ada
 
 import (
 	"bytes"
-	stdhtml "html"
 	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
-
-// The reference converter recognizes this set of named character references.
-// Let the HTML parser decode their values after checking the original spelling.
-var htmlReferenceNames = func() map[string]bool {
-	names := strings.Fields(`
-		quot QUOT amp AMP apos lt LT gt GT Tab NewLine excl num dollar percnt lpar rpar ast plus comma
-		period sol colon semi equals quest commat lsqb lbrack bsol rsqb rbrack Hat lowbar grave lcub lbrace
-		verbar vert rcub rbrace nbsp iexcl cent pound curren yen brvbar sect uml copy COPY ordf laquo not
-		shy reg REG macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12
-		half frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml
-		Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc
-		Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml
-		igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute
-		ucirc uuml yacute thorn yuml OElig oelig Scaron scaron Yuml fnof circ tilde Alpha Beta Gamma Delta
-		Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho Sigma Tau Upsilon Phi Chi Psi Omega
-		alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigmaf sigma
-		tau upsilon phi chi psi omega ensp emsp thinsp zwnj zwj lrm rlm hyphen dash ndash mdash horbar lsquo
-		rsquo sbquo ldquo rdquo bdquo dagger Dagger bull bullet hellip mldr permil prime Prime lsaquo rsaquo
-		oline frasl euro trade TRADE image weierp real alefsym larr uarr rarr darr harr crarr lArr uArr rArr
-		dArr hArr forall part exist empty nabla isin notin ni prod sum minus lowast radic prop infin ang and
-		or cap cup int there4 sim cong asymp ne equiv le ge sub sup nsub sube supe oplus otimes perp sdot
-		lceil rceil lfloor rfloor lang rang loz spades clubs hearts diams starf star check cross
-	`)
-	supported := make(map[string]bool, len(names))
-	for _, name := range names {
-		supported[name] = true
-	}
-	return supported
-}()
 
 const htmlSpace = " \t\r\n\f"
 const htmlURLBudget = 1 << 20
@@ -74,41 +44,17 @@ func looksLikeHTML(data []byte) bool {
 func htmlToMarkdown(data []byte, pageURL string) (title, text string) {
 	c := htmlMarkdown{pageURL: pageURL, urlBudget: htmlURLBudget}
 	tokens := html.NewTokenizer(bytes.NewReader(data))
-	offset := 0
 	for {
 		kind := tokens.Next()
-		raw := tokens.Raw()
-		start := offset
-		offset += len(raw)
 		switch kind {
 		case html.TextToken:
-			if c.skipped == atom.Script {
-				// HTML5 script escaping can keep the first closing tag in a text token.
-				if end := htmlScriptEnd(raw); end > 0 {
-					c.endTag(atom.Script)
-					offset = start + end
-					tokens = html.NewTokenizer(bytes.NewReader(data[offset:]))
-				}
-			} else {
-				c.text(raw)
-			}
+			c.text(tokens.Text())
 		case html.StartTagToken, html.SelfClosingTagToken:
 			name, hasAttrs := tokens.TagName()
-			tag := atom.Lookup(name)
-			if tag == atom.Plaintext {
-				tokens.NextIsNotRawText()
-			}
-			c.startTag(tag, kind == html.SelfClosingTagToken, tokens, raw, hasAttrs)
+			c.startTag(atom.Lookup(name), kind == html.SelfClosingTagToken, tokens, hasAttrs)
 		case html.EndTagToken:
 			name, _ := tokens.TagName()
 			c.endTag(atom.Lookup(name))
-		case html.CommentToken:
-			if bytes.HasPrefix(raw, []byte("</")) {
-				c.text(raw)
-			} else if end := htmlCommentEnd(data[start:]); end > 0 && end != len(raw) {
-				offset = start + end
-				tokens = html.NewTokenizer(bytes.NewReader(data[offset:]))
-			}
 		case html.ErrorToken:
 			if c.preDepth != 0 {
 				c.flushPre()
@@ -118,53 +64,6 @@ func htmlToMarkdown(data []byte, pageURL string) (title, text string) {
 			return collapseHTMLSpace(c.title.String()), strings.Trim(string(c.out), " \t\r\n")
 		}
 	}
-}
-
-func htmlCommentEnd(data []byte) int {
-	start, closer := 0, ""
-	switch {
-	case bytes.HasPrefix(data, []byte("<!-->")):
-		return 5
-	case bytes.HasPrefix(data, []byte("<!--->")):
-		return 6
-	case bytes.HasPrefix(data, []byte("<!--")):
-		start, closer = 4, "-->"
-	case bytes.HasPrefix(data, []byte("<![CDATA[")):
-		start, closer = 9, "]]>"
-	default:
-		return 0
-	}
-	if end := bytes.Index(data[start:], []byte(closer)); end >= 0 {
-		return start + end + len(closer)
-	}
-	return len(data)
-}
-
-func htmlScriptEnd(text []byte) int {
-	const close = "</script"
-	for offset := 0; offset < len(text); {
-		at := bytes.Index(text[offset:], []byte("</"))
-		if at < 0 {
-			return 0
-		}
-		offset += at + 2
-		start := offset - 2
-		after := start + len(close)
-		if after > len(text) || !bytes.EqualFold(text[start:after], []byte(close)) {
-			continue
-		}
-		if after < len(text) {
-			ch := text[after]
-			if ch >= '0' && ch <= '9' || ch|32 >= 'a' && ch|32 <= 'z' || strings.ContainsRune("-:_.", rune(ch)) {
-				continue
-			}
-			if end := bytes.IndexByte(text[after:], '>'); end >= 0 {
-				return after + end + 1
-			}
-		}
-		return len(text)
-	}
-	return 0
 }
 
 type htmlBreak uint8
@@ -231,7 +130,7 @@ func skippedHTMLTag(tag atom.Atom) (skip, rawText bool) {
 	return false, false
 }
 
-func (c *htmlMarkdown) startTag(tag atom.Atom, selfClosing bool, tokens *html.Tokenizer, raw []byte, hasAttrs bool) {
+func (c *htmlMarkdown) startTag(tag atom.Atom, selfClosing bool, tokens *html.Tokenizer, hasAttrs bool) {
 	if c.skipped != 0 {
 		if tag == c.skipped && !selfClosing {
 			c.skippedDepth++
@@ -260,7 +159,7 @@ func (c *htmlMarkdown) startTag(tag atom.Atom, selfClosing bool, tokens *html.To
 			c.pre = append(c.pre, '\n')
 		case atom.Code:
 			if c.preLang == "" {
-				c.preLang = htmlCodeLanguage(readHTMLAttrs(tokens, raw, hasAttrs)["class"])
+				c.preLang = htmlCodeLanguage(readHTMLAttrs(tokens, hasAttrs)["class"])
 			}
 		}
 		return
@@ -297,7 +196,7 @@ func (c *htmlMarkdown) startTag(tag atom.Atom, selfClosing bool, tokens *html.To
 		c.requestBreak(htmlParagraph)
 	case atom.Ul, atom.Ol, atom.Menu:
 		c.listBreak()
-		start := htmlListStart(readHTMLAttrs(tokens, raw, hasAttrs)["start"])
+		start := htmlListStart(readHTMLAttrs(tokens, hasAttrs)["start"])
 		c.lists = append(c.lists, htmlList{ordered: tag == atom.Ol, next: start, indent: c.indent(), itemCol: -1})
 	case atom.Li:
 		c.startItem()
@@ -305,15 +204,15 @@ func (c *htmlMarkdown) startTag(tag atom.Atom, selfClosing bool, tokens *html.To
 		c.requestBreak(htmlParagraph)
 		c.preDepth = 1
 		c.pre = c.pre[:0]
-		c.preLang = htmlCodeLanguage(readHTMLAttrs(tokens, raw, hasAttrs)["class"])
+		c.preLang = htmlCodeLanguage(readHTMLAttrs(tokens, hasAttrs)["class"])
 	case atom.A:
 		c.closeLink()
-		c.link = resolveHTMLURL(c.pageURL, readHTMLAttrs(tokens, raw, hasAttrs)["href"], &c.urlBudget)
+		c.link = resolveHTMLURL(c.pageURL, readHTMLAttrs(tokens, hasAttrs)["href"], &c.urlBudget)
 		if c.link != "" {
 			c.opens = append(c.opens, "[")
 		}
 	case atom.Img:
-		c.image(readHTMLAttrs(tokens, raw, hasAttrs))
+		c.image(readHTMLAttrs(tokens, hasAttrs))
 	case atom.Table:
 		c.tableDepth++
 		if c.tableDepth == 1 {
@@ -427,17 +326,9 @@ func (c *htmlMarkdown) endTag(tag atom.Atom) {
 	}
 }
 
-func readHTMLAttrs(tokens *html.Tokenizer, raw []byte, hasAttrs bool) map[string]string {
+func readHTMLAttrs(tokens *html.Tokenizer, hasAttrs bool) map[string]string {
 	if !hasAttrs {
 		return nil
-	}
-	if bytes.IndexByte(raw, '&') >= 0 {
-		// Decode the same character references in attributes and text.
-		var normalized bytes.Buffer
-		writeHTMLReferences(&normalized, raw)
-		tokens = html.NewTokenizer(&normalized)
-		tokens.Next()
-		_, hasAttrs = tokens.TagName()
 	}
 	attrs := make(map[string]string)
 	for hasAttrs {
@@ -484,7 +375,7 @@ func (c *htmlMarkdown) text(raw []byte) {
 	if c.skipped != 0 && (c.skipped != atom.Title || c.hasTitle) {
 		return
 	}
-	text := decodeHTMLReferences(raw)
+	text := string(raw)
 	if c.skipped == atom.Title {
 		c.title.WriteString(text)
 		return
@@ -561,20 +452,11 @@ func (c *htmlMarkdown) currentList() *htmlList {
 }
 
 func htmlListStart(start string) uint64 {
-	start = strings.Trim(start, " ")
-	value := start
-	negative := strings.HasPrefix(start, "-")
-	if negative || strings.HasPrefix(start, "+") {
-		value = start[1:]
-	}
-	if strings.HasPrefix(value, "_") || strings.HasSuffix(value, "_") {
+	n, err := strconv.ParseInt(strings.Trim(start, htmlSpace), 10, 64)
+	if err != nil || n < 0 {
 		return 1
 	}
-	n, err := strconv.ParseUint(strings.ReplaceAll(value, "_", ""), 10, 64)
-	if err != nil || negative && n != 0 {
-		return 1
-	}
-	return n
+	return uint64(n)
 }
 
 func (c *htmlMarkdown) listBreak() {
@@ -783,101 +665,6 @@ func (c *htmlMarkdown) flushPre() {
 	c.linePrefix()
 	c.out = append(c.out, fence...)
 	c.requestBreak(htmlParagraph)
-}
-
-func decodeHTMLReferences(source []byte) string {
-	if bytes.IndexByte(source, '&') < 0 {
-		return string(source)
-	}
-	var normalized bytes.Buffer
-	writeHTMLReferences(&normalized, source)
-	return stdhtml.UnescapeString(normalized.String())
-}
-
-func writeHTMLReferences(out *bytes.Buffer, source []byte) {
-	for {
-		amp := bytes.IndexByte(source, '&')
-		if amp < 0 {
-			out.Write(source)
-			return
-		}
-		out.Write(source[:amp])
-		source = source[amp:]
-		if len(source) < 2 {
-			out.WriteByte('&')
-			return
-		}
-		if source[1] == '#' {
-			n := writeHTMLNumericReference(out, source)
-			source = source[n:]
-			continue
-		}
-		end := 1
-		for end < len(source) && end <= 32 {
-			c := source[end]
-			if !(c >= '0' && c <= '9' || c|32 >= 'a' && c|32 <= 'z') {
-				break
-			}
-			end++
-		}
-		name := string(source[1:end])
-		if name == "" {
-			out.WriteByte('&')
-			source = source[1:]
-			continue
-		}
-		hasSemicolon := end < len(source) && source[end] == ';'
-		query := end < len(source) && source[end] == '='
-		legacy := false
-		switch name {
-		case "amp", "lt", "gt", "quot", "nbsp", "copy", "reg":
-			legacy = true
-		}
-		if hasSemicolon && htmlReferenceNames[name] || !query && legacy {
-			out.Write(source[:end])
-			out.WriteByte(';')
-			if hasSemicolon {
-				end++
-			}
-			source = source[end:]
-		} else {
-			out.WriteString("&amp;")
-			source = source[1:]
-		}
-	}
-}
-
-func writeHTMLNumericReference(out *bytes.Buffer, source []byte) int {
-	start, radix := 2, 10
-	if len(source) > start && source[start]|32 == 'x' {
-		start++
-		radix = 16
-	}
-	end := start
-	for end < len(source) {
-		c := source[end]
-		if !(c >= '0' && c <= '9' || radix == 16 && c|32 >= 'a' && c|32 <= 'f') {
-			break
-		}
-		end++
-	}
-	if end == start {
-		out.WriteString("&amp;")
-		return 1
-	}
-	n, _ := strconv.ParseUint(string(source[start:end]), radix, 32)
-	if end < len(source) && source[end] == ';' {
-		end++
-	}
-	// Ada treats undefined Windows-1252 bytes as replacement characters.
-	switch {
-	case n > 0x10ffff, n == 0x81, n == 0x8d, n == 0x8f, n == 0x90, n == 0x9d:
-		n = 0xfffd
-	}
-	out.WriteString("&#")
-	out.WriteString(strconv.FormatUint(n, 10))
-	out.WriteByte(';')
-	return end
 }
 
 func collapseHTMLSpace(s string) string {

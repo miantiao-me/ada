@@ -3,6 +3,7 @@ package ada
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
@@ -200,7 +201,7 @@ func Attachment(cwd, path string) (wire.Block, error) {
 	}
 	name := localAttachmentPath(cwd, path)
 	if info.IsDir() {
-		r := environment(nil).readPath(cwd, path, path, 0, 0)
+		r := environment(nil).readPath(cwd, path, path)
 		if r.IsError {
 			return wire.Block{}, os.ErrPermission
 		}
@@ -228,7 +229,7 @@ func Attachment(cwd, path string) (wire.Block, error) {
 		return binaryAttachment(name, kind, int64(len(b))), nil
 	}
 	if len(b) <= maxAttachedText && attachmentText(b) {
-		r := environment(nil).readPath(cwd, path, path, 0, 0)
+		r := (Scope{}).readFilePage(context.Background(), bytes.NewReader(b), int64(len(b)), path, 0, 0, maxToolOutput)
 		if r.IsError {
 			return wire.Block{}, errors.New(r.Content)
 		}

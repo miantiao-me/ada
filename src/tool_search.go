@@ -30,7 +30,7 @@ func (k *Kernel) discoverable(s Scope, name string) bool {
 	if !s.canOfferTool(name) {
 		return false
 	}
-	if official().byName[name].Access.Writes || strings.HasPrefix(name, "mcp__") || s.host != nil && s.host.defs[name].Name != "" {
+	if official().byName[name].Access.Writes || strings.HasPrefix(name, "mcp__") || s.host.lookup(name) != nil {
 		return s.permissionMode() != "read-only"
 	}
 	switch name {
@@ -93,7 +93,7 @@ func (k *Kernel) searchTools(ctx context.Context, s Scope, input wire.Object) To
 		available = append(available, official().eager...)
 		if s.host != nil {
 			for _, t := range s.host.defs {
-				available = append(available, t)
+				available = append(available, t.Tool)
 			}
 		}
 	}

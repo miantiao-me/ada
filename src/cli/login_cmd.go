@@ -46,9 +46,12 @@ func (e subscriptionArgumentError) Error() string { return string(e) }
 
 var replLoginUsage = "usage: /login " + subscriptionOptions
 
-func replLoginProvider(model, arg string) string {
+func replLoginProvider(cfg ada.Config, arg string) string {
 	if arg == "" {
-		arg, _ = ada.SplitModel(model)
+		arg, _ = ada.SplitModel(cfg.Model)
+	}
+	if cfg.ExternalProvider(arg) {
+		return arg
 	}
 	return ada.SubscriptionID(arg)
 }
@@ -230,20 +233,14 @@ func replSubscription(ctx context.Context, cfg ada.Config, cmd, arg string, out 
 		return subscriptionCommand(ctx, cfg, options{command: cmd, args: strings.Fields(arg)}, out, loginInput{})
 	}
 	current, _ := ada.SplitModel(cfg.Model)
-	if cfg.ExternalProvider(cmp.Or(arg, current)) {
-		return cfg.ProviderAccount(ctx, cmp.Or(arg, current), cmd, "", out)
+	if provider := cmp.Or(arg, current); cfg.ExternalProvider(provider) {
+		return cfg.ProviderAccount(ctx, provider, cmd, "", out)
 	}
-	switch cmd {
-	case "usage":
-		if arg == "" {
-			return ada.PrintSubscriptionUsage(ctx, cfg, "", false, bestEffortOutput{out})
-		}
-		if ada.SubscriptionID(arg) == "" {
-			return subscriptionArgumentError("usage: /usage [" + subscriptionOptions + "]")
-		}
-		return subscriptionCommand(ctx, cfg, options{command: cmd, args: []string{arg}}, out, loginInput{})
+	provider := ada.SubscriptionID(arg)
+	if arg != "" && provider == "" {
+		return subscriptionArgumentError("usage: /usage [" + subscriptionOptions + "]")
 	}
-	return nil
+	return ada.PrintSubscriptionUsage(ctx, cfg, provider, false, bestEffortOutput{out})
 }
 
 func subscriptionCommand(ctx context.Context, cfg ada.Config, opt options, out io.Writer, in loginInput) error {
@@ -258,11 +255,12 @@ func subscriptionCommand(ctx context.Context, cfg ada.Config, opt options, out i
 	}
 	if len(opt.args) > 0 {
 		arg := opt.args[0]
+		subscription := ada.SubscriptionID(arg)
 		switch {
 		case cfg.ExternalProvider(arg):
 			provider = arg
-		case ada.SubscriptionID(arg) != "":
-			provider = ada.SubscriptionID(arg)
+		case subscription != "":
+			provider = subscription
 		case cmd == "logout":
 			if _, known := ada.ProviderStatus(cfg, arg); !known {
 				return subscriptionArgumentError(fmt.Sprintf("unknown provider %q", arg))

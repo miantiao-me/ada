@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/danieljoos/wincred"
+	"github.com/miantiao-me/ada/src/plane"
 	"github.com/miantiao-me/ada/src/wire"
 	"github.com/zalando/go-keyring"
 )
@@ -477,38 +478,7 @@ func (env environment) redact(s string) string {
 }
 
 func secretEnv(name, value string) bool {
-	k := strings.ToUpper(name)
-	for _, marker := range [...]string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "COOKIE", "SESSION"} {
-		if strings.Contains(k, marker) {
-			return true
-		}
-	}
-	return k == "GITHUB_PAT" || k == "SSH_AGENT_PID" || looksLikeSecret(value)
-}
-
-func looksLikeSecret(value string) bool {
-	if len(value) >= 16 {
-		for _, prefix := range [...]string{"sk-", "sk_", "ghp_", "gho_", "ghs_", "github_pat_", "xox", "AKIA", "glpat-", "AIza", "eyJ"} {
-			if strings.HasPrefix(value, prefix) {
-				return true
-			}
-		}
-	}
-	if len(value) < 32 || strings.ContainsAny(value, " /\\") {
-		return false
-	}
-	var lower, upper, digit bool
-	for _, char := range value {
-		switch {
-		case 'a' <= char && char <= 'z':
-			lower = true
-		case 'A' <= char && char <= 'Z':
-			upper = true
-		case '0' <= char && char <= '9':
-			digit = true
-		}
-	}
-	return lower && upper && digit
+	return strings.EqualFold(name, "GITHUB_PAT") || strings.EqualFold(name, "SSH_AGENT_PID") || plane.LooksLikeSecret(name, value)
 }
 
 func (env environment) clean() []string {

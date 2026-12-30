@@ -362,20 +362,21 @@ func TestDuckDuckGoResults(t *testing.T) {
 
 func TestDuckDuckGoPreservesSourceFragments(t *testing.T) {
 	page := `<a class="result__a" href="//duckduckgo.com/l/?uddg=">Empty redirect</a>
-<a class="link result__a" href="https://example.org/decorated">Other link</a>
-<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F100%25-off">Read <b>&ampx</b> &amp;NoBreak;</a>
+<A class='link result__a' href='https://example.org/?notuddg=1&copy=2&amp;x=3'>Other link</A>
+<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%ZZ">Bad escape</a>
+<a class="result__snippet">Must not leak into a different hit</a>
+<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F100%25-off">Read <b>&ampx</b> &amp;copy;</a>
 <a class="result__snippet" href="/snippet">before <i>detail<p>after &amp;copy=2</a>
 <a class="result__a" href="https://example.org/incomplete">Incomplete`
 	hits, err := searchProviders.values["duckduckgo"].HTML.hits(strings.NewReader(page))
-	want := webHit{
-		title:   "Read &ampx &NoBreak;",
-		link:    "https://example.org/100%-off",
-		snippet: "before _detail  after &copy=2",
+	want := []webHit{
+		{title: "Other link", link: "https://example.org/?notuddg=1&copy=2&x=3"},
+		{title: "Read &x &copy;", link: "https://example.org/100%-off", snippet: "before _detail  after &copy=2"},
 	}
-	if err != nil || len(hits) != 1 || hits[0] != want {
+	if err != nil || !slices.Equal(hits, want) {
 		t.Fatalf("hits=%+v err=%v, want %+v", hits, err, want)
 	}
-	if host := searchResultHost(hits[0].link); host != "example.org" {
+	if host := searchResultHost(hits[1].link); host != "example.org" {
 		t.Fatalf("host=%q, want example.org", host)
 	}
 }

@@ -61,6 +61,7 @@ func TestGrepMatchesPatternsAndLineCounts(t *testing.T) {
 		{"backreference", wire.Object{"pattern": "(foo)\\1"}, "invalid regular expression at offset 5: backreferences are not supported", true},
 		{"Unicode property", wire.Object{"pattern": "\\pL+"}, "invalid regular expression at offset 0: Unicode property classes are not supported", true},
 		{"CRLF line end", wire.Object{"pattern": "needle$", "path": "crlf.txt", "output_mode": "content"}, "No matches found", false},
+		{"multiline anchors use the original line start", wire.Object{"pattern": `n|^eedle|^ot|\r\n`, "path": "crlf.txt", "output_mode": "count", "multiline": true}, "crlf.txt:4\n[4 matching lines in 1 files]\n", false},
 		{"empty match after a nonempty match", wire.Object{"pattern": ".*", "path": "line.txt", "output_mode": "count", "multiline": true}, "line.txt:2\n[2 matching lines in 1 files]\n", false},
 		{"empty matches at byte offsets", wire.Object{"pattern": "x*", "path": "utf8.txt", "output_mode": "count", "multiline": true}, "utf8.txt:3\n[3 matching lines in 1 files]\n", false},
 		{"invalid head limit uses default", wire.Object{"pattern": "needle", "path": "words.txt", "head_limit": "invalid", "output_mode": "content"}, "words.txt:1:a needle here\nwords.txt:2:xneedle needlex\n", false},

@@ -46,7 +46,7 @@ func compileSearchRegex(pattern string, insensitive, multiline bool) (*searchReg
 	domains := make(map[*syntax.Regexp]bool)
 	searchClassDomains(tree, domains)
 	m := &searchRegex{}
-	if !p.directional && (!multiline || !searchCanMatchEmpty(tree)) {
+	if !p.directional {
 		// The regular expression is already valid and within Ada's program
 		// limit. regexp.Compile can still reject counts over its own limit.
 		m.plain, _ = regexp.Compile(tree.String())
@@ -75,32 +75,6 @@ func compileSearchRegex(pattern string, insensitive, multiline bool) (*searchReg
 		m.queue[i].seen = make([]bool, len(prog.Inst))
 	}
 	return m, nil
-}
-
-func searchCanMatchEmpty(tree *syntax.Regexp) bool {
-	switch tree.Op {
-	case syntax.OpEmptyMatch, syntax.OpBeginLine, syntax.OpEndLine, syntax.OpBeginText, syntax.OpEndText,
-		syntax.OpWordBoundary, syntax.OpNoWordBoundary, syntax.OpStar, syntax.OpQuest:
-		return true
-	case syntax.OpPlus, syntax.OpCapture:
-		return searchCanMatchEmpty(tree.Sub[0])
-	case syntax.OpRepeat:
-		return tree.Min == 0 || searchCanMatchEmpty(tree.Sub[0])
-	case syntax.OpConcat:
-		for _, part := range tree.Sub {
-			if !searchCanMatchEmpty(part) {
-				return false
-			}
-		}
-		return true
-	case syntax.OpAlternate:
-		for _, part := range tree.Sub {
-			if searchCanMatchEmpty(part) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func patternError(pos int, message string) error {
@@ -565,13 +539,8 @@ func (m *searchRegex) match(data string) bool {
 	return found
 }
 
+// Stream matches so memory usage does not grow with the number of hits.
 func (m *searchRegex) eachMatch(data string, visit func(first, last int)) {
-	if m.plain != nil && utf8.ValidString(data) {
-		for _, loc := range m.plain.FindAllStringIndex(data, -1) {
-			visit(loc[0], loc[1])
-		}
-		return
-	}
 	for pos := 0; pos <= len(data); {
 		first, last, found := m.find(data, pos, false)
 		if !found {

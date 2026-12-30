@@ -103,7 +103,7 @@ func TestShellKeepsOutputFromAnInheritedPipe(t *testing.T) {
 		if started.IsError {
 			t.Fatalf("start background command: %+v", started)
 		}
-		result := k.background(ctx, scope, "bash_output", wire.Object{"id": "sh_1", "wait": true})
+		result := k.waitForShellOutput(ctx, scope, "sh_1")
 		if want := output + "[sh_1 exited with code 0]"; result.IsError || result.Content != want {
 			t.Fatalf("background result: %+v, want %q", result, want)
 		}
@@ -147,12 +147,12 @@ func TestIndependentReportUsesItsOwnBackgroundShells(t *testing.T) {
 		if started.IsError {
 			t.Fatalf("start %s: %+v", tc.id, started)
 		}
-		for _, tool := range []string{"bash_output", "bash_kill"} {
-			if result := k.background(ctx, tc.other, tool, wire.Object{"id": tc.id}); !result.IsError || !strings.HasPrefix(result.Content, "no background shell ") {
-				t.Fatalf("%s exposed %s to %s: %+v", tool, tc.id, tc.other.Session.ID, result)
+		for _, op := range []string{"process.poll", "process.stop"} {
+			if result := k.background(ctx, tc.other, op, wire.Object{"id": tc.id}); !result.IsError || !strings.HasPrefix(result.Content, "no background shell ") {
+				t.Fatalf("%s exposed %s to %s: %+v", op, tc.id, tc.other.Session.ID, result)
 			}
 		}
-		result := k.background(ctx, tc.owner, "bash_output", wire.Object{"id": tc.id, "wait": true})
+		result := k.waitForShellOutput(ctx, tc.owner, tc.id)
 		if result.IsError || !strings.HasPrefix(result.Content, tc.output+"\n") {
 			t.Fatalf("read %s in its own session: %+v", tc.id, result)
 		}
@@ -261,7 +261,7 @@ func TestShellToolDeadlines(t *testing.T) {
 	wait, stop := context.WithTimeout(t.Context(), 4*time.Second)
 	defer stop()
 	poll := func(id string) ToolResult {
-		return k.background(wait, s, "bash_output", wire.Object{"id": id, "wait": true})
+		return k.waitForShellOutput(wait, s, id)
 	}
 	if got = poll("sh_1"); !strings.Contains(got.Content, "timed out") || strings.Contains(got.Content, "late") {
 		t.Errorf("explicit background deadline: %+v", got)

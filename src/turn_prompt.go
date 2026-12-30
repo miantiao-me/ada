@@ -181,7 +181,7 @@ func (k *Kernel) tools(ctx context.Context, s Scope) []wire.Tool {
 	if s.host != nil {
 		for name, t := range s.host.defs {
 			if s.toolAllowed(name) {
-				eager[name] = t
+				eager[name] = t.Tool
 			}
 		}
 	}

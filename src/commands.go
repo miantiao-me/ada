@@ -101,7 +101,7 @@ func (s Scope) loadFileCommands(emit func(Update)) []Command {
 			}
 			name := strings.ReplaceAll(strings.TrimSuffix(rel, ".md"), "/", ":")
 			if !plane.ValidCommandName(name) || name == compactCommand.Name {
-				report(path, fmt.Sprintf("invalid or reserved name %s (use [a-z0-9_-], subfolders give dir:name)", quotePromptName(name)))
+				report(path, fmt.Sprintf("invalid or reserved name %q (use [a-z0-9_-], subfolders give dir:name)", name))
 				return nil
 			}
 			meta, body, err := frontmatter(string(data))

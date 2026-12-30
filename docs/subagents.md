@@ -34,7 +34,7 @@ The body gives the agent instructions.
 | --- | --- | --- |
 | `name` | File name | Up to 64 characters from `a-z`, `0-9`, `_` and `-` |
 | `description` | Required | When to use the agent |
-| `tools` | Parent tools | Accepts `*` globs. `[]` disables tools |
+| `tools` | Parent tools | Use a YAML list such as `[read, '*_lookup']`. Quote patterns starting with `*`. `[]` disables tools |
 | `mode` | `inherit` | Permission ceiling |
 | `model`, `effort` | `inherit` | Model and reasoning level |
 | `max_steps` | `50` | Step budget |

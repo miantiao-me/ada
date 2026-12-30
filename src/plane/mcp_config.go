@@ -113,16 +113,18 @@ func (c *OAuthConfig) UnmarshalJSON(data []byte) error {
 }
 
 func looksLikeCredential(name, value string) bool {
+	value = strings.TrimSpace(value)
+	scheme, _, ok := strings.Cut(value, " ")
+	return ok && (strings.EqualFold(scheme, "bearer") || strings.EqualFold(scheme, "basic")) || LooksLikeSecret(name, value)
+}
+
+// LooksLikeSecret checks environment entries and literal MCP settings.
+func LooksLikeSecret(name, value string) bool {
 	key := strings.ToUpper(name)
 	for _, s := range []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "COOKIE", "SESSION"} {
 		if strings.Contains(key, s) {
 			return true
 		}
-	}
-	value = strings.TrimSpace(value)
-	lowerValue := strings.ToLower(value)
-	if strings.HasPrefix(lowerValue, "bearer ") || strings.HasPrefix(lowerValue, "basic ") {
-		return true
 	}
 	if len(value) >= 16 {
 		for _, p := range []string{"sk-", "sk_", "ghp_", "gho_", "ghs_", "github_pat_", "xox", "AKIA", "glpat-", "AIza", "eyJ"} {

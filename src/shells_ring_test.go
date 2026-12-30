@@ -61,10 +61,10 @@ func TestBackgroundOutputRingRetainsUnreadJob(t *testing.T) {
 		t.Fatalf("status = %q, %v", status.String(), err)
 	}
 	in := wire.Object{"id": "sh_1", "filter": "^match$"}
-	if got := k.background(t.Context(), Scope{Session: Session{ID: "other"}}, "bash_output", in); !got.IsError {
+	if got := k.background(t.Context(), Scope{Session: Session{ID: "other"}}, "process.poll", in); !got.IsError {
 		t.Fatal("another session could read this job")
 	}
-	got := k.background(t.Context(), Scope{Session: Session{ID: job.owner}}, "bash_output", in)
+	got := k.background(t.Context(), Scope{Session: Session{ID: job.owner}}, "process.poll", in)
 	if got.IsError || got.Content != "[7 earlier bytes were dropped (buffer full)]\nmatch\n[sh_1 exited with code 0]" {
 		t.Fatalf("poll = %d bytes, error = %v", len(got.Content), got.IsError)
 	}

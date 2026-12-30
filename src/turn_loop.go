@@ -461,11 +461,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 			s.Update(Update{Kind: "notice", Text: "Interrupted by new input"})
 			return again, nil
 		}
-		for overflow(err) {
-			state := recoveryState{attempts: compaction.overflows, cancelled: ctx.Err() != nil}
-			if state.next(contextExceeded) != compactRequest {
-				break
-			}
+		for overflow(err) && canRetry(ctx, compaction.overflows, maxContextOverflows) {
 			yieldReport()
 			scope.releaseModelResponse()
 			compaction.overflows++
@@ -538,8 +534,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 			if err := k.recordSkippedCalls(ctx, s, calls, res.InvalidInputs, reason); err != nil {
 				return finish, err
 			}
-			state := recoveryState{attempts: output.clipped, cancelled: ctx.Err() != nil}
-			retry := budget.finalReason == "" && (len(calls) > 0 || step+1 < budget.maxSteps) && state.next(outputClipped) == continueOutput
+			retry := budget.finalReason == "" && (len(calls) > 0 || step+1 < budget.maxSteps) && canRetry(ctx, output.clipped, maxOutputCutoffs)
 			if cutOff && (retry || len(calls) > 0) {
 				if err := k.addTurnNote(ctx, s.Session.ID, continuationNote); err != nil {
 					return finish, err
@@ -561,8 +556,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 			if r.Stop != "end_turn" || step+1 >= budget.maxSteps && schema == nil {
 				return finish, nil
 			}
-			state := recoveryState{attempts: emptyRetries, cancelled: ctx.Err() != nil}
-			if !hasText && state.next(emptyReply) == nudgeEmpty {
+			if !hasText && canRetry(ctx, emptyRetries, maxEmptyRetries) {
 				emptyRetries++
 				s.Update(Update{Kind: "notice", Text: "the model returned an empty response; asking it to continue"})
 				if err := k.addTurnNote(ctx, s.Session.ID, "Your last response was empty. Continue with the task, or give your final answer."); err != nil {

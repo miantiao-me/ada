@@ -205,8 +205,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 					unsubscribe = k.SubscribeNotices(notice)
 					k.AttachSession(id)
 				}
-				k.ResumeModel(cmdCtx, id, &k.Config)
-				k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
+				resumeSessionModel(cmdCtx, k, id)
 				printResumed(output, session, k)
 			case "/new":
 				if err = refreshDefaults(k.CWD); err != nil {
@@ -454,11 +453,7 @@ func (in loginInput) lineCommand(ctx context.Context, k *ada.Kernel, id *string,
 		}
 		return true, replSubscription(ctx, k.Config, strings.TrimPrefix(command, "/"), first, out)
 	default:
-		handled, err := sessionCommand(ctx, k, id, command, arg, out)
-		if (command == "/fork" || command == "/clone") && err == nil {
-			k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
-		}
-		return handled, err
+		return sessionCommand(ctx, k, id, command, arg, out)
 	}
 	return true, nil
 }
@@ -557,13 +552,7 @@ func lineModelConfig(cfg ada.Config) ada.Config {
 }
 
 func (in loginInput) lineSignIn(ctx context.Context, k *ada.Kernel, cfg ada.Config, arg string, out io.Writer) error {
-	provider := replLoginProvider(cfg.Model, arg)
-	if arg == "" {
-		arg, _ = ada.SplitModel(cfg.Model)
-	}
-	if cfg.ExternalProvider(arg) {
-		provider = arg
-	}
+	provider := replLoginProvider(cfg, arg)
 	if provider == "" {
 		return errors.New(replLoginUsage)
 	}
@@ -996,7 +985,7 @@ func sessionCommand(ctx context.Context, k *ada.Kernel, id *string, command, arg
 			return true, err
 		}
 		*id = next.ID
-		k.ResumeModel(ctx, next.ID, &k.Config)
+		resumeSessionModel(ctx, k, next.ID)
 		fmt.Fprintln(out, "switched to", next.ID)
 		return true, nil
 	case "/tree":

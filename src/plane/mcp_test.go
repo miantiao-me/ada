@@ -14,6 +14,16 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func TestMCPConfigRejectsPlaintextCredentials(t *testing.T) {
+	for _, value := range []string{" bAsIc abc ", "Bearer abc", " sk-0123456789abcdef ", "fixtureCredential-0123456789-LongValue"} {
+		var config ServerConfig
+		data := `{"url":"https://example.test/mcp","headers":{"X-Fixture":"` + value + `"}}`
+		if err := json.Unmarshal([]byte(data), &config); err == nil || !strings.Contains(err.Error(), "plaintext credential") {
+			t.Errorf("header %q, error = %v", value, err)
+		}
+	}
+}
+
 func TestMCPConfigOAuthRedirectPort(t *testing.T) {
 	for _, tc := range []struct {
 		value   string

@@ -23,16 +23,15 @@ func TestFrontmatterYAMLCommandsAndSkills(t *testing.T) {
 	}
 }
 
-func TestFrontmatterLiteralValues(t *testing.T) {
+func TestFrontmatterYAMLValues(t *testing.T) {
 	for _, tc := range []struct{ field, want string }{
-		{"first\ndescription: second", "first"},
-		{`"one\ntwo"`, `one\ntwo`},
-		{`'it''s'`, `it''s`},
-		{"Review # notes", "Review # notes"},
-		{"[a, b]", "[a, b]"},
-		{"任务: 检查", "任务: 检查"},
-		{">\n  one\n    two", "one two "},
-		{"|\n  one\n\n  two", "one\n\ntwo\n"},
+		{`"one\ntwo"`, "one\ntwo"},
+		{`'it''s'`, "it's"},
+		{"Review # notes", "Review"},
+		{"'Review # notes'", "Review # notes"},
+		{"'任务: 检查'", "任务: 检查"},
+		{">\n  one\n    two", "one\n  two"},
+		{"|\n  one\n\n  two", "one\n\ntwo"},
 	} {
 		meta, body, err := frontmatter("---\ndescription: " + tc.field + "\n---\nBody")
 		if err != nil || meta["description"] != tc.want || body != "Body" {
@@ -41,22 +40,18 @@ func TestFrontmatterLiteralValues(t *testing.T) {
 	}
 }
 
-func TestFrontmatterKeepsFieldsAfterYAMLEnd(t *testing.T) {
-	meta, body, err := frontmatter("---\ndescription: Review changes\n...\nmodel: custom-model\nargument-hint: [file]\n---\nReview $1.")
-	if err != nil || meta["description"] != "Review changes" || meta["model"] != "custom-model" || meta["argument-hint"] != "[file]" || body != "Review $1." {
-		t.Fatalf("fields after document end = %v, %q, %v", meta, body, err)
+func TestFrontmatterRejectsAmbiguousFields(t *testing.T) {
+	for _, header := range []string{"description: 任务: 检查", "model: [a, b]", "model: a\nmodel: b", "description: Review\n...\nmodel: custom-model"} {
+		if _, _, err := frontmatter("---\n" + header + "\n---\nBody"); err == nil {
+			t.Errorf("accepted %q", header)
+		}
 	}
 }
 
-func TestFrontmatterPartialBOM(t *testing.T) {
-	for _, prefix := range []string{"\xef", " \xbb\t\xbf\xef\r\n"} {
-		meta, body, err := frontmatter(prefix + "---\r\ndescription: Review a file\r\n---\r\nReview $1.\r\n")
-		if err != nil || meta["description"] != "Review a file" || body != "Review $1." {
-			t.Errorf("parse after prefix %q = %v, %q, %v", prefix, meta, body, err)
+func TestFrontmatterRequiresFenceLine(t *testing.T) {
+	for _, text := range []string{"---heading", "----\nBody", "\xef---\nBody"} {
+		if meta, body, err := frontmatter(text); err != nil || len(meta) != 0 || body != text {
+			t.Errorf("parse %q = %v, %q, %v", text, meta, body, err)
 		}
-	}
-	meta, body, err := frontmatter(" \t\xefPlain Markdown.\r\n")
-	if err != nil || len(meta) != 0 || body != "\xefPlain Markdown." {
-		t.Errorf("parse plain file = %v, %q, %v", meta, body, err)
 	}
 }

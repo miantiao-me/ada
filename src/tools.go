@@ -142,11 +142,12 @@ func withToolTimeout(ctx context.Context, operation string, ms int) (context.Con
 func (k *Kernel) dispatch(ctx context.Context, s Scope, b wire.Block) ToolResult {
 	a := b.Input
 	pluginScope := s.withPluginSnapshot()
-	if s.host != nil && s.host.defs[b.Name].Name != "" {
-		if err := checkOutput(s.host.validators[b.Name], wire.JSON(a)); err != nil {
+	if tool := s.host.lookup(b.Name); tool != nil {
+		input := wire.JSON(a)
+		if err := checkOutput(tool.validator, input); err != nil {
 			return toolRejected("invalid host tool input: " + err.Error())
 		}
-		if err := k.authorize(ctx, s, b.Name, wire.JSON(a), "", "", true); err != nil {
+		if err := k.authorize(ctx, s, b.Name, input, "", "", true); err != nil {
 			return failure(err)
 		}
 		ctx, cancel := withToolTimeout(ctx, "host tool", s.Config.HostToolTimeout)
@@ -208,7 +209,7 @@ func (k *Kernel) hostOperation(ctx context.Context, s Scope, b wire.Block, op st
 	case "fs.list", "fs.search":
 		path, err := s.Config.env.resolvePath(s.Session.CWD, p)
 		if err != nil {
-			return searchError(b.Name, a, err)
+			return searchError(a, err)
 		}
 		if err = k.authorize(ctx, s, b.Name, p, path, "", false); err != nil {
 			return failure(err)
@@ -237,7 +238,7 @@ func (k *Kernel) hostOperation(ctx context.Context, s Scope, b wire.Block, op st
 		if err := k.authorizeMeta(ctx, s, b.Name, wire.Str(a["id"])); err != nil {
 			return failure(err)
 		}
-		return k.background(ctx, s, b.Name, a)
+		return k.background(ctx, s, op, a)
 	case "http.document":
 		return k.webFetch(ctx, s, a)
 	case "http.search":
@@ -247,11 +248,7 @@ func (k *Kernel) hostOperation(ctx context.Context, s Scope, b wire.Block, op st
 		if err := k.authorizeMeta(ctx, s, b.Name, server+" "+uri); err != nil {
 			return failure(err)
 		}
-		result, err := k.readMCPResource(ctx, s, server, uri)
-		if err != nil {
-			return failure(err)
-		}
-		return result
+		return k.readMCPResource(ctx, s, server, uri)
 	case "mcp.list":
 		server := wire.Str(a["server"])
 		if err := k.authorizeMeta(ctx, s, b.Name, server); err != nil {
@@ -328,10 +325,6 @@ func (env environment) resolveFileToolPath(cwd, label, op string) (fileToolPath,
 			return fileToolPath{}, fileParentError(label, err)
 		}
 		return fileToolPath{}, FileError("write", label, err)
-	}
-	// Ada's macOS read stat reports an invalid path component as missing.
-	if op == "fs.read" && runtime.GOOS == "darwin" && errors.Is(err, syscall.ENOTDIR) {
-		err = os.ErrNotExist
 	}
 	return fileToolPath{}, FileError("read", label, err)
 }
@@ -650,9 +643,9 @@ func FileErrorReason(err error) error {
 	return err
 }
 
-func (env environment) readPath(cwd, path, label string, offset, limit int) ToolResult {
+func (env environment) readPath(cwd, path, label string) ToolResult {
 	s := Scope{Session: Session{CWD: cwd}, Config: Config{env: env}}
-	return s.readPage(context.Background(), path, label, offset, limit, maxToolOutput)
+	return s.readPage(context.Background(), path, label, 0, 0, maxToolOutput)
 }
 
 func (s Scope) readPage(ctx context.Context, path, label string, offset, limit, budget int) ToolResult {
@@ -707,8 +700,12 @@ func (s Scope) readPage(ctx context.Context, path, label string, offset, limit, 
 		return fileError("read", label, err)
 	}
 	defer f.Close()
+	return s.readFilePage(ctx, f, info.Size(), label, offset, limit, budget)
+}
+
+func (s Scope) readFilePage(ctx context.Context, f io.Reader, size int64, label string, offset, limit, budget int) ToolResult {
 	r := bufio.NewReaderSize(f, mediaProbeBytes)
-	if result, handled := readMedia(r, info.Size(), label); handled {
+	if result, handled := readMedia(r, size, label); handled {
 		return result
 	}
 	text, err := readText(ctx, r, offset, limit, budget, s.redact)

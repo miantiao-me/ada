@@ -326,8 +326,8 @@ func (k *Kernel) coerceToolCall(s Scope, call wire.Block) wire.Block {
 }
 
 func (k *Kernel) toolInputSchema(s Scope, name string) wire.Object {
-	if s.host != nil && s.host.defs[name].Name != "" {
-		return s.host.defs[name].Schema
+	if tool := s.host.lookup(name); tool != nil {
+		return tool.Schema
 	}
 	if isMCPResourceTool(name) {
 		if p := k.plugin(s, name); p != nil {

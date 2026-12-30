@@ -39,7 +39,7 @@ func TestWindowsVolumeRelativeFileLookup(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve %q: %v", path, err)
 		}
-		result := env.readPath(cwd, resolved.resolved, path, 0, 0)
+		result := env.readPath(cwd, resolved.resolved, path)
 		if result.IsError || !strings.Contains(result.Content, "Fixture note.") {
 			t.Errorf("read %q: %s", path, result.Content)
 		}

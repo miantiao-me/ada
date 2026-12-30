@@ -565,9 +565,12 @@ func (c *Config) CheckLocalModel() error {
 }
 
 func (c *Config) lookupModel(ctx context.Context, requested string, lazyCatalog bool) string {
-	if !lazyCatalog || !c.hasExactModel(requested) {
-		_ = c.applyCatalog()
+	if lazyCatalog {
+		if ref := c.exactModelRef(requested); ref != "" {
+			return ref
+		}
 	}
+	_ = c.applyCatalog()
 	ref, ok := resolveModel(*c, requested)
 	if !ok && !c.HasModelCatalog() && c.env.get("ADA_OFFLINE") == "" {
 		if _, err := c.env.refreshCatalog(ctx, false); err == nil && c.applyCatalog() == nil {
@@ -596,13 +599,14 @@ func (c *Config) selectModel(requested, ref string, requireEnabled bool) (ModelS
 	return details, nil
 }
 
-func (c Config) hasExactModel(ref string) bool {
-	provider, id, qualified := strings.Cut(canonicalModelRef(c, ref), "/")
-	if !qualified || provider == "" {
-		return false
+func (c Config) exactModelRef(ref string) string {
+	ref = canonicalModelRef(c, ref)
+	if provider, id, ok := strings.Cut(ref, "/"); ok && provider != "" {
+		if _, listed := providerConfig(c, provider).Models[id]; listed {
+			return ref
+		}
 	}
-	_, ok := providerConfig(c, provider).Models[id]
-	return ok
+	return ""
 }
 
 func resolveModel(c Config, ref string) (string, bool) {

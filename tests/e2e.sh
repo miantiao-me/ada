@@ -4462,9 +4462,7 @@ check "--prompt-file - reports stdin over the 16 MiB limit" '[ $rc -eq 2 ] && gr
 out=$(cd "$W" && "$ADA" -p hi --output-format json --file missing.txt 2>"$T/pf-error"); rc=$?
 check "missing attachments fail before emitting a JSON result" '[ $rc -eq 2 ] && [ -z "$out" ] && grep -Fxq "ada: cannot attach missing.txt: FileNotFound" "$T/pf-error"' "$(cat "$T/pf-error")"
 out=$(cd "$W" && "$ADA" -p hi --output-format json --file prompt.txt/missing.txt 2>"$T/pf-error"); rc=$?
-attachment_error=NotDir
-[ "$(uname -s)" = Darwin ] && attachment_error=FileNotFound
-check "an attachment path through a regular file reports the platform's error" '[ $rc -eq 2 ] && [ -z "$out" ] && grep -Fxq "ada: cannot attach prompt.txt/missing.txt: $attachment_error" "$T/pf-error"' "$(cat "$T/pf-error")"
+check "an attachment path through a regular file reports NotDir" '[ $rc -eq 2 ] && [ -z "$out" ] && grep -Fxq "ada: cannot attach prompt.txt/missing.txt: NotDir" "$T/pf-error"' "$(cat "$T/pf-error")"
 out=$(cd "$W" && "$ADA" -p hi --output-format json --image missing.png 2>"$T/pf-error"); rc=$?
 check "missing images report the input path on stderr" '[ $rc -eq 2 ] && [ -z "$out" ] && grep -Fxq "ada: cannot read image missing.png" "$T/pf-error"' "$(cat "$T/pf-error")"
 out=$(cd "$W" && "$ADA" -m missing-provider/missing-model -p hi --output-format json 2>"$T/pf-error"); rc=$?

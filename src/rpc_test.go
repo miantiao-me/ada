@@ -19,6 +19,23 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
+func TestInputStateUsesLastMatchingEvent(t *testing.T) {
+	events := []Event{
+		{Kind: "steer_queued", Payload: []byte(`{"message_id":"a"}`)},
+		{Kind: "steer_queued", Payload: []byte(`{"message_id":"b"}`)},
+		{Kind: "steer_withdrawn", Payload: []byte(`{"message_id":"a"}`)},
+		{Kind: "steer", Payload: []byte(`{"message_id":"a"} broken`)},
+		{Kind: "user", Payload: []byte(`{"message_id":"a"}`)},
+		{Kind: "steer", Payload: []byte(`{"message_id":"c"}`)},
+		{Kind: "steer_undelivered", Payload: []byte(`{"message_id":"d"}`)},
+	}
+	for key, want := range map[string]string{"a": "withdrawn", "b": "accepted", "c": "applied", "d": "undelivered", "": "unknown"} {
+		if got := inputState(events, key); got != want {
+			t.Errorf("input %q = %q, want %q", key, got, want)
+		}
+	}
+}
+
 func TestRPCListsRecentSessionsWithinWorkspace(t *testing.T) {
 	k, dir := mockKernel(t, "")
 	wanted, err := k.Store.NewSession(dir)
@@ -282,7 +299,7 @@ func checkRPCUnavailableWorkspace(t *testing.T, problem string) {
 	if problem == "non-directory parent" {
 		writeConfigFixture(t, blocker, "regular file")
 		workspace = filepath.Join(blocker, "checkout")
-		if runtime.GOOS == "linux" {
+		if runtime.GOOS != "windows" {
 			readFailure = "NotDir"
 		}
 	} else {

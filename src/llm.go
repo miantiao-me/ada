@@ -344,17 +344,13 @@ func (l *LLM) send(req *http.Request, kind, provider, key string, configuredHead
 				err = modelRequestFailure(outbound.Err)
 			}
 		}
-		if !retry || attempt >= limit {
+		if !retry || !canRetry(ctx, attempt, limit) {
 			return result, err
 		}
-		state := recoveryState{attempts: attempt, after: after, cancelled: ctx.Err() != nil}
-		switch state.next(requestFailed) {
-		case stopRecovery:
-			return result, err
-		case retryTooLate:
+		if after > maxRetryAfter {
 			return result, fmt.Errorf("%w (the provider asked to retry after %ds)", err, after/time.Second)
 		}
-		delay := state.backoff(time.Duration(rand.IntN(21)))
+		delay := retryBackoff(attempt, after, time.Duration(rand.IntN(21)))
 		if l.retryNotice != nil || emit != nil {
 			detail := l.env.redact(l.secrets.redact(err.Error()))
 			text := fmt.Sprintf("retrying model request in %.1fs (attempt %d of %d): %s",

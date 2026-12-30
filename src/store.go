@@ -376,21 +376,26 @@ func (s *Store) NewChild(cwd, parent, spawn, agent string) (Session, error) {
 	return v, err
 }
 
-func (s *Store) insertSession(ctx context.Context, db interface {
+type storeExecutor interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, v Session, keepExisting bool) (bool, error) {
-	query := "INSERT INTO sessions (id,cwd,title,head,created_ns,parent_session,spawn_event,agent) VALUES (?,?,?,?,?,?,?,?)"
+}
+
+func execInsert(ctx context.Context, db storeExecutor, keepExisting bool, query string, args ...any) (bool, error) {
 	if keepExisting {
 		query += " ON CONFLICT(id) DO NOTHING"
 	}
-	result, err := db.ExecContext(ctx, query, v.ID, v.workspacePath(), v.Title, optionalStoreText(v.Head), v.Created,
-		optionalStoreText(v.ParentSession), optionalStoreText(v.SpawnEvent),
-		optionalStoreText(v.Agent))
+	result, err := db.ExecContext(ctx, query, args...)
 	if err != nil || !keepExisting {
 		return err == nil, err
 	}
 	count, err := result.RowsAffected()
 	return count != 0, err
+}
+
+func (s *Store) insertSession(ctx context.Context, db storeExecutor, v Session, keepExisting bool) (bool, error) {
+	const query = "INSERT INTO sessions (id,cwd,title,head,created_ns,parent_session,spawn_event,agent) VALUES (?,?,?,?,?,?,?,?)"
+	return execInsert(ctx, db, keepExisting, query, v.ID, v.workspacePath(), v.Title, optionalStoreText(v.Head), v.Created,
+		optionalStoreText(v.ParentSession), optionalStoreText(v.SpawnEvent), optionalStoreText(v.Agent))
 }
 
 func (s *Store) spawnChild(ctx context.Context, child Session, payload any, initialEvents []Event) (Session, error) {
@@ -642,16 +647,7 @@ func (e Event) insertArgs() []any {
 }
 
 func (s *Store) insertEvent(ctx context.Context, tx *sql.Tx, e Event, keepExisting bool) (bool, error) {
-	query := insertEventSQL
-	if keepExisting {
-		query += " ON CONFLICT(id) DO NOTHING"
-	}
-	result, err := tx.ExecContext(ctx, query, e.insertArgs()...)
-	if err != nil || !keepExisting {
-		return err == nil, err
-	}
-	count, err := result.RowsAffected()
-	return count != 0, err
+	return execInsert(ctx, tx, keepExisting, insertEventSQL, e.insertArgs()...)
 }
 
 const eventColumns = `e.id,COALESCE(e.parent_id,''),e.session_id,e.ts_ns,e.kind,

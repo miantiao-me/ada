@@ -299,12 +299,12 @@ func mcpToolResult(r *mcp.CallToolResult) ToolResult {
 	return ToolResult{Content: rendered.text.String(), Media: mcpImageBlocks(rendered.images), IsError: r.IsError}
 }
 
-func (k *Kernel) readMCPResource(ctx context.Context, s Scope, server, uri string) (ToolResult, error) {
+func (k *Kernel) readMCPResource(ctx context.Context, s Scope, server, uri string) ToolResult {
 	text, images, err := k.fetchMCPResource(ctx, s, server, uri)
 	if err != nil {
-		return ToolResult{}, err
+		return failure(err)
 	}
-	return ToolResult{Content: text, Media: mcpImageBlocks(images)}, nil
+	return ToolResult{Content: text, Media: mcpImageBlocks(images)}
 }
 
 func (k *Kernel) fetchMCPResource(ctx context.Context, s Scope, server, uri string) (string, []wire.Attachment, error) {

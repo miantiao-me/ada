@@ -174,7 +174,7 @@ func (store *Store) openKernel(cwd string, cfg Config, l *LLM, opts OpenOptions)
 		if _, err := cfg.selectModel(cfg.Model, ref, false); err != nil {
 			return nil, err
 		}
-	} else if !opts.LazyModelCatalog || !cfg.hasExactModel(cfg.Model) {
+	} else if !opts.LazyModelCatalog || cfg.exactModelRef(cfg.Model) == "" {
 		_ = cfg.applyCatalog()
 	}
 	cfg.hostWorkspaceBase = opts.SessionPathBase

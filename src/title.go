@@ -159,9 +159,7 @@ func cleanTitle(answer string) string {
 		if ASCIILower(line[:min(len(line), len("title:"))]) == "title:" {
 			line = strings.Trim(line[len("title:"):], marks)
 		}
-		for len(line) > 0 && strings.ContainsRune(".!?:;,", rune(line[len(line)-1])) {
-			line = strings.Trim(line[:len(line)-1], marks)
-		}
+		line = strings.TrimRight(line, marks+".!?:;,")
 		line = strings.Join(strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' || r == '\r' }), " ")
 		return strings.TrimRight(line[:utf8Cut(line, titleLimit)], " ")
 	}

@@ -360,7 +360,7 @@ func shellResult(out string, cause error, code, timeout, elapsed int) ToolResult
 	return ToolResult{Content: out + fmt.Sprintf("[exit code %d]", code), IsError: code != 0}
 }
 
-func (k *Kernel) background(ctx context.Context, s Scope, name string, input wire.Object) ToolResult {
+func (k *Kernel) background(ctx context.Context, s Scope, op string, input wire.Object) ToolResult {
 	id := wire.Str(input["id"])
 	owner := s.turnRootID()
 	if owner == "" {
@@ -372,7 +372,7 @@ func (k *Kernel) background(ctx context.Context, s Scope, name string, input wir
 	if job == nil || job.owner != owner {
 		return failure(fmt.Errorf("no background shell %q", id))
 	}
-	if name == "bash_kill" {
+	if op == "process.stop" {
 		if !job.stop() {
 			return failure(fmt.Errorf("%s is not running", id))
 		}
@@ -384,13 +384,6 @@ func (k *Kernel) background(ctx context.Context, s Scope, name string, input wir
 		re, err = compileSearchRegex(filter, false, false)
 		if err != nil {
 			return failure(errors.New("invalid filter regular expression"))
-		}
-	}
-	if input["wait"] == true {
-		select {
-		case <-ctx.Done():
-			return failure(ctx.Err())
-		case <-job.done:
 		}
 	}
 	job.poll.Lock()

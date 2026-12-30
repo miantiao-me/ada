@@ -112,10 +112,14 @@ func TestHTMLMarkdownStructure(t *testing.T) {
 			want: "**Before after** plain",
 		},
 		{
-			name: "raw text and comments stop at the source delimiters",
-			html: `one<![CDATA[<b>ignored</b>]]>two<script><!--<script>hidden</script><p>three</p>` +
-				`four <!-- hidden --!><b>still hidden</b> --> five<plaintext> <b>six</b>`,
-			want: "onetwo\n\nthree\n\nfour five **six**",
+			name: "double escaped script text stays hidden until the real closing tag",
+			html: `one<!-- ignored -->two<script><!--<script>hidden</script><p>still hidden</p>--></script><p>three</p>`,
+			want: "onetwo\n\nthree",
+		},
+		{
+			name: "plaintext keeps literal markup",
+			html: `<plaintext> <b>six</b>`,
+			want: "<b>six</b>",
 		},
 		{
 			name: "paragraphs on either side of center",
@@ -151,12 +155,12 @@ func TestHTMLMarkdownStructure(t *testing.T) {
 			name: "references in text and link destinations",
 			html: `<p>&NotEqualTilde; &ampx &amp &ndash; &#x81; &#4294967361; &#x; a=1&copy=2 ` +
 				`<a href="/search?a=1&copy=2&amp;ok=1">Link</a></p>`,
-			want: "&NotEqualTilde; &ampx & – � � &#x; a=1&copy=2 [Link](https://example.org/search?a=1&copy=2&ok=1)",
+			want: "≂\u0338 &x & – \u0081 � &#x; a=1©=2 [Link](https://example.org/search?a=1&copy=2&ok=1)",
 		},
 		{
 			name: "literal comparison and malformed closing bracket",
 			html: "if a < b and 1<2 then <3 </ x> </>",
-			want: "if a < b and 1<2 then <3 </ x> </>",
+			want: "if a < b and 1<2 then <3",
 		},
 		{
 			name: "empty and nonempty preformatted examples",
@@ -176,8 +180,8 @@ func TestHTMLMarkdownStructure(t *testing.T) {
 			want: "9. Nine\n10. Ten\n    - Nest\n11. Eleven\n\n- Menu",
 		},
 		{
-			name: "ordered list starts accept a sign and digit separators",
-			html: `<ol start="+1_0"><li>ten</li><li>eleven</li></ol><ol start="-0"><li>zero</li></ol>`,
+			name: "ordered list starts are decimal integers",
+			html: `<ol start="+10"><li>ten</li><li>eleven</li></ol><ol start="-0"><li>zero</li></ol>`,
 			want: "10. ten\n11. eleven\n\n0. zero",
 		},
 		{

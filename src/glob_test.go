@@ -264,7 +264,7 @@ func TestSearchReportsInvalidRoot(t *testing.T) {
 	k := &Kernel{}
 	for _, tool := range []string{"glob", "grep"} {
 		ancestorError := "NotDir"
-		if runtime.GOOS == "windows" || (runtime.GOOS == "darwin" && tool == "grep") {
+		if runtime.GOOS == "windows" {
 			ancestorError = "FileNotFound"
 		}
 		for _, tc := range []struct{ path, diagnostic string }{

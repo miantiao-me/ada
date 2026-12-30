@@ -97,6 +97,18 @@ func TestAttachmentTextProbeBoundary(t *testing.T) {
 	}
 }
 
+func TestTextAttachmentStillChecksDocumentSignature(t *testing.T) {
+	dir := t.TempDir()
+	const prefix = " %PDF-"
+	text := prefix + strings.Repeat("a", mediaProbeBytes-1-len(prefix)) + "好\n"
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Attachment(dir, "notes.txt"); err == nil || !strings.Contains(err.Error(), "invalid document") {
+		t.Fatalf("document mistaken for plain text, err = %v", err)
+	}
+}
+
 func TestFileMentionsAcceptGroupedLineNumbers(t *testing.T) {
 	cwd, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -203,7 +215,7 @@ func TestMediaFileReadLimits(t *testing.T) {
 	}
 	for _, path := range []string{image, voice} {
 		name := filepath.Base(path)
-		out := environment(nil).readPath(dir, path, name, 0, 0)
+		out := environment(nil).readPath(dir, path, name)
 		if !out.IsError || out.Content != "cannot read "+name+": StreamTooLong" {
 			t.Errorf("read at the limit: %s, error=%t", out.Content, out.IsError)
 		}
@@ -220,7 +232,7 @@ func TestMediaFileReadLimits(t *testing.T) {
 	if block, err := Attachment(dir, "limit.wav"); err != nil || !strings.Contains(block.Text, `bytes="20971521" binary="true"`) {
 		t.Errorf("--file over 20 MiB: %q, error=%v", block.Text, err)
 	}
-	if out := environment(nil).readPath(dir, voice, "limit.wav", 0, 0); !out.IsError || out.Content != "cannot show limit.wav: image is larger than 5 MB" {
+	if out := environment(nil).readPath(dir, voice, "limit.wav"); !out.IsError || out.Content != "cannot show limit.wav: image is larger than 5 MB" {
 		t.Errorf("read over 20 MiB: %s, error=%t", out.Content, out.IsError)
 	}
 }

@@ -14,6 +14,18 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
+func (k *Kernel) waitForShellOutput(ctx context.Context, s Scope, id string) ToolResult {
+	k.mu.Lock()
+	job := k.jobs[id]
+	k.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return failure(ctx.Err())
+	case <-job.done:
+		return k.background(ctx, s, "process.poll", wire.Object{"id": id})
+	}
+}
+
 func TestBackgroundOutputRejectsFilterBeforeConsuming(t *testing.T) {
 	job := &shellJob{owner: "session", status: "running"}
 	job.buf.Write([]byte("first\nsecond\n"))
@@ -21,7 +33,7 @@ func TestBackgroundOutputRejectsFilterBeforeConsuming(t *testing.T) {
 	k := &Kernel{jobs: map[string]*shellJob{"sh_1": job}}
 	s := Scope{Session: Session{ID: job.owner}}
 	poll := func(filter string) ToolResult {
-		return k.background(t.Context(), s, "bash_output", wire.Object{"id": "sh_1", "filter": filter})
+		return k.background(t.Context(), s, "process.poll", wire.Object{"id": "sh_1", "filter": filter})
 	}
 	if got := poll("["); !got.IsError || !strings.Contains(got.Content, "invalid filter") {
 		t.Fatalf("invalid filter: %+v", got)
@@ -45,7 +57,7 @@ func TestBackgroundOutputFiltersOnlyActualLines(t *testing.T) {
 		{"first\n\nlast", "\n"},
 	} {
 		job.buf.Write([]byte(tc.text))
-		got := k.background(t.Context(), s, "bash_output", wire.Object{"id": "sh_1", "filter": "^$"})
+		got := k.background(t.Context(), s, "process.poll", wire.Object{"id": "sh_1", "filter": "^$"})
 		if got.IsError || got.Content != tc.want+"[sh_1 is running]" {
 			t.Errorf("filtering %q: %q", tc.text, got.Content)
 		}
@@ -61,13 +73,11 @@ func TestBackgroundOutputCancellationKeepsUnreadBytes(t *testing.T) {
 	s := Scope{Session: Session{ID: job.owner}}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	for _, wait := range []bool{false, true} {
-		got := k.background(ctx, s, "bash_output", wire.Object{"id": "sh_1", "wait": wait, "filter": "partial"})
-		if !got.IsError || !strings.Contains(got.Content, context.Canceled.Error()) {
-			t.Errorf("canceled poll (wait=%t): %+v", wait, got)
-		}
+	got := k.background(ctx, s, "process.poll", wire.Object{"id": "sh_1", "filter": "partial"})
+	if !got.IsError || !strings.Contains(got.Content, context.Canceled.Error()) {
+		t.Errorf("canceled poll: %+v", got)
 	}
-	got := k.background(t.Context(), s, "bash_output", wire.Object{"id": "sh_1"})
+	got = k.background(t.Context(), s, "process.poll", wire.Object{"id": "sh_1"})
 	if got.IsError || got.Content != "[7 earlier bytes were dropped (buffer full)]\npartial\n[sh_1 exited with code 0]" {
 		t.Fatalf("retry: %+v", got)
 	}
@@ -107,7 +117,7 @@ func TestShellOutputOverflowKeepsWholeRunes(t *testing.T) {
 	job.buf.Write([]byte(output))
 	k := &Kernel{jobs: map[string]*shellJob{"sh_1": job}}
 	s := Scope{Session: Session{ID: job.owner}}
-	got := k.background(t.Context(), s, "bash_output", wire.Object{"id": "sh_1"})
+	got := k.background(t.Context(), s, "process.poll", wire.Object{"id": "sh_1"})
 	dropped := len(output) - (4<<20)/len("好")*len("好")
 	prefix := fmt.Sprintf("[%d earlier bytes were dropped (buffer full)]\n", dropped)
 	if got.IsError || !utf8.ValidString(got.Content) || got.Content != prefix+output[dropped:]+"\n[sh_1 is running]" {
@@ -135,7 +145,7 @@ func TestShellTimeoutRetainsPartialOutput(t *testing.T) {
 			if got.IsError {
 				t.Fatal(got.Content)
 			}
-			got = k.background(ctx, s, "bash_output", wire.Object{"id": "sh_1", "wait": true})
+			got = k.waitForShellOutput(ctx, s, "sh_1")
 		}
 		if !got.IsError || !strings.HasPrefix(got.Content, "starterr\n") || !strings.Contains(got.Content, "timed out") || strings.Contains(got.Content, "late") {
 			t.Errorf("background=%t: %+v", background, got)

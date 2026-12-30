@@ -5,13 +5,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/miantiao-me/ada/src/wire"
+	"go.yaml.in/yaml/v3"
 )
-
-const agentProfileWhitespace = " \t\r\n"
 
 type AgentProfile struct {
 	Extend, Minimal                                                            bool
@@ -29,36 +26,37 @@ func defaultAgentProfile(name string) AgentProfile {
 
 func ParseAgentProfile(name, text string) (AgentProfile, error) {
 	profile := defaultAgentProfile(name)
-	body := text
-	if rest, ok := strings.CutPrefix(strings.TrimLeft(text, agentProfileWhitespace), "---"); ok {
-		header, tail, closed := strings.Cut(rest, "\n---")
-		if !closed {
-			return profile, errors.New("unterminated frontmatter (no closing ---)")
-		}
-		_, body, _ = strings.Cut(tail, "\n")
-		for raw := range strings.SplitSeq(header, "\n") {
-			line := strings.Trim(raw, agentProfileWhitespace)
-			if line == "" || strings.HasPrefix(line, "#") {
+	fields, body, err := ParseFrontmatter(text)
+	if err != nil {
+		return profile, err
+	}
+	for key, value := range fields {
+		if key == "tools" {
+			if value.Kind == yaml.ScalarNode && value.Value == "inherit" {
 				continue
 			}
-			key, value, found := strings.Cut(line, ":")
-			if !found {
-				end := min(len(line), 60)
-				for end < len(line) && end > 0 && !utf8.RuneStart(line[end]) {
-					end--
+			if value.Kind != yaml.SequenceNode {
+				return profile, errors.New("tools must be a list or inherit")
+			}
+			profile.Tools = make([]string, 0, len(value.Content))
+			for _, tool := range value.Content {
+				if tool.Kind != yaml.ScalarNode || tool.Value == "" {
+					return profile, errors.New("expected a tool name or glob")
 				}
-				return profile, fmt.Errorf("expected key: value, got %s", quoteAgentProfileDiagnostic(line[:end]))
+				profile.Tools = append(profile.Tools, tool.Value)
 			}
-			key = strings.Trim(key, agentProfileWhitespace)
-			value = unquoteProfileValue(strings.Trim(value, agentProfileWhitespace))
-			if err := profile.applyField(key, value); err != nil {
-				return profile, err
-			}
+			continue
+		}
+		if value.Kind != yaml.ScalarNode {
+			return profile, fmt.Errorf("expected a scalar for %q", key)
+		}
+		if err := profile.applyField(key, value.Value); err != nil {
+			return profile, err
 		}
 	}
-	profile.Prompt = strings.Trim(body, agentProfileWhitespace)
+	profile.Prompt = body
 	if !validAgentName(profile.Name) {
-		return profile, fmt.Errorf("invalid agent name %s (use [a-z0-9_-])", quoteAgentProfileDiagnostic(profile.Name))
+		return profile, fmt.Errorf("invalid agent name %q (use [a-z0-9_-])", profile.Name)
 	}
 	if profile.Description == "" {
 		return profile, errors.New("description is required")
@@ -106,27 +104,14 @@ func (p *AgentProfile) applyField(key, value string) error {
 	case "name":
 		p.Name = value
 	case "description":
-		p.Description = value
-	case "tools":
-		if value == "inherit" || value == "" {
-			return nil
-		}
-		if strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]") {
-			value = value[1 : len(value)-1]
-		}
-		p.Tools = []string{}
-		for item := range strings.SplitSeq(value, ",") {
-			if name := unquoteProfileValue(strings.Trim(item, agentProfileWhitespace)); name != "" {
-				p.Tools = append(p.Tools, name)
-			}
-		}
+		p.Description = strings.TrimRight(value, "\n")
 	case "mode":
 		switch value {
 		case "inherit":
 		case "ask", "auto", "yolo", "read-only":
 			p.Mode = value
 		default:
-			return fmt.Errorf("mode must be inherit, ask, auto, yolo or read-only (got %s)", quoteAgentProfileDiagnostic(value))
+			return fmt.Errorf("mode must be inherit, ask, auto, yolo or read-only (got %q)", value)
 		}
 	case "model":
 		if value != "inherit" {
@@ -169,23 +154,9 @@ func (p *AgentProfile) applyField(key, value string) error {
 			return errors.New("isolation must be none or worktree")
 		}
 	default:
-		return fmt.Errorf("unknown key %s", quoteAgentProfileDiagnostic(key))
+		return fmt.Errorf("unknown key %q", key)
 	}
 	return nil
-}
-
-func quoteAgentProfileDiagnostic(value string) string {
-	if strings.ContainsFunc(value, func(r rune) bool { return r != '\t' && unicode.IsControl(r) }) {
-		return strconv.Quote(value)
-	}
-	return "\"" + value + "\""
-}
-
-func unquoteProfileValue(value string) string {
-	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[0] == value[len(value)-1] {
-		return value[1 : len(value)-1]
-	}
-	return value
 }
 
 func validAgentName(name string) bool {

@@ -5,6 +5,7 @@ import (
 	"regexp/syntax"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 func searchFlags(prefix string, insensitive bool) (string, bool) {
@@ -93,33 +94,19 @@ var searchCasePairs = func() [][2]rune {
 	return pairs
 }()
 
-// Ada folds one partner per letter in these ranges. Some Unicode casefold
-// groups have additional members, like k, K and the Kelvin sign.
+// Hook matchers and grep use one reversible pair per letter. Full Unicode
+// folding would, for example, exclude k from a negated Kelvin sign class.
 func searchOtherCase(ch rune) rune {
+	upper := unicode.ToUpper(ch)
 	switch {
-	case ch >= 'A' && ch <= 'Z',
-		ch >= 0xc0 && ch <= 0xd6, ch >= 0xd8 && ch <= 0xde,
-		ch >= 0x391 && ch <= 0x3a1, ch >= 0x3a3 && ch <= 0x3a9,
-		ch >= 0x410 && ch <= 0x42f:
-		return ch + 32
-	case ch >= 'a' && ch <= 'z',
-		ch >= 0xe0 && ch <= 0xf6, ch >= 0xf8 && ch <= 0xfe,
-		ch >= 0x3b1 && ch <= 0x3c1, ch >= 0x3c3 && ch <= 0x3c9,
-		ch >= 0x430 && ch <= 0x44f:
-		return ch - 32
-	case ch >= 0x400 && ch <= 0x40f:
-		return ch + 80
-	case ch >= 0x450 && ch <= 0x45f:
-		return ch - 80
-	case ch == 0xff:
-		return 0x178
-	case ch == 0x178:
-		return 0xff
-	case ch >= 0x100 && ch <= 0x12f, ch >= 0x132 && ch <= 0x137, ch >= 0x14a && ch <= 0x177:
-		return ch ^ 1
-	case ch >= 0x139 && ch <= 0x148, ch >= 0x179 && ch <= 0x17e:
-		return ((ch - 1) ^ 1) + 1
-	default:
-		return ch
+	case upper >= 'A' && upper <= 0x17e, upper >= 0x391 && upper <= 0x3a9, upper >= 0x400 && upper <= 0x42f:
+		lower := unicode.ToLower(upper)
+		if ch == lower {
+			return upper
+		}
+		if ch == upper && unicode.ToUpper(lower) == upper {
+			return lower
+		}
 	}
+	return ch
 }

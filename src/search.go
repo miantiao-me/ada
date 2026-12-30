@@ -13,7 +13,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/miantiao-me/ada/src/wire"
@@ -73,28 +72,11 @@ func searchNote(skipped int) string {
 	}
 }
 
-func searchError(tool string, input wire.Object, err error) ToolResult {
+func searchError(input wire.Object, err error) ToolResult {
 	if errors.Is(err, context.Canceled) {
 		return failure(errors.New("[cancelled]"))
 	}
-	path := wire.Str(input["path"])
-	if path == "" {
-		path = "."
-	}
-	switch {
-	case errors.Is(err, syscall.ENOTDIR):
-		// Windows uses ERROR_PATH_NOT_FOUND. Ada's macOS grep stat also reports a missing path here.
-		if runtime.GOOS == "windows" || (runtime.GOOS == "darwin" && tool == "grep") {
-			err = errors.New("FileNotFound")
-		} else {
-			err = errors.New("NotDir")
-		}
-	case errors.Is(err, os.ErrNotExist):
-		err = errors.New("FileNotFound")
-	case errors.Is(err, os.ErrPermission):
-		err = errors.New("AccessDenied")
-	}
-	return failure(fmt.Errorf("cannot search %s: %w", path, err))
+	return fileError("search", cmp.Or(wire.Str(input["path"]), "."), err)
 }
 
 type searchRoot struct {
@@ -198,17 +180,17 @@ func globTool(ctx context.Context, s Scope, root string, input wire.Object) Tool
 	}
 	start, pattern, blocked, err := globWalkRoot(s, root, pattern)
 	if err != nil {
-		return searchError("glob", input, err)
+		return searchError(input, err)
 	}
 	if start.path == "" {
 		return searchEmpty("No files found", searchNote(blocked))
 	}
 	info, err := os.Stat(start.path)
 	if err != nil {
-		return searchError("glob", input, err)
+		return searchError(input, err)
 	}
 	if !info.IsDir() {
-		return searchError("glob", input, errors.New("NotDir"))
+		return searchError(input, errors.New("NotDir"))
 	}
 	var files []searchFile
 	total := 0
@@ -220,7 +202,7 @@ func globTool(ctx context.Context, s Scope, root string, input wire.Object) Tool
 		return true
 	})
 	if err != nil {
-		return searchError("glob", input, err)
+		return searchError(input, err)
 	}
 	note := searchNote(skipped)
 	if len(files) == 0 {
@@ -406,13 +388,13 @@ func grepTool(ctx context.Context, s Scope, root string, input wire.Object) Tool
 
 	info, err := os.Stat(root)
 	if err != nil {
-		return searchError("grep", input, err)
+		return searchError(input, err)
 	}
 	skipped := 0
 	if info.IsDir() {
 		skipped, err = walkSearch(ctx, s, searchRoot{path: root}, "grep", includes, visit)
 		if err != nil {
-			return searchError("grep", input, err)
+			return searchError(input, err)
 		}
 	} else if info.Mode().IsRegular() {
 		visit(searchFile{path: root, label: searchLabel(s.Session.CWD, root), info: info})

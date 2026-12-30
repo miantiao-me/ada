@@ -176,6 +176,9 @@ func TestCredentialVariablesAndTokenPatterns(t *testing.T) {
 		"FIXTURE_VALUE":  neutral,
 		"FIXTURE_KEY":    withSuffix,
 		"SHORT_PASSWD":   "short",
+		"GITHUB_PAT":     "fixture",
+		"ssh_agent_pid":  "1234",
+		"OTHER_VALUE":    "sk-0123456789abcdef",
 		"FIXTURE_PATH":   "/fixture/Alpha123-with-a-long-path",
 		"FIXTURE_MODE":   "normal",
 	}

@@ -278,7 +278,7 @@ func discoverSkills(cwd string, c Config, emit func(Update)) skillDiscovery {
 			}
 			meta, _, err := frontmatter(string(data))
 			if err != nil {
-				d.issues = append(d.issues, skillIssue{p, err.Error() + " (add a closing --- line to the YAML frontmatter)"})
+				d.issues = append(d.issues, skillIssue{p, err.Error()})
 				report(p, err.Error())
 				continue
 			}
@@ -294,7 +294,7 @@ func discoverSkills(cwd string, c Config, emit func(Update)) skillDiscovery {
 			var problem string
 			switch {
 			case !plane.ValidCommandName(name):
-				problem = fmt.Sprintf("invalid name %s (set a lowercase name using [a-z0-9_:-] in SKILL.md frontmatter)", quotePromptName(name))
+				problem = fmt.Sprintf("invalid name %q (set a lowercase name using [a-z0-9_:-] in SKILL.md frontmatter)", name)
 			case name == compactCommand.Name:
 				problem = fmt.Sprintf("reserved name %q (choose a name that does not conflict with a built-in command)", name)
 			case desc == "":

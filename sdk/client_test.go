@@ -302,6 +302,19 @@ func TestClient(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("tool did not start")
 	}
+	message, err := s.SendInput(ctx, "follow_up", "discard this")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, err := s.InputStatus(ctx, message); err != nil || state != "accepted" {
+		t.Fatalf("queued input = %q, %v", state, err)
+	}
+	if err := s.Withdraw(ctx, message); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := s.InputStatus(ctx, message); err != nil || state != "withdrawn" {
+		t.Fatalf("withdrawn input = %q, %v", state, err)
+	}
 	if err := s.Cancel(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -317,6 +330,14 @@ func TestClient(t *testing.T) {
 		t.Fatal(r, err)
 	}
 
+	clone, err := s.Clone(ctx)
+	if err != nil || clone.ID == s.ID {
+		t.Fatalf("clone session: %v", err)
+	}
+	defer clone.Close()
+	if state, err := clone.InputStatus(ctx, message); err != nil || state != "withdrawn" {
+		t.Fatalf("cloned input = %q, %v", state, err)
+	}
 	branch, err := s.Fork(ctx, "", false)
 	if err != nil || branch.ID == s.ID {
 		t.Fatal(err)

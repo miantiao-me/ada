@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -475,16 +476,7 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 			r.fail(id, -32603, err.Error(), nil)
 			return
 		}
-		state := "unknown"
-		for _, e := range events {
-			switch e.Kind {
-			case "steer_queued", "steer_withdrawn", "steer", "steer_undelivered":
-				if key := wire.Str(p["messageId"]); key != "" && wire.ParseExact(e.Payload)["message_id"] == key {
-					state = map[string]string{"steer_queued": "accepted", "steer": "applied", "steer_withdrawn": "withdrawn", "steer_undelivered": "undelivered"}[e.Kind]
-				}
-			}
-		}
-		r.result(id, wire.Object{"state": state})
+		r.result(id, wire.Object{"state": inputState(events, wire.Str(p["messageId"]))})
 	case "_ada/fork", "_ada/clone":
 		if r.sessions[sid] == nil {
 			notFound()
@@ -575,6 +567,19 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 		}
 		r.result(id, wire.Object{"sessionId": sid})
 	}
+}
+
+func inputState(events []Event, key string) string {
+	if key == "" {
+		return "unknown"
+	}
+	states := map[string]string{"steer_queued": "accepted", "steer": "applied", "steer_withdrawn": "withdrawn", "steer_undelivered": "undelivered"}
+	for _, e := range slices.Backward(events) {
+		if state, ok := states[e.Kind]; ok && wire.ParseExact(e.Payload)["message_id"] == key {
+			return state
+		}
+	}
+	return "unknown"
 }
 
 // Prompt callbacks need dispatchMu to acknowledge admission or finish closing.

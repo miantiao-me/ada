@@ -28,16 +28,23 @@ func TestAgentProfileRequiresCanonicalFields(t *testing.T) {
 	}
 }
 
-func TestAgentProfileDiagnosticsKeepCompleteCharacters(t *testing.T) {
-	for _, test := range []struct{ header, diagnostic string }{
-		{strings.Repeat("说明\"", 15), "expected key: value, got \"" + strings.Repeat("说明\"", 8) + "说\""},
-		{"mode: yolo\t\"extra\"", "mode must be inherit, ask, auto, yolo or read-only (got \"yolo\t\"extra\"\")"},
-		{"\u00a0mode: ask", "unknown key \"\u00a0mode\""},
-		{"invalid\x1bfield", "expected key: value, got \"invalid\\x1bfield\""},
+func TestAgentProfileTools(t *testing.T) {
+	for _, tc := range []struct {
+		tools string
+		want  []string
+	}{
+		{"inherit", nil},
+		{"[]", []string{}},
+		{"\n  - read\n  - '*_lookup'", []string{"read", "*_lookup"}},
 	} {
-		_, err := ParseAgentProfile("reader", "---\ndescription: Reader\n"+test.header+"\n---\n")
-		if err == nil || err.Error() != test.diagnostic {
-			t.Errorf("diagnostic for %q = %v, want %q", test.header, err, test.diagnostic)
+		p, err := ParseAgentProfile("reader", "---\ndescription: Reader\nnetwork: false # local only\ntools: "+tc.tools+"\n---\nBody")
+		if err != nil || p.Network || !slices.Equal(p.Tools, tc.want) || (p.Tools == nil) != (tc.want == nil) {
+			t.Errorf("tools %q = %+v, %v", tc.tools, p, err)
+		}
+	}
+	for _, field := range []string{"tools: {}", "tools: [[]]", "tools: []\ntools: inherit", "network: [false]", "invalid\x1bfield"} {
+		if _, err := ParseAgentProfile("reader", "---\ndescription: Reader\n"+field+"\n---\n"); err == nil || strings.ContainsRune(err.Error(), '\x1b') {
+			t.Errorf("unsafe field %q, err = %v", field, err)
 		}
 	}
 }

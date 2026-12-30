@@ -694,7 +694,7 @@ func TestModelsFormatsMultibyteIDsAndLargePrices(t *testing.T) {
 	code, out, stderr := runModels(t, "fixture/中文模型", "FIXTURE")
 	want := "MODEL                                          API                   CONTEXT  MAX OUT    $/MTok in/out  \n" +
 		"fixture/中文模型                               openai-completions      64.0k     4.1k        0.50/1.00   ← current\n" +
-		"fixture/🍜-café                                openai-completions     128.0k    16.4k                -  \n"
+		"fixture/🍜-café                                openai-completions     128.0k    16.4k 1" + strings.Repeat("0", 48) + ".00/0.10  \n"
 	if code != 0 || out != want || stderr != "" {
 		t.Fatalf("models: exit=%d, stdout=%q, stderr=%q, want %q", code, out, stderr, want)
 	}

@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,6 +20,7 @@ import (
 	"github.com/miantiao-me/ada/plugins"
 	"github.com/miantiao-me/ada/src/plane"
 	"github.com/miantiao-me/ada/src/wire"
+	"golang.org/x/net/html"
 )
 
 type WebFetchConfig struct {
@@ -596,7 +597,7 @@ func searchBackend(ctx context.Context, transport http.RoundTripper, base, backe
 var searchHTMLReplacer = strings.NewReplacer("**", "", "\n", " ")
 
 func searchHTML(text string) string {
-	if !strings.Contains(text, "<") {
+	if !strings.ContainsAny(text, "<&") {
 		return text
 	}
 	_, markdown := htmlToMarkdown([]byte(text), "")
@@ -604,72 +605,67 @@ func searchHTML(text string) string {
 }
 
 func (spec htmlResults) hits(r io.Reader) ([]webHit, error) {
-	data, err := io.ReadAll(r)
-	if err != nil {
-		return nil, err
-	}
-	resultClass := "class=\"" + spec.Anchor + "\""
-	page := string(data)
+	tokens := html.NewTokenizer(r)
 	var hits []webHit
-	start, scanned := -1, 0
-	for offset := 0; offset < len(page); {
-		at := strings.Index(page[offset:], resultClass)
-		if at < 0 {
-			break
-		}
-		at += offset
-		if anchor := strings.LastIndex(page[scanned:at], "<a"); anchor >= 0 {
-			start = scanned + anchor
-		}
-		scanned = at
-		tagTail, body, hasTagEnd := strings.Cut(page[at:], ">")
-		title, following, hasClose := strings.Cut(body, "</a>")
-		if start < 0 || !hasTagEnd || !hasClose {
-			break
-		}
-		offset = len(page) - len(following)
-		_, rest, hasHref := strings.Cut(page[start:at+len(tagTail)], `href="`)
-		href, _, hasQuote := strings.Cut(rest, `"`)
-		if !hasHref || !hasQuote {
+	var pending *webHit
+	for kind := tokens.Next(); kind != html.ErrorToken; kind = tokens.Next() {
+		if kind != html.StartTagToken {
 			continue
 		}
-		link := spec.link(decodeHTMLReferences([]byte(href)))
-		if !strings.HasPrefix(link, "http") || spec.Exclude != "" && strings.Contains(link, spec.Exclude) {
+		name, more := tokens.TagName()
+		if string(name) != "a" {
 			continue
 		}
-		// Use the original fragments so implicit HTML end tags and entity normalization
-		// cannot change the title or associate a snippet with the wrong result.
-		beforeNext, _, _ := strings.Cut(following, resultClass)
-		snippet := ""
-		if at := strings.Index(beforeNext, spec.Snippet); at >= 0 {
-			_, body, hasStart := strings.Cut(following[at:], ">")
-			if text, _, hasEnd := strings.Cut(body, "</a>"); hasStart && hasEnd {
-				snippet = decodeHTMLReferences([]byte(searchHTML(text)))
+		attrs := readHTMLAttrs(tokens, more)
+		classes := strings.Fields(attrs["class"])
+		switch {
+		case slices.Contains(classes, spec.Anchor):
+			pending = nil
+			link := spec.link(attrs["href"])
+			if !strings.HasPrefix(link, "http") || spec.Exclude != "" && strings.Contains(link, spec.Exclude) {
+				continue
 			}
+			if title, ok := searchAnchorText(tokens); ok {
+				hits = append(hits, webHit{title: title, link: link})
+				pending = &hits[len(hits)-1]
+			}
+		case pending != nil && slices.Contains(classes, spec.Snippet):
+			pending.snippet, _ = searchAnchorText(tokens)
+			pending = nil
 		}
-		hits = append(hits, webHit{title: decodeHTMLReferences([]byte(searchHTML(title))), link: link, snippet: snippet})
+	}
+	if err := tokens.Err(); err != io.EOF {
+		return nil, err
 	}
 	return hits, nil
 }
 
-func (spec htmlResults) link(link string) string {
-	if _, wrapped, ok := strings.Cut(link, spec.Redirect); ok && spec.Redirect != "" {
-		target, _, _ := strings.Cut(wrapped, "&")
-		var decoded strings.Builder
-		for i := 0; i < len(target); i++ {
-			ch := target[i]
-			switch {
-			case ch == '%' && i+2 < len(target):
-				if octet, err := strconv.ParseUint(target[i+1:i+3], 16, 8); err == nil {
-					ch = byte(octet)
-					i += 2
-				}
-			case ch == '+':
-				ch = ' '
+func searchAnchorText(tokens *html.Tokenizer) (string, bool) {
+	var body strings.Builder
+	for kind := tokens.Next(); kind != html.ErrorToken; kind = tokens.Next() {
+		if kind == html.EndTagToken {
+			if name, _ := tokens.TagName(); string(name) == "a" {
+				return searchHTML(body.String()), true
 			}
-			decoded.WriteByte(ch)
 		}
-		link = decoded.String()
+		body.Write(tokens.Raw())
+	}
+	return "", false
+}
+
+func (spec htmlResults) link(link string) string {
+	if spec.Redirect != "" {
+		u, err := url.Parse(link)
+		if err != nil {
+			return ""
+		}
+		query, err := url.ParseQuery(u.RawQuery)
+		if err != nil {
+			return ""
+		}
+		if query.Has(spec.Redirect) {
+			link = query.Get(spec.Redirect)
+		}
 	}
 	if strings.HasPrefix(link, "//") {
 		link = "https:" + link

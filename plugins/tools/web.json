@@ -3,5 +3,5 @@
   "tavily": {"url":"https://api.tavily.com/search","env":"TAVILY_API_KEY","keyHeader":"Authorization","prefix":"Bearer ","snippet":"content"},
   "exa": {"url":"https://api.exa.ai/search","env":"EXA_API_KEY","keyHeader":"X-API-Key","snippet":"text"},
   "searxng": {"snippet":"content"},
-  "duckduckgo": {"url":"https://html.duckduckgo.com/html/","headers":{"User-Agent":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"},"html":{"anchor":"result__a","snippet":"result__snippet","redirect":"uddg=","exclude":"duckduckgo.com/y.js"}}
+  "duckduckgo": {"url":"https://html.duckduckgo.com/html/","headers":{"User-Agent":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"},"html":{"anchor":"result__a","snippet":"result__snippet","redirect":"uddg","exclude":"duckduckgo.com/y.js"}}
 }

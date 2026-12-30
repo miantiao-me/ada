@@ -81,8 +81,8 @@ func (b *browser) panel(ctx context.Context, key rune, draft string) (*panel, er
 		return p, nil
 	case key == readline.CharBckSearch:
 		p.title, query, filter = "History", draft, true
-		for i := len(b.history) - 1; i >= 0; i-- {
-			rows = append(rows, choice{lineLabel(draftLabels.Replace(b.history[i]), 512), b.history[i]})
+		for _, entry := range slices.Backward(b.history) {
+			rows = append(rows, choice{lineLabel(draftLabels.Replace(entry), 512), entry})
 		}
 	case key == readline.CharNext || strings.HasPrefix(draft, "/resume ") && key == readline.CharPrev:
 		p.title = "Sessions"

@@ -9,11 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 
 	ada "github.com/miantiao-me/ada/src"
 	"github.com/miantiao-me/ada/src/wire"
@@ -31,10 +29,6 @@ func (opt options) oneShotPrompt(k *ada.Kernel) (ada.Prompt, error) {
 	for _, file := range opt.files {
 		block, err := ada.Attachment(k.CWD, file)
 		if err != nil {
-			// Ada's file lookup on macOS reports a non-directory path component as missing.
-			if runtime.GOOS == "darwin" && errors.Is(err, syscall.ENOTDIR) {
-				err = os.ErrNotExist
-			}
 			return p, ada.FileError("attach", file, err)
 		}
 		p.Blocks = append(p.Blocks, block)

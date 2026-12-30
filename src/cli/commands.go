@@ -247,11 +247,9 @@ func listModels(ctx context.Context, cfg ada.Config, opt options, out, stderr io
 			}
 		} else if refresh {
 			fmt.Fprintln(stderr, "refreshed the model catalog →", ada.ModelCatalogPath())
+			// Account lists refresh independently and keep their saved models on failure.
+			_ = ada.RefreshSubscriptionModels(ctx, cfg)
 		}
-	}
-	if refresh && !gateway && !refreshedAccount {
-		// Account model lists refresh independently and retain their saved lists on failure.
-		_ = ada.RefreshSubscriptionModels(ctx, cfg)
 	}
 	if ctx.Err() == context.Canceled {
 		return 130
@@ -277,11 +275,7 @@ func listModels(ctx context.Context, cfg ada.Config, opt options, out, stderr io
 	for _, row := range rows {
 		price := "-"
 		if cost := row.Spec.Cost; cost.Input > 0 || cost.Output > 0 {
-			amount := ada.FormatDecimal(cost.Input, 2) + "/" + ada.FormatDecimal(cost.Output, 2)
-			// The original table formats prices into a 48-byte buffer.
-			if len(amount) <= 48 {
-				price = amount
-			}
+			price = ada.FormatDecimal(cost.Input, 2) + "/" + ada.FormatDecimal(cost.Output, 2)
 		}
 		var details string
 		if row.Spec.Reasoning {

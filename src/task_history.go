@@ -136,14 +136,6 @@ func (k *Kernel) recoveryPoint(id string, events []Event) (*recoveryClaim, error
 		} else if e.Kind == "user" {
 			return nil, errors.New("a later prompt superseded this task")
 		}
-		var a struct {
-			Queued     []steeringNote `json:"queued_input"`
-			Budget     *taskBudget
-			Content    []wire.Block
-			Retry      []wire.Block      `json:"retry_calls"`
-			Invalid    map[string]string `json:"invalid_inputs"`
-			Executions map[string]string
-		}
 		switch e.Kind {
 		case "tool_result":
 			var result struct{ Budget *taskBudget }
@@ -153,18 +145,27 @@ func (k *Kernel) recoveryPoint(id string, events []Event) (*recoveryClaim, error
 			if result.Budget != nil {
 				claim.budget = *result.Budget
 			}
+			if result, ok := decodeStoredToolResult(e.Payload); ok && !result.Nested {
+				if i, active := pending[result.ID]; active {
+					ordered[i] = wire.Block{}
+					delete(pending, result.ID)
+				}
+			}
 		case "assistant", "user":
+			var a struct {
+				Queued     []steeringNote `json:"queued_input"`
+				Budget     *taskBudget
+				Content    []wire.Block
+				Retry      []wire.Block      `json:"retry_calls"`
+				Invalid    map[string]string `json:"invalid_inputs"`
+				Executions map[string]string
+			}
 			if err := json.Unmarshal(e.Payload, &a); err != nil {
 				return nil, err
 			}
 			if a.Budget != nil {
 				claim.budget = *a.Budget
 			}
-		case "steer_queued", "steer_withdrawn", "steer_undelivered", "steer":
-			claim.restoreNote(e)
-		}
-		switch e.Kind {
-		case "assistant", "user":
 			if e.Kind == "user" {
 				a.Content = a.Retry
 				claim.notes = a.Queued
@@ -186,13 +187,8 @@ func (k *Kernel) recoveryPoint(id string, events []Event) (*recoveryClaim, error
 				pending[b.ID] = len(ordered)
 				ordered = append(ordered, b)
 			}
-		case "tool_result":
-			if result, ok := decodeStoredToolResult(e.Payload); ok && !result.Nested {
-				if i, active := pending[result.ID]; active {
-					ordered[i] = wire.Block{}
-					delete(pending, result.ID)
-				}
-			}
+		case "steer_queued", "steer_withdrawn", "steer_undelivered", "steer":
+			claim.restoreNote(e)
 		}
 	}
 	for _, b := range ordered {

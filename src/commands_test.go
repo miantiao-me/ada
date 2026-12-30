@@ -610,7 +610,7 @@ func TestPromptMarkdownMetadataAndSizeLimit(t *testing.T) {
 	k, dir := mockKernel(t, "")
 	project := filepath.Join(dir, ".ada")
 	writeConfigFixture(t, filepath.Join(project, "commands", "review.md"),
-		"\ufeff---\r\ndescription: Review a file\r\nargument-hint: |\r\n  <file>\r\n\r\r\n  [notes]\r\n---\r\nReview $1.\r\n")
+		"\ufeff---\r\ndescription: Review a file\r\nargument-hint: |\r\n  <file>\r\n\r\n  [notes]\r\n---\r\nReview $1.\r\n")
 	writeConfigFixture(t, filepath.Join(project, "skills", "review-skill", "SKILL.md"),
 		"---\ndescription: >\n  Review one\n  file.\n---\nRead the review guide.\n")
 	for _, fixture := range []struct {
@@ -635,7 +635,7 @@ func TestPromptMarkdownMetadataAndSizeLimit(t *testing.T) {
 	if got := commands["review"]; got.Description != "Review a file" || got.ArgumentHint != "<file>\n\n[notes]\n" {
 		t.Errorf("review metadata = %q, %q", got.Description, got.ArgumentHint)
 	}
-	if got := commands["review-skill"].Description; got != "Review one file. " {
+	if got := commands["review-skill"].Description; got != "Review one file." {
 		t.Errorf("review-skill description = %q", got)
 	}
 	for _, section := range []string{"commands", "skills"} {
@@ -667,7 +667,7 @@ func TestPromptLibraryReportsInvalidNames(t *testing.T) {
 		if err := k.ReloadPlugins(t.Context(), "", &reload); err != nil {
 			t.Fatal(err)
 		}
-		want := "command " + path + `: invalid or reserved name "` + name + `" (use [a-z0-9_-], subfolders give dir:name)`
+		want := "command " + path + `: invalid or reserved name ` + fmt.Sprintf("%q", name) + ` (use [a-z0-9_-], subfolders give dir:name)`
 		if !strings.Contains(reload.String(), want) {
 			t.Errorf("reload missing %q:\n%s", want, &reload)
 		}
@@ -680,7 +680,7 @@ func TestPromptLibraryReportsInvalidNames(t *testing.T) {
 	var doctor strings.Builder
 	SkillStatus(dir, k.Config, &doctor)
 	for _, want := range []string{
-		`invalid name "` + name + `" (set a lowercase name using [a-z0-9_:-] in SKILL.md frontmatter)`,
+		`invalid name ` + fmt.Sprintf("%q", name) + ` (set a lowercase name using [a-z0-9_:-] in SKILL.md frontmatter)`,
 		`invalid name "bad\tname" (set a lowercase name using [a-z0-9_:-] in SKILL.md frontmatter)`,
 	} {
 		if !strings.Contains(doctor.String(), want) {

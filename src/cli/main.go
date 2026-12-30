@@ -332,11 +332,10 @@ func Run(parent context.Context, args []string, in *os.File, out, stderr io.Writ
 			fmt.Fprintln(stderr, "ada: the previous turn was interrupted. Check tool effects before continuing. No actions were retried.")
 		}
 		if !opt.modelSet {
-			if unavailable := k.ResumeModel(ctx, id, &k.Config); unavailable != "" {
+			if unavailable := resumeSessionModel(ctx, k, id); unavailable != "" {
 				fmt.Fprintf(stderr, "\x1b[2m[session was on %s, which is no longer available; using %s]\x1b[0m\n",
 					plain(ada.Redact(unavailable)), k.Config.Model)
 			}
-			k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
 		}
 	}
 	if opt.recover && id == "" {
@@ -371,6 +370,12 @@ func newPromptSession(ctx context.Context, k *ada.Kernel, p ada.Prompt) (string,
 	}
 	session, err := k.NewSession("")
 	return session.ID, err
+}
+
+func resumeSessionModel(ctx context.Context, k *ada.Kernel, id string) string {
+	unavailable := k.ResumeModel(ctx, id, &k.Config)
+	k.SetReportModel(k.Config.Model, k.Config.Effort, k.Config.FastMode())
+	return unavailable
 }
 
 func savedSession(store *ada.Store, cwd, ref string) (ada.Session, error) {

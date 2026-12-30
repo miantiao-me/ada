@@ -335,6 +335,28 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 	}
 }
 
+func TestSubscriptionGatewayKeepsLoginOnCatalogFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"data":[{"id":"new"}]}`)
+	}))
+	defer server.Close()
+	for _, previous := range []string{"", `{"access_token":"old","base_url":"http://localhost/v1","extra":42}`} {
+		env := environment{"ADA_KEYCHAIN_FILE": filepath.Join(t.TempDir(), "keys.json"), "XDG_CACHE_HOME": t.TempDir()}
+		if _, err := env.saveSecret("login:magpie", previous); err != nil {
+			t.Fatal(err)
+		}
+		// A directory allows staging in the parent but prevents the final rename.
+		if err := os.MkdirAll(env.subscriptionCatalogPath("magpie"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		err := SignInGateway(t.Context(), Config{env: env}, "magpie", server.URL, "fixture-new", io.Discard)
+		got, readErr := env.getSecret("login:magpie")
+		if err == nil || got != previous || (readErr != nil) != (previous == "") {
+			t.Fatalf("sign-in error = %v, saved login = %q, read error = %v", err, got, readErr)
+		}
+	}
+}
+
 func TestSubscriptionCatalogRefreshKeepsTheLastValidAccountList(t *testing.T) {
 	for _, tc := range []struct {
 		provider string
@@ -370,8 +392,12 @@ func TestSubscriptionCatalogRefreshKeepsTheLastValidAccountList(t *testing.T) {
 				tc.payload,
 				tc.payload + ` {}`,
 				`{"` + tc.list + `":[],` + tc.payload[1:],
-				strings.Replace(tc.payload, `"z-model"`, `"b-model"`, 1),
 			}
+			if tc.provider == "codex" {
+				// The slug is both the key and the default display name in the cache.
+				responses = append(responses, `{"models":[{"slug":"`+strings.Repeat("x", 2<<20)+`"}]}`)
+			}
+			responses = append(responses, strings.Replace(tc.payload, `"z-model"`, `"b-model"`, 1))
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer fixture-access" {
@@ -407,9 +433,14 @@ func TestSubscriptionCatalogRefreshKeepsTheLastValidAccountList(t *testing.T) {
 			if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
 				t.Fatalf("refresh rewrote the unchanged subscription catalog: %v", err)
 			}
-			for range responses[2 : len(responses)-1] {
+			for range 2 {
 				if _, err := fetchSubscriptionModels(t.Context(), cfg, tc.provider); err == nil {
 					t.Fatal("accepted a malformed catalog response")
+				}
+			}
+			if tc.provider == "codex" {
+				if _, err := fetchSubscriptionModels(t.Context(), cfg, tc.provider); err == nil || !strings.Contains(err.Error(), "too large to cache") {
+					t.Fatalf("oversized normalized catalog: %v", err)
 				}
 			}
 			data, err := os.ReadFile(path)
