@@ -28,6 +28,9 @@ func modifiedKey(sequence string) rune {
 		}
 		fallthrough
 	case uv.ModShift:
+		if key.Code == uv.KeyEnter || key.Code == uv.KeyKpEnter {
+			return shiftEnter
+		}
 		if ch, size := utf8.DecodeRuneInString(key.Text); size == len(key.Text) && size > 0 && unicode.IsPrint(ch) {
 			return ch
 		}

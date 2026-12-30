@@ -2540,6 +2540,7 @@ check "terminal pickers and reply search preserve drafts without submitting" 'gr
 check "first run offers sign-in and keeps the unsent prompt available" 'grep -qx "first-run-keeps-unsent-prompt" <<<"$out"' "$out"
 check "Ctrl+Enter queues messages separately from approvals and questions" 'grep -qx "queued-while-streaming" <<<"$out"' "$out"
 check "Enter guides the next model call and Ctrl+Enter queues the next user turn" 'grep -qx "enter-guides-ctrl-enter-queues" <<<"$out"' "$out"
+check "pasting keeps one editable draft and sends terminal images as attachments" 'grep -qx "paste-stays-in-draft" <<<"$out"' "$out"
 check "Enter during the final allowed model call preserves the message for a new turn" 'grep -qx "late-input-queued" <<<"$out"' "$out"
 check "Enter during manual compaction queues the next user turn" 'grep -qx "input-during-compaction" <<<"$out"' "$out"
 check "early input and tab-separated text cannot approve a pending write" 'grep -qx "approval-input-isolated" <<<"$out"' "$out"

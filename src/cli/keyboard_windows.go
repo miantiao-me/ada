@@ -44,6 +44,8 @@ func (e *lineEditor) startKeyboard() error {
 						if key.VirtualKeyCode == console.VK_RETURN && key.ControlKeyState&(console.LEFT_CTRL_PRESSED|console.RIGHT_CTRL_PRESSED) != 0 {
 							// Some consoles report the same Char for both Enter keys.
 							chars = append(chars, '\x1b', '[', '1', '3', ';', '5', 'u')
+						} else if key.VirtualKeyCode == console.VK_RETURN && key.ControlKeyState&console.SHIFT_PRESSED != 0 {
+							chars = append(chars, '\x1b', '[', '1', '3', ';', '2', 'u')
 						} else if key.Char != 0 {
 							chars = append(chars, uint16(key.Char))
 						}

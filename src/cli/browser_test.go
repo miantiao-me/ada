@@ -85,7 +85,7 @@ func TestPanelKeepsInputWithEditor(t *testing.T) {
 			e.keys <- test.input[i : i+1]
 		}
 		close(e.keys)
-		if got, err := e.read(t.Context(), e.draft, lineMarker, nil, false); got != test.want || err != nil || e.frame != "" {
+		if got, err := e.read(t.Context(), e.draft, lineMarker, nil, false); got.text != test.want || err != nil || e.frame != "" {
 			t.Errorf("%q gave %q, %v, want %q", test.input, got, err, test.want)
 		}
 	}
@@ -93,7 +93,7 @@ func TestPanelKeepsInputWithEditor(t *testing.T) {
 		e := newLineEditor(nil, tty)
 		e.browse = &browser{profile: colorprofile.ANSI}
 		e.input = "y" + string(k) + "es\r"
-		if got, err := e.read(t.Context(), e.draft, "> ", nil, true); got != "" || err != nil {
+		if got, err := e.read(t.Context(), e.draft, "> ", nil, true); got.text != "" || err != nil {
 			t.Fatalf("shortcut %#x in approval gave %q, %v", k, got, err)
 		}
 	}
@@ -230,7 +230,9 @@ func TestBrowserUsesOnlyCurrentWorkspaceAndLocalConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer k.Close()
-	for _, dir := range []string{cwd, filepath.Join(cwd, "other")} {
+	// The store keeps the path verbatim. Use the same resolved workspace as
+	// the picker even when the platform's temporary directory is a symlink.
+	for _, dir := range []string{k.CWD, filepath.Join(k.CWD, "other")} {
 		s, err := k.Store.NewSession(dir)
 		if err != nil {
 			t.Fatal(err)

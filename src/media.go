@@ -149,6 +149,40 @@ func ImageFileAt(cwd, path string) (wire.Block, error) {
 	return block, nil
 }
 
+// PastedImages applies the same read policy as @ mentions. Only validated
+// images may be attached. Keep terminal upload paths out of the prompt.
+func (c Config) PastedImages(cwd string, paths []string) ([]wire.Block, error) {
+	if len(paths) > maxMentions {
+		return nil, fmt.Errorf("at most %d pasted images per prompt", maxMentions)
+	}
+	var blocks []wire.Block
+	for i, raw := range paths {
+		path, err := c.env.resolvePath(cwd, raw)
+		if err != nil {
+			return nil, fmt.Errorf("cannot find pasted image %d", i+1)
+		}
+		if reason := c.attachmentDenial(cwd, raw, path); reason != "" {
+			return nil, fmt.Errorf("pasted image %d not attached (%s)", i+1, reason)
+		}
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("pasted image %d is not a regular file", i+1)
+		}
+		data, err := readFileLimited(path, maxImageBytes)
+		if errors.Is(err, errFileTooBig) {
+			return nil, errImageTooLarge
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot read pasted image %d", i+1)
+		}
+		block, err := Image(data)
+		if err != nil {
+			return nil, fmt.Errorf("pasted image %d: %w", i+1, err)
+		}
+		blocks = append(blocks, block)
+	}
+	return blocks, nil
+}
+
 func Attachment(cwd, path string) (wire.Block, error) {
 	path, err := ResolvePath(cwd, path)
 	if err != nil {

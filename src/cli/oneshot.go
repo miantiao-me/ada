@@ -137,7 +137,7 @@ func onTaskRunning(start func()) func(string) {
 
 func readSteering(k *ada.Kernel, id string, in io.Reader, stderr io.Writer) {
 	scanner := bufio.NewScanner(in)
-	scanner.Buffer(nil, 65538)
+	scanner.Buffer(nil, ada.MaxSteerBytes+2)
 	for scanner.Scan() {
 		if err := k.Steer(id, scanner.Text()); err != nil {
 			fmt.Fprintln(stderr, "ada:", err)

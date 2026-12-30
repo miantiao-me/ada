@@ -370,6 +370,40 @@ with terminal("--no-save", "--mode", "ask", env=env) as (proc, master, display):
 print("enter-guides-ctrl-enter-queues")
 
 
+# A large paste spans multiple tty reads. Its newlines and commands are data.
+# A terminal upload can arrive as a shell-escaped path in another paste.
+record.unlink(missing_ok=True)
+script.write_text('{"text":"First reply","delay_ms":700}\n{"text":"Image reply"}\n')
+image = Path("Application Support/rex/uploads/CleanShot 2026-12-30 at 15.33.55@2x.jpg").resolve()
+image.parent.mkdir(parents=True, exist_ok=True)
+image.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII="))
+path = str(image).replace(" ", "\\ ").encode()
+with terminal("--no-save", env=env) as (proc, master, display):
+    text = "first\r\n" + "\t多行正文\n" * 400 + "/exit\rlast"
+    os.write(master, b"\x1b[200~" + text.encode() + b"\x1b[201~!")
+    wait_for(master, display, lambda: b"last!" in display)
+    assert b"[403 lines]" in display and b"last!" in display and b"state=working:" not in display, display
+    assert not record.exists() and b"queued]" not in display, display
+    os.write(master, b"\r")
+    wait_for(master, display, lambda: b"First reply" in display)
+    os.write(master, b" \x1b[200~" + path[:30])
+    os.write(master, path[30:] + b" \x1b[201~" + "说明这张图".encode())
+    wait_for(master, display, lambda: "[Image]说明这张图".encode() in display)
+    assert b"[Image]" in display and b"queued]" not in display, display
+    os.write(master, b"\r")
+    wait_for(master, display, lambda: display.count(b"state=done:") == 2)
+    assert b"[1 queued]" in display and b"Image reply" in display, display
+    assert b"CleanShot" not in display and b"rex/uploads" not in display and len(display) < len(text.encode()), display
+    first, second = [json.loads(line)["messages"][-1]["content"] for line in record.read_text().splitlines()]
+    assert first[-1]["text"] == text.replace("\r\n", "\n").replace("\r", "\n") + "!", first
+    assert [b["text"] for b in second if b["type"] == "text"] == ["说明这张图"], second
+    [attached] = [b["source"] for b in second if b["type"] == "image"]
+    assert attached["media_type"] == "image/png" and base64.b64decode(attached["data"]) == image.read_bytes(), second
+    os.write(master, b"/exit\r")
+    assert proc.wait(timeout=3) == 0
+print("paste-stays-in-draft")
+
+
 # A turn with only one step closes input before its first model call. The
 # next Enter must survive that boundary, even if the first reply is streaming.
 record.unlink(missing_ok=True)
@@ -434,17 +468,23 @@ print("first-run-keeps-unsent-prompt")
 for split in (False, True):
     with terminal("--no-save", "--mode", "ask") as (proc, master, display):
         if split:
-            os.write(master, b"\x1b[200~start\r")
+            os.write(master, b"start\r\x1b[200~/exit\r")
             wait_for(master, display, lambda: b"state=blocked:kind=permission" in display)
             assert b"state=blocked:kind=permission" in display and b"Allow write?" not in display, display
-            os.write(master, b"/exit\r" + b"y\r" * 100 + b"\x1b[201~")
+            os.write(master, b"y\r" * 100 + b"\x1b[201~")
         else:
             os.write(master, b"start\r/exit\r" + b"y\r" * 100)
         wait_for(master, display, lambda: b"Allow write?" in display and b"> " in display.split(b"Allow write?")[-1])
         assert b"Allow write?" in display and not target.exists(), display
         os.write(master, b"y\tes\r")
+        if split:
+            wait_for(master, display, lambda: b"state=done:" in display and b"[102 lines]" in display.split(b"state=done:")[-1])
+            assert b"[102 lines]" in display.split(b"state=done:")[-1] and b"queued]" not in display, display
+            os.write(master, b"\x15/exit\r")
+        else:
+            assert b"[101 queued]" in display, display
         wait_for(master, display, lambda: b"state=clear:" in display)
-        assert b"[101 queued]" in display and b"the user denied this call" in display and not target.exists(), display
+        assert b"the user denied this call" in display and not target.exists(), display
         assert proc.wait(timeout=3) == 0, display
 
 with terminal("--no-save", "--mode", "ask") as (proc, master, display):

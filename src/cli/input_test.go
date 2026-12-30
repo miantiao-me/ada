@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +20,7 @@ func TestModifiedKeys(t *testing.T) {
 		want  rune
 	}{
 		{"\x1b[13;5u", ctrlEnter}, {"\x1b[27;5;13~", ctrlEnter},
+		{"\x1b[13;2u", shiftEnter}, {"\x1b[27;2;13~", shiftEnter},
 		{"\x1b[13;5:1u", ctrlEnter}, {"\x1b[13;5:3u", 0},
 		{"\x1b[13;69u", ctrlEnter}, {"\x1b[57414;5u", ctrlEnter},
 		{"\x1b[13u", '\r'}, {"\x1b[57414u", '\r'}, {"\x1b[27u", '\x1b'},
@@ -67,7 +67,7 @@ func TestLineDialogOwnsPaste(t *testing.T) {
 		e.keys <- "after"
 		close(e.keys)
 		line, err := e.read(t.Context(), editBuffer(), "> ", nil, tc.approval)
-		if err != nil || line != tc.want || e.pasting || e.input != "" || len(e.keys) != 1 {
+		if err != nil || line.text != tc.want || e.pasting || e.input != "" || len(e.keys) != 1 {
 			t.Errorf("pasted %q returned %q, %v with %d chunks left", tc.pasted, line, err, len(e.keys))
 		}
 	}
@@ -91,8 +91,8 @@ func TestLineInputDuringTurn(t *testing.T) {
 		e.keys = make(chan string)
 		close(e.keys)
 		e.state = new(readline.State)
-		e.unsent, e.input = []string{"retry later"}, "second\r"
-		if line, err := e.next(t.Context()); err != nil || line != "second" {
+		e.unsent, e.input = []inputLine{{text: "retry later"}}, "second\r"
+		if line, err := e.next(t.Context()); err != nil || line.text != "second" {
 			t.Fatalf("buffered line = %q, %v", line, err)
 		}
 		resume(t, e)
@@ -100,11 +100,12 @@ func TestLineInputDuringTurn(t *testing.T) {
 			t.Fatalf("recovered draft = %q", got)
 		}
 	})
-	t.Run("truncated paste", func(t *testing.T) {
+	t.Run("draft larger than steering limit", func(t *testing.T) {
 		e := newLineEditor(nil, tty)
 		e.keys = make(chan string)
 		close(e.keys)
-		e.input = strings.Repeat("x", bufio.MaxScanTokenSize+1) + "\r"
+		text := strings.Repeat("x", ada.MaxSteerBytes+1)
+		e.input = pasteKeys(text) + "\r"
 		active := &runningInput{steer: func(string) error {
 			t.Fatal("sent a truncated prompt")
 			return nil
@@ -113,7 +114,7 @@ func TestLineInputDuringTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 		resume(t, e)
-		if len(e.draft.text) != bufio.MaxScanTokenSize || len(e.pending) != 0 {
+		if string(e.draft.text) != text || len(e.pending) != 0 {
 			t.Fatalf("oversized input left %d draft characters and %d queued lines", len(e.draft.text), len(e.pending))
 		}
 	})
@@ -138,7 +139,18 @@ func TestLineInputDuringTurn(t *testing.T) {
 		},
 		{
 			name: "paste", input: ansi.BracketedPasteStart + "first\r\nse\x1b[13;5ucond\nthird" + ansi.BracketedPasteEnd + "\r",
-			attempts: []string{"third"}, queue: []string{"first", "second"},
+			attempts: []string{"first\nsecond\nthird"},
+		},
+		{
+			name: "keep indentation", input: pasteKeys("  one\r\n  two\n") + "\r", attempts: []string{"  one\n  two\n"},
+		},
+		{
+			name: "paste without submit", input: "before" + ansi.BracketedPasteStart + "a\r\n\t中\r/exit\n\x03" + ansi.BracketedPasteEnd + "after",
+			draft: "beforea\n\t中\n/exit\nafter",
+		},
+		{
+			name: "queue whole paste", input: ansi.BracketedPasteStart + "a\nb\n" + ansi.BracketedPasteEnd + "\x1b[13;5u",
+			queue: []string{"a\nb\n"},
 		},
 		{
 			name: "last request", input: "late\r", steerErr: fmt.Errorf("%w accepting input", ada.ErrNoActiveTask),
@@ -170,7 +182,10 @@ func TestLineInputDuringTurn(t *testing.T) {
 			if len(test.queue) == 0 {
 				resume(t, e)
 			}
-			if draft := e.draft.Reset(); !slices.Equal(attempts, test.attempts) || !slices.Equal(e.pending, test.queue) || draft != test.draft {
+			queued := slices.EqualFunc(e.pending, test.queue, func(line inputLine, want string) bool {
+				return line.text == want && len(line.images) == 0
+			})
+			if draft := e.draft.Reset(); !slices.Equal(attempts, test.attempts) || !queued || draft != test.draft {
 				t.Fatalf("steer %q, queue %q, draft %q", attempts, e.pending, draft)
 			}
 		})

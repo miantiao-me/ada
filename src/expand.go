@@ -147,6 +147,17 @@ func (env environment) resolveMention(cwd, raw string) (string, string, os.FileI
 	}
 }
 
+func (c Config) attachmentDenial(cwd, raw, path string) string {
+	if c.env.protectedWorkspacePath(cwd, path) {
+		return "credential store"
+	}
+	call := permissionCall{tool: "read", arg: raw, cwd: cwd, path: path, env: c.env}
+	if rule := call.matchingRule(c.Permissions.Deny, true); rule != "" {
+		return "denied by " + rule
+	}
+	return ""
+}
+
 func mentions(s Scope, prompt string) ([]wire.Block, string) {
 	var blocks []wire.Block
 	var notices []string
@@ -171,13 +182,8 @@ func mentions(s Scope, prompt string) ([]wire.Block, string) {
 		if info == nil {
 			continue
 		}
-		if env.protectedWorkspacePath(cwd, path) {
-			note(raw, "credential store")
-			continue
-		}
-		call := permissionCall{tool: "read", arg: raw, cwd: cwd, path: path, env: env}
-		if rule := call.matchingRule(s.Config.Permissions.Deny, true); rule != "" {
-			note(raw, "denied by "+rule)
+		if reason := s.Config.attachmentDenial(cwd, raw, path); reason != "" {
+			note(raw, reason)
 			continue
 		}
 		if len(files) < maxMentions && m.from == 0 && (info.IsDir() || info.Size() <= maxMediaFileBytes) {

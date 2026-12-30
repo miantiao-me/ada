@@ -95,7 +95,9 @@ ada --no-save   # keep this session in memory
 
 ## Terminal shortcuts
 
-While Ada works, press **Enter** to add instructions to the next model call in the current task. Press **Ctrl+Enter** to [queue a separate turn](integrations.md#cli). Use **Ctrl+J** if your terminal cannot distinguish Ctrl+Enter. At an idle prompt, all three send your message immediately.
+Paste multiple lines into [one draft](integrations.md#cli). Use **↑** and **↓** to move between lines and **Shift+Enter** to insert a line break in supported terminals. Paste a local image path to attach it as `[Image]`. Press **Backspace** just after the label to remove it.
+
+While Ada works, press **Enter** to add instructions to the next model call in the current task. Press **Ctrl+Enter** to [queue a separate turn](integrations.md#cli). Use **Ctrl+J** if your terminal cannot distinguish Ctrl+Enter. Messages with images queue as separate turns while Ada works. At an idle prompt, all three keys send your message immediately.
 
 In a list, type to filter and use the arrow keys to move. Enter fills the prompt. Review it and press Enter again to submit. Esc or Ctrl+C closes the list and keeps your draft.
 

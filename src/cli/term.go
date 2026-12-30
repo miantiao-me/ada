@@ -157,7 +157,7 @@ func cliQuestion(stdin *os.File, activity io.Writer, cancel context.CancelFunc, 
 			if errors.Is(err, readline.ErrInterrupt) {
 				cancel()
 			}
-			return line, err
+			return line.text, err
 		})
 	}
 }

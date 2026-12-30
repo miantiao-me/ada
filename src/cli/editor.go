@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -34,9 +33,10 @@ type lineEditor struct {
 	lastCR      bool
 	pasting     bool
 	pasteDialog bool
+	paste       strings.Builder // held across keyboard reads and turn boundaries
 	draft       *lineBuffer
-	unsent      []string // failed submissions, restored for editing only at an idle prompt
-	pending     []string
+	unsent      []inputLine // failed submissions, restored for editing only at an idle prompt
+	pending     []inputLine
 	commandAt   int // lines after a command must run in its resulting session
 	loginAt     int // last queued command that might prompt for credentials
 	dialogs     chan lineDialog
@@ -64,7 +64,7 @@ type lineDialog struct {
 }
 
 func newLineEditor(in, tty *os.File) *lineEditor {
-	return &lineEditor{in: in, tty: tty, draft: editBuffer(), dialogs: make(chan lineDialog)}
+	return &lineEditor{in: in, tty: tty, draft: newDraft(), dialogs: make(chan lineDialog)}
 }
 
 func (e *lineEditor) open() error {
@@ -139,36 +139,37 @@ func maySignIn(command, arg string) bool {
 // credentials, including lines already queued while another turn was running.
 func (e *lineEditor) startLogin() {
 	e.close()
-	e.input, e.pending, e.unsent, e.draft = "", nil, nil, editBuffer()
+	e.input, e.pending, e.unsent, e.draft = "", nil, nil, newDraft()
 	e.commandAt, e.loginAt = 0, 0
+	e.paste.Reset()
 	e.pasting, e.pasteDialog, e.lastCR = false, false, false
 }
 
-func (e *lineEditor) next(ctx context.Context) (string, error) {
+func (e *lineEditor) next(ctx context.Context) (inputLine, error) {
 	if err := e.open(); err != nil {
-		return "", err
+		return inputLine{}, err
 	}
 	if len(e.pending) != 0 {
 		line := e.pending[0]
-		e.pending[0] = ""
+		e.pending[0] = inputLine{}
 		e.pending = e.pending[1:]
 		e.commandAt = max(0, e.commandAt-1)
 		e.loginAt = max(0, e.loginAt-1)
-		e.commit(lineMarker, line)
+		e.commit(lineMarker, line.display())
 		return line, nil
 	}
 	// Do not join a failed submission to the next line or retry it automatically.
 	if len(e.unsent) > 0 && len(e.draft.text) == 0 && e.input == "" && !e.pasting {
-		e.draft.WriteString(e.unsent[0])
-		e.unsent[0] = ""
+		e.draft.restore(e.unsent[0])
+		e.unsent[0] = inputLine{}
 		e.unsent = e.unsent[1:]
 	}
 	return e.read(ctx, e.draft, lineMarker, nil, false)
 }
 
-func (e *lineEditor) enqueue(line string) {
+func (e *lineEditor) enqueue(line inputLine) {
 	e.pending = append(e.pending, line)
-	if prompt := strings.Trim(line, terminalWhitespace); strings.HasPrefix(prompt, "/") {
+	if prompt := line.prompt(); strings.HasPrefix(prompt, "/") {
 		e.commandAt = len(e.pending)
 		if maySignIn(splitCommand(prompt)) {
 			e.loginAt = e.commandAt
@@ -176,17 +177,16 @@ func (e *lineEditor) enqueue(line string) {
 	}
 }
 
-func (e *lineEditor) submitRunning(active *runningInput, key rune, line, prompt string) {
-	// A bare LF is Ctrl+J in raw mode. Keep pasted lines and slash commands in order.
-	if key != readline.CharEnter || e.pasting || active.steer == nil || e.commandAt != 0 || strings.HasPrefix(prompt, "/") {
+func (e *lineEditor) submitRunning(active *runningInput, key rune, line inputLine, prompt string) {
+	// The running task accepts text only. Images need a full user turn.
+	if key != readline.CharEnter || len(line.images) != 0 || active.steer == nil || e.commandAt != 0 || strings.HasPrefix(prompt, "/") {
 		e.enqueue(line)
 		return
 	}
 	e.setPrompt(promptRow{})
-	// The editor may have truncated a long paste. Apply the same limit as an idle prompt.
-	if len(line) >= bufio.MaxScanTokenSize {
-		fmt.Fprintln(promptWriter{e, e.tty}, lineTooLongMessage)
-		e.unsent = append(e.unsent, line)
+	if len(prompt) > ada.MaxSteerBytes {
+		fmt.Fprintln(promptWriter{e, e.tty}, "ada: guidance exceeds 64 KiB. Use Ctrl+Enter or Ctrl+J to queue this draft as one turn.")
+		e.draft.restore(line)
 		return
 	}
 	switch err := active.steer(prompt); {
@@ -235,7 +235,7 @@ func (e *lineEditor) dialog(ctx context.Context, message string, approval bool) 
 	}
 }
 
-func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, active *runningInput, approval bool) (string, error) {
+func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, active *runningInput, approval bool) (inputLine, error) {
 	defer e.setPrompt(promptRow{})
 	var question *lineDialog
 	var invalid bool
@@ -270,7 +270,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				if err == readline.ErrInterrupt {
 					active.interrupt()
 				}
-				q.reply <- line
+				q.reply <- line.text
 				continue
 			}
 			prefix := marker
@@ -287,7 +287,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 			}
 			select {
 			case <-ctx.Done():
-				return "", ctx.Err()
+				return inputLine{}, ctx.Err()
 			case <-e.resize:
 			case q := <-dialogs:
 				question = &q
@@ -295,7 +295,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				e.wake()
 			case chunk, ok := <-e.keys:
 				if !ok {
-					return "", io.EOF
+					return inputLine{}, io.EOF
 				}
 				if chunk == "" {
 					e.waiting = false
@@ -325,7 +325,12 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				n += end
 				text = e.input[:n]
 			}
-			if (!buf.WriteString(text) || key == '\t') && approval {
+			switch {
+			case e.pasting && !e.pasteDialog:
+				e.appendPaste(text)
+			case marker == lineMarker:
+				e.writeDraft(buf, text)
+			case !buf.WriteString(text) || approval && key == '\t':
 				invalid = true
 			}
 			e.input, e.lastCR = e.input[n:], false
@@ -333,7 +338,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 		}
 		e.input = e.input[n:]
 		// Pasted control characters must not trigger editor shortcuts.
-		if e.pasting && key != pasteEnd && key != '\r' && key != '\n' && (key != readline.CharInterrupt || e.pasteDialog) {
+		if e.pasting && key != pasteEnd && key != '\r' && key != '\n' {
 			invalid = approval
 			continue
 		}
@@ -345,12 +350,23 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				invalid = true
 			} else if e.browse != nil && active == nil && buf == e.draft && marker == lineMarker && e.loginAt == 0 {
 				if err := e.openPanel(ctx, key); err != nil {
-					return "", err
+					return inputLine{}, err
 				}
 			}
-		case pasteStart, pasteEnd:
-			e.pasting = key == pasteStart
-			e.pasteDialog = e.pasting && marker != lineMarker
+		case pasteStart:
+			e.pasting, e.pasteDialog = true, marker != lineMarker
+		case pasteEnd:
+			if e.pasting && !e.pasteDialog {
+				e.writeDraft(buf, e.paste.String())
+				e.paste.Reset()
+			}
+			e.pasting, e.pasteDialog = false, false
+		case shiftEnter:
+			if marker == lineMarker {
+				e.writeDraft(buf, "\n")
+			} else {
+				invalid = approval
+			}
 		case readline.CharCtrlJ, readline.CharEnter, ctrlEnter:
 			if key == ctrlEnter && marker != lineMarker {
 				invalid = approval
@@ -359,22 +375,26 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 			if key == readline.CharCtrlJ && previousCR {
 				continue
 			}
-			if e.pasting && marker != lineMarker {
+			if e.pasting && !e.pasteDialog {
+				e.appendPaste("\n")
+				continue
+			}
+			if e.pasting {
 				// Keep questions single-line and require an explicit Enter after
 				// the complete paste. A multiline paste cannot grant approval.
 				invalid = approval
 				buf.WriteString(" ")
 				continue
 			}
-			line := buf.Reset()
-			prompt := strings.Trim(line, terminalWhitespace)
+			line := buf.take()
+			prompt := line.prompt()
 			if marker == lineMarker && prompt == "" {
 				continue
 			}
 			if active == nil {
-				e.commit(marker, line)
+				e.commit(marker, line.display())
 				if invalid {
-					return "", nil
+					return inputLine{}, nil
 				}
 				return line, nil
 			}
@@ -383,23 +403,23 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 			e.pasting = false
 			if active != nil {
 				active.interrupt()
-				return "", ctx.Err()
+				return inputLine{}, ctx.Err()
 			}
 			e.commit(marker, buf.Reset()+"^C")
-			return "", readline.ErrInterrupt
+			return inputLine{}, readline.ErrInterrupt
 		case readline.CharDelete, forwardDelete:
 			if len(buf.text) != 0 || key == forwardDelete {
 				editKey(buf, key)
 			} else if active == nil {
 				e.commit(marker, "")
-				return "", io.EOF
+				return inputLine{}, io.EOF
 			} else {
-				e.enqueue("/exit")
+				e.enqueue(inputLine{text: "/exit"})
 			}
 		case readline.CharCtrlZ:
 			e.setPrompt(promptRow{})
 			if err := e.suspend(); err != nil {
-				return "", err
+				return inputLine{}, err
 			}
 		case readline.CharCtrlL:
 			e.setPrompt(promptRow{})
@@ -410,7 +430,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 			}
 		}
 	}
-	return "", ctx.Err()
+	return inputLine{}, ctx.Err()
 }
 
 // A wake can split a paste marker. Show the prompt even for a lone ESC,
@@ -444,6 +464,7 @@ const (
 	pageUp
 	pageDown
 	ctrlEnter
+	shiftEnter
 	ctrlO = 15
 )
 

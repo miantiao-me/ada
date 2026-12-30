@@ -116,6 +116,35 @@ func TestFileMentionsAcceptGroupedLineNumbers(t *testing.T) {
 	}
 }
 
+func TestPastedImages(t *testing.T) {
+	cwd, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Permissions: Rules{Deny: []string{"read(blocked.jpg)"}}}
+	data := []byte("\xff\xd8\xff\xe0")
+	for _, name := range []string{"CleanShot @2x.jpg", "blocked.jpg", ".env.jpg"} {
+		if err := os.WriteFile(filepath.Join(cwd, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "text.jpg"), []byte("private text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(cwd, "CleanShot @2x.jpg")
+	blocks, err := cfg.PastedImages(cwd, []string{image})
+	if err != nil || len(blocks) != 1 || blocks[0].Type != "image" || blocks[0].Source["media_type"] != "image/jpeg" ||
+		blocks[0].Source["data"] != base64.StdEncoding.EncodeToString(data) || strings.Contains(wire.JSON(blocks), "CleanShot") {
+		t.Fatalf("image = %+v, %v", blocks, err)
+	}
+	for _, name := range []string{"blocked.jpg", ".env.jpg", "missing.jpg", "text.jpg", "."} {
+		blocks, err := cfg.PastedImages(cwd, []string{image, filepath.Join(cwd, name)})
+		if err == nil || len(blocks) != 0 || strings.Contains(err.Error(), cwd) {
+			t.Errorf("%q returned %+v, %v", name, blocks, err)
+		}
+	}
+}
+
 func TestImageAttachmentSizeLimit(t *testing.T) {
 	// Headers at 8000x2 and 8001x2. Only the dimension metadata is needed.
 	for _, tc := range []struct{ name, accepted, rejected string }{

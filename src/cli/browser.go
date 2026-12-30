@@ -217,7 +217,7 @@ func (p *panel) filter() {
 // second terminal reader here would race approvals and bracketed paste.
 func (e *lineEditor) openPanel(ctx context.Context, key rune) error {
 	e.setPrompt(promptRow{})
-	p, err := e.browse.panel(ctx, key, string(e.draft.text))
+	p, err := e.browse.panel(ctx, key, draftLabels.Replace(draftText(e.draft.text)))
 	if err != nil {
 		fmt.Fprintln(promptWriter{e, e.tty}, plain(ada.Redact(err.Error())))
 		return nil

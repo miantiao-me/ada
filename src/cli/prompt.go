@@ -43,10 +43,22 @@ type promptRow struct {
 	cells, cursor int
 }
 
+// Keep the live draft on a single terminal row, including while replies stream.
+// These substitutions are for display only. The cursor still moves over real
+// newlines and treats an entire image as one character.
+var draftLabels = strings.NewReplacer("\n", "↵", "\x00", "[Image]")
+
 func promptLine(marker string, buf *lineBuffer, width int) promptRow {
 	start := ansi.StringWidth(marker)
 	if start >= width-2 {
 		marker, start = lineMarker, ansi.StringWidth(lineMarker)
+	}
+	if buf.breaks > 0 {
+		label := fmt.Sprintf("[%d lines] ", buf.breaks+1)
+		if start+len(label)+8 < width {
+			marker += terminalDim + label + terminalReset
+			start += len(label)
+		}
 	}
 	// Leave the last column unused. Many terminals defer wrapping there until
 	// the next printable character, making an erase on Enter ambiguous.
@@ -55,8 +67,8 @@ func promptLine(marker string, buf *lineBuffer, width int) promptRow {
 	pos := buf.cursor()
 	lo, hi := buf.bounds[max(0, pos-width)], buf.bounds[min(len(buf.bounds)-1, pos+width)]
 	cursor := buf.bounds[pos]
-	left := displayTabs(string(buf.text[lo:cursor]), start)
-	right := displayTabs(string(buf.text[cursor:hi]), start+ansi.StringWidth(left))
+	left := displayTabs(draftLabels.Replace(draftText(buf.text[lo:cursor])), start)
+	right := displayTabs(draftLabels.Replace(draftText(buf.text[cursor:hi])), start+ansi.StringWidth(left))
 	// Keep text on both sides of the cursor visible while moving through a
 	// long line. TruncateLeft retains a wide glyph if the cut falls inside it.
 	leftRoom := room - min(room/3, ansi.StringWidth(right))
@@ -128,6 +140,15 @@ func (e *lineEditor) setPromptLocked(prompt promptRow) {
 }
 
 func (e *lineEditor) commit(marker, line string) {
+	if marker == lineMarker {
+		width := e.width()
+		if n := strings.Count(line, "\n"); n > 0 {
+			line = fmt.Sprintf("[%d lines] %s", n+1, strings.ReplaceAll(line, "\n", "↵"))
+		}
+		if len(line) > width*2 {
+			line = ansi.Truncate(displayTabs(line, ansi.StringWidth(marker)), width-1-ansi.StringWidth(marker), "…")
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.prompt.text == marker+line && e.column == 0 {

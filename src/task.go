@@ -270,6 +270,9 @@ func (t *taskRun) modelContext(ctx context.Context) (context.Context, func()) {
 	return c, func() { t.mu.Lock(); t.interrupt = nil; t.mu.Unlock(); cancel() }
 }
 
+// MaxSteerBytes is the size limit for one instruction to a running task.
+const MaxSteerBytes = 65536
+
 // ErrNoActiveTask means the session can no longer take input for this turn.
 var ErrNoActiveTask = errors.New("session has no active task")
 
@@ -278,7 +281,7 @@ func (k *Kernel) Steer(id, text string) error {
 	return err
 }
 func (k *Kernel) control(id, op, text, key string) (string, error) {
-	if op != "_ada/withdraw" && (strings.TrimSpace(text) == "" || len(text) > 65536) {
+	if op != "_ada/withdraw" && (strings.TrimSpace(text) == "" || len(text) > MaxSteerBytes) {
 		return "", errors.New("steering requires 1–65536 bytes of text")
 	}
 	k.mu.Lock()

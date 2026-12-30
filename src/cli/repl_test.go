@@ -22,6 +22,8 @@ func TestReplHelpStylesAndAlignsCommands(t *testing.T) {
 		"\x1b[1mcommands\x1b[0m\n  \x1b[36m/help                       \x1b[0m Show commands\n",
 		"\x1b[1magent commands\x1b[0m\n  \x1b[36m/group [任务]               \x1b[0m Group notes\n",
 		"@path attaches a file",
+		"Shift+Enter inserts a line",
+		"Backspace removes [Image]",
 		"https://ada.agi.li/",
 		"Enter guides the next model call",
 		"Ctrl+Enter or Ctrl+J queues a new turn",
@@ -152,7 +154,7 @@ func TestLineEditingGraphemes(t *testing.T) {
 			}
 			e.keys <- "\r"
 			close(e.keys)
-			if got, err := e.read(t.Context(), e.draft, lineMarker, nil, false); err != nil || got != tc.want {
+			if got, err := e.read(t.Context(), e.draft, lineMarker, nil, false); err != nil || got.text != tc.want {
 				t.Errorf("input %q in %d-byte chunks submitted %q, %v, want %q", tc.keys, size, got, err, tc.want)
 			}
 		}
@@ -182,8 +184,8 @@ func TestLineDialogDuringPasteStart(t *testing.T) {
 		e.read(t.Context(), e.draft, lineMarker, &runningInput{interrupt: func() {}}, false)
 		select {
 		case answer := <-reply:
-			if answer != "no" || len(e.pending) != 1 || e.pending[0] != "yes" {
-				t.Errorf("split at %d: answer %q, queued %q", split, answer, e.pending)
+			if answer != "no" || len(e.pending) != 0 || string(e.draft.text) != "yes\n" {
+				t.Errorf("split at %d: answer %q, draft %q, queued %q", split, answer, string(e.draft.text), e.pending)
 			}
 		default:
 			t.Errorf("split at %d: unanswered dialog", split)
@@ -202,7 +204,7 @@ func TestLineApprovalRejectsIgnoredKeys(t *testing.T) {
 		e.keys = make(chan string)
 		close(e.keys)
 		e.input = keys + "\r"
-		if line, err := e.read(t.Context(), e.draft, "> ", nil, true); err != nil || line != "" {
+		if line, err := e.read(t.Context(), e.draft, "> ", nil, true); err != nil || line.text != "" {
 			t.Errorf("approval input %q returned %q, %v", keys, line, err)
 		}
 	}

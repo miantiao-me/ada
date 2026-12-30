@@ -69,7 +69,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 		base.PermissionMode = current.PermissionMode
 		return nil
 	}
-	readLine := func() (string, error) {
+	readLine := func() (inputLine, error) {
 		if editor != nil {
 			return editor.next(ctx)
 		}
@@ -77,15 +77,15 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 			fmt.Fprint(stderr, lineMarker)
 		}
 		if scan.Scan() {
-			return scan.Text(), nil
+			return inputLine{text: scan.Text()}, nil
 		}
 		if interactive {
 			fmt.Fprintln(stderr)
 		}
 		if err := scan.Err(); err != nil {
-			return "", err
+			return inputLine{}, err
 		}
-		return "", io.EOF
+		return inputLine{}, io.EOF
 	}
 	terminal := terminalStatus(stderr)
 	var resume programResume
@@ -117,14 +117,14 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 				quit()
 			}
 			return status
-		case errors.Is(err, bufio.ErrTooLong), len(line) >= bufio.MaxScanTokenSize:
+		case errors.Is(err, bufio.ErrTooLong), editor == nil && len(line.text) >= bufio.MaxScanTokenSize:
 			fmt.Fprintln(stderr, lineTooLongMessage)
 			return 1
 		case err != nil:
 			fmt.Fprintln(stderr, "ada: cannot read prompt from stdin")
 			return 1
 		}
-		prompt := strings.Trim(line, terminalWhitespace)
+		prompt := line.prompt()
 		if prompt == "" {
 			continue
 		}
@@ -241,16 +241,31 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 				continue
 			}
 		}
+		p := ada.Prompt{Text: prompt, Approve: approve}
+		if len(line.images) != 0 {
+			cfg, _, err := k.EffectiveConfig(ctx, k.CWD, k.Config)
+			if err == nil {
+				p.Blocks, err = cfg.PastedImages(k.CWD, line.images)
+			}
+			if err != nil {
+				fmt.Fprintln(stderr, "ada:", ada.Redact(err.Error()))
+				editor.unsent = append(editor.unsent, line)
+				continue
+			}
+			p.Text = strings.Trim(strings.ReplaceAll(line.text, "\x00", " "), terminalWhitespace)
+		}
 		terminal.report("working")
 		if id == "" {
 			var err error
-			id, err = newPromptSession(ctx, k, ada.Prompt{Text: prompt})
+			id, err = newPromptSession(ctx, k, p)
 			if err != nil {
 				if !interactive {
 					status = 1
 				}
 				fmt.Fprintln(stderr, "ada:", ada.Redact(err.Error()))
-				if editor != nil && editor.browse != nil && editor.browse.remember(prompt) {
+				if len(line.images) != 0 {
+					editor.unsent = append(editor.unsent, line)
+				} else if editor != nil && editor.browse != nil && editor.browse.remember(prompt) {
 					fmt.Fprintln(stderr, "Ctrl+G to choose a model · Ctrl+R to recall your unsent prompt")
 				}
 				terminal.finish(ada.Result{}, err)
@@ -258,7 +273,7 @@ func lineLoop(ctx context.Context, k *ada.Kernel, id string, opt options, in *os
 			}
 			resume.session(opt, k.CWD, id, k.Config.PermissionMode)
 		}
-		if err := client.turn(ctx, k, id, prompt, in, approve, editor); err != nil && !interactive {
+		if err := client.turn(ctx, k, id, p, in, editor); err != nil && !interactive {
 			status = 1
 		}
 	}
@@ -609,23 +624,22 @@ func (c *lineClient) showGuidance(text string) {
 	fmt.Fprintln(c.activity, c.style("[next model call]", terminalDim), lineLabel(text, 120))
 }
 
-func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id, prompt string, in *os.File, approve ada.Approve, editor *lineEditor) error {
+func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, in *os.File, editor *lineEditor) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	finished := false
 	started := time.Now()
 	activity := c.activity
-	p := ada.Prompt{Text: prompt, Approve: approve}
 	var finishInput func()
 	if editor != nil {
 		activity = editor.tty
-		if editor.browse != nil {
-			editor.browse.remember(prompt)
+		if editor.browse != nil && len(p.Blocks) == 0 {
+			editor.browse.remember(p.Text)
 		}
 		defer editor.startWait()()
 		input := runningInput{interrupt: stop}
 		// Manual compaction returns after the summary, outside the model loop.
-		if command, _ := splitCommand(prompt); command != "/compact" {
+		if command, _ := splitCommand(p.Text); command != "/compact" {
 			input.steer = func(text string) error { return c.steer(k, id, text) }
 			p.OnSteer = c.showGuidance
 		}
@@ -1065,6 +1079,12 @@ func replHelp(commands []ada.Command) string {
 			fmt.Fprintf(&b, "  %s%s%s%s %s\n", terminalAccent, label, padding, terminalReset, description)
 		}
 	}
-	b.WriteString(terminalDim + "@path attaches a file, @path:10-20 attaches a range\nWhile Ada works, Enter guides the next model call\nCtrl+Enter or Ctrl+J queues a new turn\nCtrl+P commands · Ctrl+G models · Ctrl+N sessions · Ctrl+R history · Ctrl+O last reply\nCtrl+C cancels a turn · Ctrl+D exits\n" + websiteURL + terminalReset)
+	b.WriteString(terminalDim + "@path attaches a file, @path:10-20 attaches a range\n" +
+		"Paste into one draft · Shift+Enter inserts a line · ↑↓ move between lines\n" +
+		"Paste a local image path to attach it · Backspace removes [Image]\n" +
+		"While Ada works, Enter guides the next model call · Images queue a new turn\n" +
+		"Ctrl+Enter or Ctrl+J queues a new turn\n" +
+		"Ctrl+P commands · Ctrl+G models · Ctrl+N sessions · Ctrl+R history · Ctrl+O last reply\n" +
+		"Ctrl+C cancels a turn · Ctrl+D exits\n" + websiteURL + terminalReset)
 	return b.String()
 }
