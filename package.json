@@ -12,6 +12,10 @@
     "dev": "npm run dev -w website",
     "build": "npm run build -w website",
     "deploy": "npm run deploy -w website",
+    "test:build": "node --test npm/release.test.js \"website/scripts/*.test.ts\"",
     "pack:cli": "node npm/build.ts"
+  },
+  "devDependencies": {
+    "semver": "7.8.6"
   }
 }

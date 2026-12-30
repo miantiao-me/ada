@@ -110,6 +110,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: node scripts/release-size.ts
+      - run: npm install --workspaces=false --ignore-scripts --no-audit --no-fund
       - name: Build release model catalog
         run: node website/scripts/models.ts dist/models.json
       - name: Pack npm distributions
@@ -232,6 +233,7 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - run: npm install --workspaces=false --ignore-scripts --no-audit --no-fund
       - name: Verify stable Homebrew pins
         env:
           GH_TOKEN: ${{ github.token }}
@@ -261,6 +263,7 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - run: npm install --workspaces=false --ignore-scripts --no-audit --no-fund
       - uses: actions/download-artifact@v4
         with:
           name: npm-packages

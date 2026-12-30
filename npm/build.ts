@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process"
 import { chmodSync, copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
+import semver from "semver"
 import cli from "./package.json" with { type: "json" }
 
 const [release, source = "dist"] = process.argv.slice(2)
 const version = release === "dev" ? "0.0.0-dev" : release
-if (!version || !/^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(version)) {
+if (semver.valid(version) !== version) {
   throw new Error("Usage: npm run pack:cli -- <version> [release directory]")
 }
 const output = resolve(import.meta.dirname, "../build/npm")

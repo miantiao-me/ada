@@ -1,14 +1,15 @@
 import assert from "node:assert/strict"
 import { readFileSync, writeFileSync } from "node:fs"
+import semver from "semver"
 
 const [version, manifest = "dist/checksums.txt"] = process.argv.slice(2)
-assert.match(version, /^\d+\.\d+\.\d+$/, "Homebrew requires a stable release")
+assert.ok(semver.valid(version) === version && !semver.prerelease(version), "Homebrew requires a stable release")
 const path = "Formula/ada.rb"
 const source = readFileSync(path, "utf8")
 const current = source.match(/^  release = "([^"]*)"$/m)?.[1]
 assert.notEqual(current, undefined, "Missing Homebrew release")
 if (current) {
-  assert.ok(version.localeCompare(current, "en", { numeric: true }) >= 0, "Refusing a Homebrew downgrade")
+  assert.ok(!semver.lt(version, current), "Refusing a Homebrew downgrade")
 }
 
 const sums = readFileSync(manifest, "utf8").trimEnd().split(/\r?\n/)

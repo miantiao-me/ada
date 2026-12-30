@@ -3,16 +3,13 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { setTimeout } from "node:timers/promises"
+import semver from "semver"
 
-const registry = "https://registry.npmjs.org"
-const packages = JSON.parse(readFileSync("build/npm/packages.json", "utf8"))
-const version = process.argv[2]
-assert.match(version, /^\d+\.\d+\.\d+(-[\w.-]+)?$/)
-assert.ok(parseInt(version, 10) >= 2, "ada 1.x belongs to the previous CLI")
-const tag = version.includes("-") ? "next" : "latest"
-const main = packages.at(-1)
-assert.equal(main.name, "ada")
-assert.deepEqual(packages.slice(0, -1).map((pkg: { name: string }) => pkg.name), Object.keys(main.optionalDependencies))
+export function publishTag(version: string) {
+  assert.equal(semver.valid(version), version, "Expected a canonical npm version")
+  assert.ok(semver.major(version) >= 2, "ada 1.x belongs to the previous CLI")
+  return semver.prerelease(version) ? "next" : "latest"
+}
 
 function digest(data: Uint8Array) {
   return "sha512-" + createHash("sha512").update(data).digest("base64")
@@ -30,25 +27,36 @@ async function fetchPublished(url: string) {
   return response
 }
 
-// Only promote the entry point once every exact dependency is downloadable.
-for (const { name, version: packed, dist } of packages) {
-  assert.equal(packed, version)
-  const file = "build/npm/" + dist.tarball
-  const integrity = digest(readFileSync(file))
-  assert.equal(integrity, dist.integrity, file)
-  const url = `${registry}/${name.replace("/", "%2f")}/${version}`
-  let response = await fetch(url)
-  if (response.status === 404) {
-    await response.body?.cancel()
-    execFileSync("npm", ["publish", file, "--registry", registry, "--access", "public", "--tag", tag, "--ignore-scripts"], {
-      stdio: "inherit",
-    })
-    response = await fetchPublished(url)
+// Node 24.0 and 24.1 lack import.meta.main.
+if (import.meta.main ?? (process.argv[1] === import.meta.filename)) {
+  const registry = "https://registry.npmjs.org"
+  const version = process.argv[2]
+  const tag = publishTag(version)
+  const packages = JSON.parse(readFileSync("build/npm/packages.json", "utf8"))
+  const main = packages.at(-1)
+  assert.equal(main.name, "ada")
+  assert.deepEqual(packages.slice(0, -1).map((pkg: { name: string }) => pkg.name), Object.keys(main.optionalDependencies))
+
+  // Only promote the entry point once every exact dependency is downloadable.
+  for (const { name, version: packed, dist } of packages) {
+    assert.equal(packed, version)
+    const file = "build/npm/" + dist.tarball
+    const integrity = digest(readFileSync(file))
+    assert.equal(integrity, dist.integrity, file)
+    const url = `${registry}/${name.replace("/", "%2f")}/${version}`
+    let response = await fetch(url)
+    if (response.status === 404) {
+      await response.body?.cancel()
+      execFileSync("npm", ["publish", file, "--registry", registry, "--access", "public", "--tag", tag, "--ignore-scripts"], {
+        stdio: "inherit",
+      })
+      response = await fetchPublished(url)
+    }
+    if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)
+    const published = await response.json()
+    assert.equal(published.dist.integrity, integrity, `${name}@${version} differs from the release artifact`)
+    const tarball = await fetchPublished(published.dist.tarball)
+    assert.equal(digest(await tarball.bytes()), integrity)
+    console.log(`Verified ${name}@${version}`)
   }
-  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)
-  const published = await response.json()
-  assert.equal(published.dist.integrity, integrity, `${name}@${version} differs from the release artifact`)
-  const tarball = await fetchPublished(published.dist.tarball)
-  assert.equal(digest(await tarball.bytes()), integrity)
-  console.log(`Verified ${name}@${version}`)
 }
