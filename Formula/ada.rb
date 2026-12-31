@@ -18,11 +18,11 @@ class Ada < Formula
     on_intel { target = "linux-x64" }
   end
 
-  release = "2.3.2"
+  release = "2.3.3"
   checksums = {
-    "darwin-arm64" => "0de57ab2d6676f63714b73366d9a440fb674ee1a9d3af4de2e243a2382745907",
-    "linux-arm64"  => "7e80a22cde2f70abc59812f22ca269e33383c23214f87a6364ecc526893360de",
-    "linux-x64"    => "6f8edf63d3678e228b3065ac7802ed6cdcc19d4a0872ad1db7c6e4ef5458e78a",
+    "darwin-arm64" => "49b565babb6b66a673fa8f11489cf906c6d187fd46ad3077ccb33ad3b56f73ea",
+    "linux-arm64"  => "cc039f544e8aedb6b6fe7359967b49c8503ad210913f1a5963037ef1edb1a5b8",
+    "linux-x64"    => "aa205ecf7400d85a2cf822a731bc94b611ee650dc66205b399ee21d37fbb9753",
   }
   version release
   url "https://github.com/miantiao-me/ada/releases/download/v#{release}/ada-#{target}", using: :nounzip
