@@ -13,7 +13,6 @@ import threading
 import time
 from pathlib import Path
 
-
 program = Path(sys.argv[1]).resolve()
 secret = b"private-fixture-token"
 discovering = threading.Event()
@@ -39,9 +38,11 @@ class Gateway(http.server.BaseHTTPRequestHandler):
 
 
 def check(home, stage, repl=False, key=False):
-    env = dict(HOME=home, XDG_CONFIG_HOME=home / "config", XDG_CACHE_HOME=home / "cache",
-               XDG_DATA_HOME=home / "data", ADA_DB=home / "ada.db", ADA_KEYCHAIN_FILE=home / "keys.json",
-               ADA_OFFLINE="1", ADA_NO_BROWSER="1", TERM="xterm-256color", PATH=os.environ["PATH"])
+    env = {
+        "HOME": home, "XDG_CONFIG_HOME": home / "config", "XDG_CACHE_HOME": home / "cache",
+        "XDG_DATA_HOME": home / "data", "ADA_DB": home / "ada.db", "ADA_KEYCHAIN_FILE": home / "keys.json",
+        "ADA_OFFLINE": "1", "ADA_NO_BROWSER": "1", "TERM": "xterm-256color", "PATH": os.environ["PATH"],
+    }
     master, slave = pty.openpty()
     original = termios.tcgetattr(slave)
     display = bytearray()
@@ -123,7 +124,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
 # A pipe can remain open with an incomplete token. Interrupting login must
 # unblock this read without consuming an EOF or saving the partial token.
 with tempfile.TemporaryDirectory() as root:
-    env = dict(HOME=root, ADA_KEYCHAIN_FILE=str(Path(root, "keys.json")), ADA_OFFLINE="1", PATH=os.environ["PATH"])
+    env = {"HOME": root, "ADA_KEYCHAIN_FILE": str(Path(root, "keys.json")), "ADA_OFFLINE": "1", "PATH": os.environ["PATH"]}
     with subprocess.Popen([program, "login", "magpie"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, cwd=root, env=env) as proc:
         try:

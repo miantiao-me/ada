@@ -51,7 +51,7 @@ func (k *Kernel) publishAgentReport(s Scope, job *agentJob, report queuedAgentRe
 		// The recorded branch ended before this report was delivered.
 		delete(k.agentJobs, job.session)
 	default:
-		job.reportPending = true
+		job.state = agentReportPending
 		s.activity.reports = append(s.activity.reports, report)
 	}
 	var admission *reportAdmission
@@ -157,6 +157,14 @@ func (k *Kernel) deliverAgentReports(ctx context.Context, s Scope) error {
 	return err
 }
 
+// A report turn takes each batch exactly once, even if it pauses before its first request.
+func (k *Kernel) flushReportBatch(ctx context.Context, session string, batch *[]queuedAgentReport) error {
+	reports := *batch
+	*batch = nil
+	sortAgentReports(reports)
+	return k.appendAgentReports(ctx, session, reports)
+}
+
 func sortAgentReports(reports []queuedAgentReport) {
 	slices.SortStableFunc(reports, func(a, b queuedAgentReport) int {
 		return strings.Compare(a.spawnEvent, b.spawnEvent)
@@ -167,28 +175,39 @@ func (k *Kernel) appendAgentReports(ctx context.Context, session string, reports
 	if len(reports) == 0 {
 		return nil
 	}
-	defer func() {
-		k.mu.Lock()
-		k.forgetReportsLocked(reports)
-		k.mu.Unlock()
-		for _, report := range reports {
-			if report.settled != nil {
-				close(report.settled)
-			}
-		}
-	}()
-	for _, report := range reports {
+	ctx = context.WithoutCancel(ctx)
+	for i, report := range reports {
+		var err error
 		if report.ticket != "" {
-			if err := k.Store.deliverReport(context.WithoutCancel(ctx), session, report.ticket, report.payload); err != nil {
-				return err
-			}
-			continue
+			err = k.Store.deliverReport(ctx, session, report.ticket, report.payload)
+		} else {
+			_, err = k.Store.Append(ctx, session, "agent_report", report.payload, 0, 0, true)
 		}
-		if _, err := k.Store.Append(context.WithoutCancel(ctx), session, "agent_report", report.payload, 0, 0, true); err != nil {
+		if err != nil {
+			k.settleAgentReports(session, reports, i)
 			return err
 		}
 	}
+	k.settleAgentReports(session, reports, len(reports))
 	return nil
+}
+
+func (k *Kernel) settleAgentReports(session string, reports []queuedAgentReport, written int) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	// Waiters belong to this attempt. A later prompt must not signal them again.
+	for i := range reports {
+		if done := reports[i].settled; done != nil {
+			close(done)
+			reports[i].settled = nil
+		}
+	}
+	if written < len(reports) && k.llm.replay == nil && k.ctx.Err() == nil {
+		// Do not start another automatic turn against a failing store.
+		k.deferredReports[session] = append(k.deferredReports[session], reports[written:]...)
+		reports = reports[:written]
+	}
+	k.forgetReportsLocked(reports)
 }
 
 func (k *Kernel) waitReplayAgentReport(ctx context.Context, parent string, ready <-chan struct{}) error {

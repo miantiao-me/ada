@@ -387,11 +387,7 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 			notFound()
 			return
 		}
-		r.dropHeld(session, "cancelled")
-		if turn := session.turn; turn.admitting() {
-			// Stop at admission even when the client cancelled before receiving the prompt ID.
-			turn.phase = rpcTurnStartingCancelled
-		}
+		r.cancelPendingPrompts(session)
 		unlock := r.lockHistory(ctx, sid)
 		idle := r.k.cancelSessionTree(sid)
 		unlock()
@@ -419,13 +415,8 @@ func (r *rpc) call(ctx context.Context, id any, m string, params json.RawMessage
 			unlock := r.lockSessionTurn(sid)
 			defer unlock()
 		}
-		if session := r.sessions[sid]; session != nil {
-			r.dropHeld(session, "cancelled")
-			if turn := session.turn; turn.admitting() {
-				// An admitted prompt still needs to reach its saved event.
-				turn.phase = rpcTurnStartingCancelled
-				return
-			}
+		if session := r.sessions[sid]; session != nil && r.cancelPendingPrompts(session) {
+			return
 		}
 		r.k.Cancel(sid)
 	case "$/cancel_request":

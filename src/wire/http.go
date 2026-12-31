@@ -21,6 +21,9 @@ import (
 const DefaultAcceptEncoding = "gzip, deflate"
 const WebAcceptEncoding = DefaultAcceptEncoding + ", zstd"
 
+// NoRedirect lets the caller inspect the redirect status, headers and body.
+func NoRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 // Windows sockets use Winsock codes instead of the Unix values in syscall.
 const (
 	wsaConnectionReset   = syscall.Errno(10054)

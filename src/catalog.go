@@ -214,12 +214,7 @@ func catalogSourceKey(url string) string {
 }
 
 func fetchCatalog(ctx context.Context, transport http.RoundTripper, target, etag string) (*http.Response, error) {
-	client := &http.Client{
-		Transport: transport,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := &http.Client{Transport: transport, CheckRedirect: wire.NoRedirect}
 	for hops := 0; ; hops++ {
 		req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
 		if err != nil {

@@ -90,6 +90,76 @@ cat >/dev/null
                 with self.assertRaisesRegex(AdaError, "parse error"):
                     await asyncio.wait_for(client.run("one"), 3)
 
+    @unittest.skipIf(os.name == "nt", "uses a POSIX shell child")
+    async def test_result_without_id_releases_pending_request(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            binary = Path(cwd, "no-id")
+            binary.write_text('''#!/bin/sh
+read request
+echo '{"method":"unknown/notification"}'
+echo '{"id":1,"result":{}}'
+read request
+echo "$REPLY"
+cat >/dev/null
+''')
+            binary.chmod(0o700)
+            for reply in ({"result": {}}, {"id": None, "result": {}}):
+                with self.subTest(reply=reply):
+                    async with Ada(binary=str(binary), cwd=cwd, env={"REPLY": json.dumps(reply)}) as client:
+                        with self.assertRaisesRegex(AdaError, "Invalid ACP frame"):
+                            await asyncio.wait_for(client.list_sessions(), 1)
+
+    async def test_cleanup_preserves_errors_and_cancellation(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            script = Path(cwd, "mock.jsonl")
+            script.write_text('{"text":"ok"}\n{"text":"later","delay_ms":1000}')
+            async with fixture_client(cwd, script) as client:
+                call = client._call
+                started = asyncio.Event()
+                cleanup = []
+
+                async def fail_cleanup(method, **params):
+                    if method == "session/prompt":
+                        started.set()
+                    result = await call(method, **params)
+                    if method in ("session/close", "_ada/cancel_tree"):
+                        cleanup.append(method)
+                        raise AdaError(f"{method} failed")
+                    return result
+
+                client._call = fail_cleanup
+                with self.subTest("configuration"), self.assertRaises(UnicodeError):
+                    await client.create_session(model="\ud83d")
+                with self.subTest("prompt"), self.assertRaises(UnicodeError):
+                    await client.run("\ud83d")
+                with self.subTest("successful run"), self.assertRaisesRegex(AdaError, "session/close failed"):
+                    await client.run("ok")
+                started.clear()
+                turn = asyncio.create_task(client.run("start"))
+                await asyncio.wait_for(started.wait(), 3)
+                turn.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await turn
+                self.assertEqual(cleanup, ["session/close"] * 3 + ["_ada/cancel_tree", "session/close"])
+
+    async def test_subscribers_and_prompt_own_their_updates(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            script = Path(cwd, "mock.jsonl")
+            script.write_text('{"tool":"lookup","input":{"items":[1]}}\n{"text":"ok"}')
+            tools = {"lookup": {"description": "Look up", "execute": lambda *_: "ok"}}
+            async with fixture_client(cwd, script, tools=tools) as client:
+                events = []
+                for _ in range(2):
+                    client.subscribe(lambda event: events.append(event))
+                session = await client.create_session()
+                tool, = [e["tool"] async for e in session.prompt("lookup") if e.get("tool", {}).get("rawInput")]
+                first, second = [e for e in events if e.get("update", {}).get("rawInput")]
+                first["sessionId"] = "changed"
+                first["update"]["rawInput"]["items"][0] = 2
+                self.assertEqual(second["sessionId"], session.id)
+                self.assertEqual(second["update"]["rawInput"]["items"], [1])
+                self.assertEqual(tool["rawInput"]["items"], [1])
+
     async def test_cancelled_question_future_does_not_stall_prompt(self):
         with tempfile.TemporaryDirectory() as cwd:
             script = Path(cwd, "mock.jsonl")

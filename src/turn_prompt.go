@@ -233,7 +233,7 @@ func appendUser(messages []wire.Message, blocks ...wire.Block) []wire.Message {
 		at--
 	}
 	if at > 0 && messages[at-1].Role == "user" {
-		messages[at-1].Content = append(slices.Clone(messages[at-1].Content), blocks...)
+		messages[at-1].Content = slices.Concat(messages[at-1].Content, blocks)
 		return messages
 	}
 	return slices.Insert(messages, at, wire.Message{Role: "user", Content: blocks})
@@ -245,7 +245,7 @@ func appendAssistant(messages []wire.Message, source string, blocks []wire.Block
 	}
 	if n := len(messages); n > 0 && messages[n-1].Role == "assistant" {
 		last := &messages[n-1]
-		content := append(slices.Clone(last.Content), blocks...)
+		content := slices.Concat(last.Content, blocks)
 		// A merged reply can contain signatures and item IDs from different models.
 		if source != last.Source {
 			for i := len(last.Content); i < len(content); i++ {

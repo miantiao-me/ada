@@ -179,7 +179,7 @@ func (a *mcpOAuthHandler) refresh(ctx context.Context, rejected string, challeng
 	if rejected != "" && prior.AccessToken == rejected || record.tokenExpired(time.Now()) {
 		prior.Expiry = time.Unix(1, 0)
 	}
-	client := &http.Client{Timeout: 30 * time.Second, Transport: mcpTokenTransport{resource: cmp.Or(record.Audience, a.resource), base: a.transport}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Timeout: 30 * time.Second, Transport: mcpTokenTransport{resource: cmp.Or(record.Audience, a.resource), base: a.transport}, CheckRedirect: wire.NoRedirect}
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
 	source := savingOAuthToken{record.Config.TokenSource(ctx, &prior), record, a.name}
 	return source.Token()
@@ -193,7 +193,7 @@ func (a *mcpOAuthHandler) discoverIssuer(ctx context.Context, challenges []strin
 	const wellKnown = "/.well-known/oauth-protected-resource"
 	client := &http.Client{
 		Transport:     wire.HTTPTransport{Base: a.transport},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		CheckRedirect: wire.NoRedirect,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

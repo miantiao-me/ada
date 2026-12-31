@@ -176,6 +176,71 @@ func TestResumeWhilePreviousTurnIsClosing(t *testing.T) {
 	}
 }
 
+func TestSubscribersAndPromptOwnTheirUpdates(t *testing.T) {
+	binary := os.Getenv("ADA_SDK_TEST_BINARY")
+	if binary == "" {
+		t.Skip("set ADA_SDK_TEST_BINARY to a local build")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "model.jsonl")
+	if err := os.WriteFile(script, []byte(`{"tool":"lookup","input":{"items":[{"id":9007199254740993}]}}
+{"text":"ok"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	c, err := New(ctx, Options{Binary: binary, CWD: dir, NoSave: true, Env: map[string]string{
+		"HOME": dir, "USERPROFILE": dir, "XDG_CONFIG_HOME": dir, "XDG_DATA_HOME": dir, "XDG_CACHE_HOME": dir,
+		"ADA_OFFLINE": "1", "ADA_MOCK_SCRIPT": script, "ADA_KEYCHAIN_FILE": filepath.Join(dir, "keys"),
+	}, Tools: map[string]Tool{"lookup": {
+		Description: "Look up", Execute: func(context.Context, string, Object) (any, error) { return "ok", nil },
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	s, err := c.CreateSession(ctx, SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates := make(chan Object, 2)
+	for range 2 {
+		defer c.Subscribe(func(event Object) {
+			if u, _ := event["update"].(Object); u["rawInput"] != nil {
+				updates <- event
+			}
+		})()
+	}
+	var tool Object
+	_, err = s.Prompt(ctx, "lookup", nil, func(event Object) {
+		if u, _ := event["tool"].(Object); u["rawInput"] != nil {
+			tool = u
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events [2]Object
+	for i := range events {
+		select {
+		case events[i] = <-updates:
+		case <-ctx.Done():
+			t.Fatal("missing subscriber update")
+		}
+	}
+	item := func(u Object) Object { return u["rawInput"].(Object)["items"].([]any)[0].(Object) }
+	events[0]["sessionId"] = "changed"
+	item(events[0]["update"].(Object))["id"] = 0
+	if events[1]["sessionId"] != s.ID {
+		t.Errorf("subscriber mutation leaked: %v", events[1])
+	}
+	for _, update := range []Object{events[1]["update"].(Object), tool} {
+		if id := item(update)["id"]; id != json.Number("9007199254740993") {
+			t.Errorf("unexpected item ID %v (%T)", id, id)
+		}
+	}
+}
+
 func TestClient(t *testing.T) {
 	binary := os.Getenv("ADA_SDK_TEST_BINARY")
 	if binary == "" {

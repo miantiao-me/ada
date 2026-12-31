@@ -15,7 +15,6 @@ import (
 	"time"
 
 	ada "github.com/miantiao-me/ada/src"
-	"golang.org/x/term"
 )
 
 // OSC 7501 is write-only here. A feature query would feed a reply to readline.
@@ -23,8 +22,8 @@ import (
 type programStatus struct{ out io.Writer }
 
 func terminalStatus(activity io.Writer) programStatus {
-	if f, ok := activity.(*os.File); ok && term.IsTerminal(int(f.Fd())) && os.Getenv("TERM") != "dumb" {
-		return programStatus{f}
+	if isTerminal(activity) && os.Getenv("TERM") != "dumb" {
+		return programStatus{activity}
 	}
 	return programStatus{}
 }

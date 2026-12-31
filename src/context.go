@@ -79,10 +79,6 @@ func decodeStoredBlocks(raw []byte) []wire.Block {
 	return blocks
 }
 
-func eventTokens(e Event) int {
-	return projectedEventTokens(e, nil, toolPreviewBytes)
-}
-
 func projectedEventTokens(e Event, results map[string]int, reportLimit int) int {
 	var value any
 	if !decodeStoredEvent(e.Payload, &value) {
@@ -264,7 +260,7 @@ func chooseCut(path []Event, start, budget int) int {
 	}
 	tokens := 0
 	for i, e := range slices.Backward(path[start:]) {
-		tokens += eventTokens(e)
+		tokens += projectedEventTokens(e, nil, toolPreviewBytes)
 		if tokens > budget {
 			break
 		}

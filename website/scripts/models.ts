@@ -117,7 +117,7 @@ function cost(c: Model["cost"]) {
   return Object.values(prices).some(x => x !== undefined) ? prices : undefined
 }
 
-function model(m: Model, api: { api?: string; base_url?: string }) {
+function model(m: Model, api: ReturnType<typeof pickApi>) {
   const caps = m.capabilities ?? {}
   const efforts = caps.reasoning?.effort
   const tier = fastTier(caps.service_tier)
@@ -158,38 +158,43 @@ export async function downloadCatalog(url = SOURCE, { timeout = 30_000, maxBytes
   return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks, size))) as unknown
 }
 
+function provider(p: typeof sourceCatalog.infer[string]) {
+  const kept = []
+  const counts = new Map<string, number>()
+  let maxCount = 0
+  for (const [id, m] of Object.entries(p.models)) {
+    if (m.status === "deprecated" || (m.type && m.type !== "chat")) continue
+    const endpoint = pickApi(m)
+    if (!endpoint) continue
+    const key = `${endpoint.api} ${endpoint.base_url}`
+    const count = (counts.get(key) ?? 0) + 1
+    counts.set(key, count)
+    maxCount = Math.max(maxCount, count)
+    kept.push({ id, m, endpoint, key })
+  }
+  // Resolve ties in source order, even when a later endpoint reached the count first.
+  const common = kept.find(({ key }) => counts.get(key) === maxCount)
+  if (!common) return
+  const models: Record<string, ReturnType<typeof model>> = Object.create(null)
+  for (const { id, m, endpoint, key } of kept) {
+    models[id] = model(m, key === common.key ? undefined : endpoint)
+  }
+  return { name: p.name, ...common.endpoint, env: p.env?.length ? p.env : undefined, models }
+}
+
 export function buildCatalog(input: unknown) {
   const source = sourceCatalog.assert(input)
-  const catalog: Record<string, unknown> = Object.create(null)
+  const catalog: Record<string, NonNullable<ReturnType<typeof provider>>> = Object.create(null)
   let models = 0
   let fast = 0
-  for (const [pid, p] of Object.entries(source)) {
-    const kept: Record<string, ReturnType<typeof model>> = Object.create(null)
-    for (const [mid, m] of Object.entries(p.models)) {
-      if (m.status === "deprecated" || (m.type && m.type !== "chat")) continue
-      const api = pickApi(m)
-      if (!api) continue
-      kept[mid] = model(m, api)
-    }
-    const entries = Object.values(kept)
-    if (!entries.length) continue
-    // the provider's endpoint: the one most of its models use
-    const counts = new Map<string, number>()
-    for (const m of entries) {
-      const key = `${m.api} ${m.base_url}`
-      counts.set(key, (counts.get(key) ?? 0) + 1)
-    }
-    const [top] = [...counts].sort((x, y) => y[1] - x[1])[0]
-    const [api, base_url] = top.split(" ")
-    for (const m of entries) {
-      if (m.api === api && m.base_url === base_url) {
-        delete m.api
-        delete m.base_url
-      }
+  for (const [id, p] of Object.entries(source)) {
+    const entry = provider(p)
+    if (!entry) continue
+    catalog[id] = entry
+    for (const m of Object.values(entry.models)) {
       models++
       if (m.fast) fast++
     }
-    catalog[pid] = { name: p.name, api, base_url, env: p.env?.length ? p.env : undefined, models: kept }
   }
   return { catalog, models, fast }
 }

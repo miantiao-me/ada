@@ -293,6 +293,16 @@ func (r *rpc) cancelHeld(id any) {
 	}
 }
 
+// cancelPendingPrompts reports whether cancellation must wait for the prompt's saved event and acknowledgement.
+func (r *rpc) cancelPendingPrompts(session *rpcSession) bool {
+	r.dropHeld(session, "cancelled")
+	if !session.turn.admitting() {
+		return false
+	}
+	session.turn.phase = rpcTurnStartingCancelled
+	return true
+}
+
 func (r *rpc) dropHeld(session *rpcSession, reason string) {
 	for _, request := range session.held {
 		if request.version == 1 {

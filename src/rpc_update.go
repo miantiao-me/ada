@@ -229,7 +229,7 @@ func (r *rpc) stateUpdate(sid, state, stop, problem string) wire.Object {
 	r.k.mu.Lock()
 	for id, job := range r.k.agentJobs {
 		// A completed child remains listed until the parent consumes its report.
-		if job.background && job.parentSession == sid && (job.state != agentDone || job.reportPending) {
+		if job.background && job.parentSession == sid && job.state != agentDone {
 			ids = append(ids, id)
 		}
 	}

@@ -104,6 +104,34 @@ cat >/dev/null
   assert.equal(called, false)
 })
 
+test("a failed close preserves configuration and prompt errors", { timeout: 5000, skip: process.platform === "win32" }, async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "ada-close-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const binary = join(cwd, "fail-close")
+  writeFileSync(binary, `#!/bin/sh
+id=0
+while read request; do
+  id=$((id+1))
+  case "$request" in
+    *session/new*) reply='"result":{"sessionId":"one"}' ;;
+    *session/set_config_option*) reply='"error":{"message":"config failed"}' ;;
+    *session/prompt*bad*) reply='"error":{"message":"prompt failed"}' ;;
+    *session/close*) reply='"error":{"message":"close failed"}' ;;
+    *) reply='"result":{}' ;;
+  esac
+  printf '{"id":%d,%s}\\n' "$id" "$reply"
+  case "$request" in
+    *session/prompt*good*) echo '{"method":"session/update","params":{"sessionId":"one","update":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}}}' ;;
+  esac
+done
+`, { mode: 0o700 })
+  const ada = createAda({ binary, cwd })
+  t.after(() => ada.close())
+  await assert.rejects(ada.createSession({ model: "bad" }), /config failed/)
+  await assert.rejects(ada.run("bad"), /prompt failed/)
+  await assert.rejects(ada.run("good"), /close failed/)
+})
+
 async function checkWithdrawal(t, method) {
   const cwd = mkdtempSync(join(tmpdir(), "ada-withdraw-"))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
@@ -241,6 +269,24 @@ test("only one concurrent resume owns a session and a failed resume can be retri
   const updates = await Array.fromAsync(attempts[0].value.prompt("hello"))
   assert.equal(updates.at(-1).stopReason, "end_turn")
   for (let i = 0; i < 2; i++) await assert.rejects(ada.resumeSession("missing"), { code: -32002 })
+})
+
+test("subscriber mutations cannot alter other subscribers or the prompt", { timeout: 5000 }, async t => {
+  const ada = fixture(t, [{ text: "ok" }])
+  const seen = []
+  ada.subscribe(event => {
+    if (event.update?.sessionUpdate === "agent_message_chunk") {
+      event.sessionId = "changed"
+      event.update.content.text = "changed"
+    }
+  })
+  ada.subscribe(event => {
+    if (event.update?.sessionUpdate === "agent_message_chunk") seen.push(event)
+  })
+  const result = await ada.run("hello")
+  assert.equal(result.text, "ok")
+  assert.equal(seen[0].sessionId, result.sessionId)
+  assert.equal(seen[0].update.content.text, "ok")
 })
 
 test("host tool approval, task notifications and export", { timeout: 10000 }, async t => {

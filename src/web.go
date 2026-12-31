@@ -541,9 +541,7 @@ func searchBackend(ctx context.Context, transport http.RoundTripper, base, backe
 	if payload != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	client := http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
+	client := http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: wire.NoRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errors.New("search request failed")

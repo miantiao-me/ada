@@ -586,6 +586,9 @@ func TestFollowUpWhileBackgroundReportIsWaiting(t *testing.T) {
 	if entries := background(); len(entries) != 1 || wire.Obj(entries[0])["sessionId"] != child {
 		t.Fatalf("ACP lost the background agent before its report arrived: %s", wire.JSON(entries))
 	}
+	if state := k.agentState(child); state != "done" || k.StopAgents(parent.ID, child) != 0 {
+		t.Fatalf("finished child with a pending report is still active, state = %q", state)
+	}
 	follow := wire.Block{Input: wire.Object{"to": child, "task": "Check one more thing."}}
 	if result := k.agent(ctx, Scope{Session: other}, follow); !result.IsError || result.Content != "that agent was not started by this session" {
 		t.Fatalf("another session attempted the follow-up: %+v", result)

@@ -54,10 +54,6 @@ var builtInCommands = []Command{
 
 var compactCommand = Command{Name: "compact", Description: "Summarize the conversation now to free context (optional focus instructions)", ArgumentHint: "[instructions]", Source: "builtin"}
 
-func clientCommands(agent []Command) []Command {
-	return append(slices.Clone(builtInCommands), agent...)
-}
-
 func (s Scope) loadFileCommands(emit func(Update)) []Command {
 	commands := map[string]Command{}
 	report := func(path, reason string) {
@@ -178,7 +174,7 @@ func (k *Kernel) availableAgentCommands(ctx context.Context) []Command {
 }
 
 func (k *Kernel) AvailableCommands(ctx context.Context) []Command {
-	return clientCommands(k.availableAgentCommands(ctx))
+	return slices.Concat(builtInCommands, k.availableAgentCommands(ctx))
 }
 
 func expandCommand(text string, commands []Command) (expanded, model string, found bool) {

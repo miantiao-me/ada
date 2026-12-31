@@ -4,7 +4,8 @@ import asyncio
 import inspect
 import json
 import os
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
+from copy import deepcopy
 from pathlib import Path
 
 
@@ -15,6 +16,24 @@ class AdaError(Exception):
 async def _invoke(callback, *args):
     result = callback(*args)
     return await result if inspect.isawaitable(result) else result
+
+
+async def _cleanup(action, error):
+    try:
+        await action
+    except Exception:
+        # An explicit close should still report its own failure.
+        if error is None or isinstance(error, GeneratorExit):
+            raise
+
+
+@asynccontextmanager
+async def _close_on_error(resource):
+    try:
+        yield
+    except BaseException as error:
+        await _cleanup(resource.close(), error)
+        raise
 
 
 class _PromptStream(asyncio.Queue):
@@ -51,19 +70,16 @@ class Ada:
             *self._args, cwd=self.cwd, env=self._env, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, limit=64 << 20)
         self._reader = asyncio.create_task(self._read())
-        try:
+        async with _close_on_error(self):
             defs = [{"name": name, "description": tool["description"],
                      "inputSchema": tool.get("input_schema", {"type": "object"})}
                     for name, tool in self.tools.items()]
             await self._call("initialize", protocolVersion=2, capabilities={},
                              _meta={"taskEvents": True, "questions": bool(self.on_question), "tools": defs})
-        except BaseException:
-            await self.close()
-            raise
         return self
 
-    async def __aexit__(self, *_):
-        await self.close()
+    async def __aexit__(self, *exc_info):
+        await _cleanup(self.close(), exc_info[1] if len(exc_info) > 1 else None)
 
     def subscribe(self, callback):
         self._listeners.add(callback)
@@ -146,10 +162,10 @@ class Ada:
                 frame = json.loads(line)
                 method = frame.get("method")
                 if not method:
-                    if frame.get("id") is None and "error" in frame:
-                        failure = AdaError(frame["error"]["message"])
+                    if frame.get("id") is None:
+                        failure = AdaError(frame["error"]["message"] if "error" in frame else "Invalid ACP frame")
                         break
-                    reply = self._pending.get(frame.get("id"))
+                    reply = self._pending.get(frame["id"])
                     if reply and not reply.done():
                         if "error" in frame:
                             reply.set_exception(AdaError(frame["error"]["message"]))
@@ -163,9 +179,10 @@ class Ada:
                         handler.cancel()
                 elif method in ("session/update", "_ada/task"):
                     params = frame["params"]
-                    event = {"type": "task" if method == "_ada/task" else "update", **params}
-                    for listener in tuple(self._listeners):
-                        self._spawn(_invoke(listener, event))
+                    if self._listeners:
+                        event = {"type": "task" if method == "_ada/task" else "update", **params}
+                        for listener in tuple(self._listeners):
+                            self._spawn(_invoke(listener, deepcopy(event)))
                     queue = self._streams.get(params["sessionId"])
                     # A previous turn may still be finishing when a resumed prompt is queued.
                     if queue and queue.ack.done() and method == "session/update":
@@ -196,14 +213,11 @@ class Ada:
             session_id = info["sessionId"]
         session = Session(self, session_id, info.get("_meta", {}).get("interrupted", False))
         self._sessions[session_id] = session
-        try:
+        async with _close_on_error(session):
             for key, value in (("mode", self.mode), ("model", model or self.model)):
                 if value:
                     await self._call("session/set_config_option", sessionId=session_id,
                                      configId=key, value=value)
-        except BaseException:
-            await session.close()
-            raise
         return session
 
     async def create_session(self, *, cwd=".", model=None):
@@ -218,7 +232,7 @@ class Ada:
     async def run(self, prompt, *, task=None, **options):
         session = await self.create_session(**options)
         result = {"sessionId": session.id, "text": ""}
-        try:
+        async with _close_on_error(session):
             async for event in session.prompt(prompt, task=task):
                 if event["type"] == "text":
                     result["text"] += event["text"]
@@ -226,9 +240,8 @@ class Ada:
                     result["usage"] = event
                 elif event["type"] == "done":
                     result["stopReason"] = event["stopReason"]
-            return result
-        finally:
-            await session.close()
+        await session.close()
+        return result
 
     async def close(self):
         if not self._proc:
@@ -288,13 +301,13 @@ class Session:
                     if u.get("error"):
                         raise AdaError(u["error"]["message"])
                     break
+        except BaseException as error:
+            if running and client._sessions.get(self.id) is self and not client._reader.done():
+                await _cleanup(client._call("_ada/cancel_tree", sessionId=self.id), error)
+            raise
         finally:
-            try:
-                if running and client._sessions.get(self.id) is self and not client._reader.done():
-                    await client._call("_ada/cancel_tree", sessionId=self.id)
-            finally:
-                if client._streams.get(self.id) is queue:
-                    del client._streams[self.id]
+            if client._streams.get(self.id) is queue:
+                del client._streams[self.id]
         yield {"type": "done", "stopReason": u["stopReason"]}
 
     def recover(self, *, task=None):

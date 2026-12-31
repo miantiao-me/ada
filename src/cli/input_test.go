@@ -70,10 +70,32 @@ func TestLineDialogOwnsPaste(t *testing.T) {
 		e.keys <- "after"
 		close(e.keys)
 		line, err := e.read(t.Context(), editBuffer(), "> ", nil, tc.approval)
-		if err != nil || line.text != tc.want || e.pasting || e.input != "" || len(e.keys) != 1 {
+		if err != nil || line.text != tc.want || e.pasteTarget != noPaste || e.input != "" || len(e.keys) != 1 {
 			t.Errorf("pasted %q returned %q, %v with %d chunks left", tc.pasted, line, err, len(e.keys))
 		}
 	}
+}
+
+func TestCancelledDialogDiscardsRemainingPaste(t *testing.T) {
+	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	synctest.Test(t, func(t *testing.T) {
+		e := newLineEditor(nil, tty)
+		e.input = ansi.BracketedPasteStart + "private"
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := e.read(ctx, editBuffer(), "> ", nil, false); err != context.DeadlineExceeded {
+			t.Fatalf("dialog returned %v", err)
+		}
+		e.input = " tail\r/exit\r" + ansi.BracketedPasteEnd + pasteKeys("fresh") + "\r"
+		line, err := e.read(t.Context(), e.draft, lineMarker, nil, false)
+		if err != nil || line.text != "fresh" || e.pasteTarget != noPaste || e.input != "" || len(e.pending) != 0 {
+			t.Fatalf("resumed draft = %q, %v, remaining input = %q, queued = %d", line.text, err, e.input, len(e.pending))
+		}
+	})
 }
 
 func TestLoginPasteDoesNotDelayPrompt(t *testing.T) {

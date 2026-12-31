@@ -8,10 +8,13 @@ import (
 	"sync"
 )
 
+type agentPhase string
+
 const (
-	agentQueued  = "queued"
-	agentRunning = "running"
-	agentDone    = "done"
+	agentQueued        agentPhase = "queued"
+	agentRunning       agentPhase = "running"
+	agentDone          agentPhase = "done"
+	agentReportPending agentPhase = "report_pending"
 )
 
 // The scheduler owns state and tasks under Kernel.mu. Closing ready admits one child.
@@ -28,12 +31,15 @@ type agentJob struct {
 	resultPublished <-chan struct{}
 	promptDriver    *promptDriver
 	firstStep       chan func()
-	state           string
+	state           agentPhase
 	tasks           []string
 	profile         string
 	description     string
 	background      bool
-	reportPending   bool
+}
+
+func (job *agentJob) finished() bool {
+	return job.state == agentDone || job.state == agentReportPending
 }
 
 func (k *Kernel) scheduleAgentsLocked(completed *agentJob, admission *reportAdmission) []*agentJob {
@@ -76,10 +82,10 @@ func (k *Kernel) scheduleAgentsLocked(completed *agentJob, admission *reportAdmi
 	return admitted
 }
 
-func (k *Kernel) agentState(id string) string {
+func (k *Kernel) agentState(id string) agentPhase {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if job := k.agentJobs[id]; job != nil {
+	if job := k.agentJobs[id]; job != nil && !job.finished() {
 		return job.state
 	}
 	return agentDone
@@ -94,7 +100,7 @@ func (k *Kernel) StopAgents(parent, target string) int {
 	defer k.mu.Unlock()
 	stopped := 0
 	for id, job := range k.agentJobs {
-		if job.parentSession != parent || job.state == agentDone || job.ctx.Err() != nil {
+		if job.parentSession != parent || job.finished() || job.ctx.Err() != nil {
 			continue
 		}
 		if target != "all" && !strings.HasPrefix(id, target) {
@@ -120,7 +126,7 @@ func (k *Kernel) updateLiveAgent(parentID, id, task string, stop bool) (ToolResu
 	if task == "" {
 		return failure(errors.New("task is required (or stop: true)")), true
 	}
-	if job.state == agentDone {
+	if job.finished() {
 		return failure(errors.New("that agent has finished; its report is on its way")), true
 	}
 	job.tasks = append(job.tasks, task)

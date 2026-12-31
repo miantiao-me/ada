@@ -16,7 +16,6 @@ import (
 	ada "github.com/miantiao-me/ada/src"
 	"github.com/miantiao-me/ada/src/wire"
 	"github.com/muesli/cancelreader"
-	"golang.org/x/term"
 )
 
 // Wait for an in-flight cancellation before releasing the reader or restoring
@@ -41,23 +40,17 @@ func interruptibleReader(ctx context.Context, file *os.File) (io.Reader, func(),
 
 // Prompt only on an attached terminal. A pipe may contain the next prompt,
 // so it must never supply an approval.
-func cliApproval(stdin *os.File, activity io.Writer) ada.Approve {
-	return terminalApproval(stdin, activity, nil)
-}
-
 func terminalApproval(stdin *os.File, activity io.Writer, editor *lineEditor) ada.Approve {
-	stderr, _ := activity.(*os.File)
-	if stderr == nil || !term.IsTerminal(int(stderr.Fd())) {
+	if !isTerminal(activity) {
 		return nil
 	}
-	input := stderr
-	if stdin != nil && term.IsTerminal(int(stdin.Fd())) {
+	input := activity.(*os.File)
+	if isTerminal(stdin) {
 		input = stdin
 	}
-	mu := &terminalDialog
 	return func(ctx context.Context, q ada.Ask) ada.Answer {
-		mu.Lock()
-		defer mu.Unlock()
+		terminalDialog.Lock()
+		defer terminalDialog.Unlock()
 		if ctx.Err() != nil {
 			return ada.Deny
 		}
@@ -143,8 +136,7 @@ func approvalAnswer(q ada.Ask, line string) ada.Answer {
 var terminalDialog sync.Mutex
 
 func cliQuestion(stdin *os.File, activity io.Writer, cancel context.CancelFunc, repl *lineEditor) ada.QuestionHandler {
-	stderr, ok := activity.(*os.File)
-	if stdin == nil || !term.IsTerminal(int(stdin.Fd())) || !ok || !term.IsTerminal(int(stderr.Fd())) {
+	if !isTerminal(stdin) || !isTerminal(activity) {
 		return nil
 	}
 	return func(ctx context.Context, p wire.Object) (wire.Object, error) {
@@ -156,7 +148,7 @@ func cliQuestion(stdin *os.File, activity io.Writer, cancel context.CancelFunc, 
 		if repl != nil {
 			return answerQuestions(ctx, p, repl.ask)
 		}
-		editor := newLineEditor(stdin, stderr)
+		editor := newLineEditor(stdin, activity.(*os.File))
 		if err := editor.open(); err != nil {
 			return nil, err
 		}

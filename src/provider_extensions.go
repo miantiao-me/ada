@@ -176,7 +176,7 @@ func (c Config) providerData(ctx context.Context, id, op, token string) (wire.Ob
 	}
 	transport := c.env.newHTTPTransport()
 	defer transport.CloseIdleConnections()
-	client := http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Transport: transport, CheckRedirect: wire.NoRedirect}
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, err

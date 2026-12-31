@@ -112,6 +112,21 @@ func TestSSEBatchesDeltasAtBodyReadsAndToolStarts(t *testing.T) {
 	}
 }
 
+func TestSSEFlushesAtDeltaAndReadByteLimits(t *testing.T) {
+	delta := func(text string) string {
+		return "data: " + JSON(Object{"type": "response.output_text.delta", "delta": text}) + "\n\n"
+	}
+	prefix := strings.Repeat("字", 341) // 1023 bytes
+	first := delta(prefix) + delta("!") + delta("before")
+	// End the first 16 KiB read just after a complete event.
+	stream := ":" + strings.Repeat(" ", (16<<10)-len(first)-2) + "\n" + first + delta("after") + `data: {"type":"response.done"}`
+	var got []string
+	_, err := Decode("responses", strings.NewReader(stream), true, func(_, text string) { got = append(got, text) })
+	if want := []string{prefix + "!", "before", "after"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("stream updates = %q, want %q, error = %v", got, want, err)
+	}
+}
+
 func TestAnthropicStreamCachedUsage(t *testing.T) {
 	for _, tc := range []struct {
 		name, initialCache, updatedCache string
@@ -213,9 +228,9 @@ func TestSSEReadsALargeEventOnOneLine(t *testing.T) {
 }
 
 func TestSSEJoinsDataLinesAfterRemovingCarriageReturns(t *testing.T) {
-	const stream = "data: {\"choices\":[\r\n" +
+	const stream = "\ufeffdata: {\"choices\":[\r\ndata\r\n" +
 		"data: {\"delta\":{\"content\":\"Reply.\"}}]}\r\r\r\n\r\r\r\n" +
-		"data: [DONE]"
+		"data:\ndata: \ndata: [DONE]"
 	result, err := Decode("completions", iotest.OneByteReader(strings.NewReader(stream)), true, nil)
 	if err != nil || len(result.Content) != 1 || result.Content[0].Text != "Reply." {
 		t.Fatalf("multiline provider event: %+v, %v", result, err)
@@ -717,6 +732,56 @@ func TestResponsesUsesFinalItemsAndTheLastCompletionStatus(t *testing.T) {
 	}
 }
 
+func TestResponsesSeparatesReasoningPartsOnlyInCommittedText(t *testing.T) {
+	const sse = `data: {"type":"response.reasoning_summary_text.delta","delta":"  First"}
+
+data: {"type":"response.reasoning_summary_part.done"}
+
+data: {"type":"response.reasoning_text.delta","delta":"Second\t"}
+
+data: {"type":"response.output_item.done","item":{"type":"reasoning"}}
+
+data: {"type":"response.done"}`
+	var got []string
+	result, err := Decode("responses", strings.NewReader(sse), true, func(kind, text string) {
+		got = append(got, kind+":"+text)
+	})
+	if err != nil || len(result.Content) != 1 || result.Content[0].Thinking != "First\n\nSecond" {
+		t.Fatalf("reasoning = %+v, error = %v", result, err)
+	}
+	if !slices.Equal(got, []string{"thinking:  FirstSecond\t"}) {
+		t.Fatalf("reasoning updates = %q", got)
+	}
+}
+
+func TestResponsesRevisesToolWithFreshArgumentDeltas(t *testing.T) {
+	const sse = `data: {"type":"response.output_item.added","output_index":1048577,"item":{"type":"function_call","call_id":"call_1","name":"read"}}
+
+data: {"type":"response.function_call_arguments.delta","output_index":1048576,"delta":"{\"path\":\"old\"}"}
+
+data: {"type":"response.output_item.done","output_index":1048576,"item":{"id":"fc_1"}}
+
+data: {"type":"response.in_progress","response":{"id":"resp_1"}}
+
+data: {"type":"response.function_call_arguments.delta","output_index":1048576,"delta":"{\"path\":\"new\"}"}
+
+data: {"type":"response.output_item.done","output_index":1048576,"item":{"id":"fc_2"}}
+
+data: {"type":"response.function_call_arguments.delta","output_index":1048576,"delta":"late"}
+
+data: {"type":"response.done"}`
+	result, err := Decode("responses", strings.NewReader(sse), true, func(kind, text string) {
+		t.Errorf("tool emitted %s delta %q", kind, text)
+	})
+	if err != nil || result.ID != "resp_1" || result.Stop != "tool_use" || len(result.Content) != 1 || len(result.InvalidInputs) != 0 {
+		t.Fatalf("revised response = %+v, error = %v", result, err)
+	}
+	call := result.Content[0]
+	if call.ID != "call_1" || call.Name != "read" || call.Input["path"] != "new" || call.providerFields["_openai_id"] != "fc_2" {
+		t.Fatalf("revised tool call = %+v", call)
+	}
+}
+
 func TestResponsesFinishesACompletedToolAfterAnOutputLimit(t *testing.T) {
 	const sse = `data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1","name":"read"}}
 
@@ -755,10 +820,16 @@ func TestResponsesTerminalUpdatesUsageWithoutSettingIdentity(t *testing.T) {
 }
 
 func TestResponsesJSONDecodesCompleteOutput(t *testing.T) {
-	reply := `{"id":"resp_1","status":"completed","output":[{"type":"message","id":"msg_1","content":[{"type":"output_text","text":"reply"}]}]}`
-	result, err := Decode("responses", strings.NewReader(reply), false, nil)
-	if err != nil || result.ID != "resp_1" || result.Stop != "end_turn" || len(result.Content) != 1 || result.Content[0].Text != "reply" {
+	reply := `{"id":"resp_1","status":"completed","output":[{"type":"message","id":"msg_1","content":[{"type":"output_text","text":"A "},{"type":"output_text","text":"reply"}]}]}`
+	var got []string
+	result, err := Decode("responses", strings.NewReader(reply), false, func(kind, text string) {
+		got = append(got, kind+":"+text)
+	})
+	if err != nil || result.ID != "resp_1" || result.Stop != "end_turn" || len(result.Content) != 1 || result.Content[0].Text != "A reply" {
 		t.Fatalf("unexpected JSON output: %+v, %v", result, err)
+	}
+	if !slices.Equal(got, []string{"text:A ", "text:reply"}) {
+		t.Fatalf("JSON updates = %q", got)
 	}
 }
 

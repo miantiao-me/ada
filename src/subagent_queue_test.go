@@ -72,7 +72,7 @@ func TestAgentQueueAcrossSessions(t *testing.T) {
 			if title == "A" {
 				want = "running"
 			}
-			if state := k.agentState(update.SessionID); state != want || update.ParentSessionID != session.ID {
+			if state := k.agentState(update.SessionID); string(state) != want || update.ParentSessionID != session.ID {
 				t.Fatalf("agent %s has state %q, want %q", title, state, want)
 			}
 		case <-ctx.Done():

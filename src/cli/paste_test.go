@@ -34,8 +34,8 @@ func TestPasteDraft(t *testing.T) {
 		e.input = tc.keys
 		e.keys = make(chan string)
 		close(e.keys)
-		if _, err := e.read(t.Context(), e.draft, lineMarker, nil, false); err != io.EOF || e.pasting || len(e.pending) != 0 {
-			t.Fatalf("paste submitted or did not finish: %v, %v, %v", err, e.pasting, e.pending)
+		if _, err := e.read(t.Context(), e.draft, lineMarker, nil, false); err != io.EOF || e.pasteTarget != noPaste || len(e.pending) != 0 {
+			t.Fatalf("paste submitted or did not finish: %v, %v, %v", err, e.pasteTarget, e.pending)
 		}
 		if got := string(e.draft.text); got != tc.want || e.draft.breaks != strings.Count(tc.want, "\n") {
 			t.Fatalf("draft %q with %d breaks, want %q", got, e.draft.breaks, tc.want)

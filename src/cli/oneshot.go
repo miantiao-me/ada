@@ -41,7 +41,7 @@ func (o *options) readInput(in *os.File, cwd string) error {
 		return nil
 	}
 	if o.promptFile != "" {
-		text, err := readPromptFile(in, cwd, o.promptFile)
+		text, err := readPrompt(in, cwd, o.promptFile, false)
 		if err != nil {
 			return err
 		}
@@ -69,10 +69,6 @@ func (o *options) readInput(in *os.File, cwd string) error {
 		return errors.New("provide a prompt as text, with -p, --prompt-file or on stdin")
 	}
 	return nil
-}
-
-func readPromptFile(in io.Reader, cwd, path string) (string, error) {
-	return readPrompt(in, cwd, path, false)
 }
 
 func readPrompt(in io.Reader, cwd, path string, optional bool) (string, error) {
@@ -178,7 +174,7 @@ func oneShot(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, opt op
 	var printMu sync.Mutex
 	finished := false
 	if format == "text" && p.OnTask == nil {
-		p.Approve = cliApproval(in, stderr)
+		p.Approve = terminalApproval(in, stderr, nil)
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()

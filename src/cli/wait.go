@@ -11,7 +11,7 @@ import (
 func (e *lineEditor) startWait() func() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.browse == nil || len(e.draft.text) != 0 || len(e.pending) != 0 || e.pasting {
+	if e.browse == nil || len(e.draft.text) != 0 || len(e.pending) != 0 || e.pasteTarget != noPaste {
 		return func() {}
 	}
 	m := spinner.New()

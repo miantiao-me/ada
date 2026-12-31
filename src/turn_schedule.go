@@ -102,6 +102,10 @@ func (t *turnSchedule) finish(reports *reportDelivery) {
 	}
 	// An immediate report result still has its turn_end to publish.
 	t.yield(t.admission == nil)
+	if reports != nil && len(reports.initial) != 0 {
+		// Turn setup failed before the initial reports could be written.
+		t.k.settleAgentReports(t.owner.Session.ID, reports.initial, 0)
+	}
 	if reports != nil && len(reports.firstStep) != 0 {
 		t.k.mu.Lock()
 		activity := t.owner.activity

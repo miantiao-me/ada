@@ -38,7 +38,7 @@ func newLLM(cfg Config) (*LLM, error) {
 	transport := env.newHTTPTransport()
 	l := &LLM{env: env, transport: transport, client: &http.Client{
 		Transport:     newModelTransport(transport),
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		CheckRedirect: wire.NoRedirect,
 	}}
 	if cfg.MaxRetries != nil {
 		l.maxAttempts = max(1, min(*cfg.MaxRetries+1, maxModelAttempts))

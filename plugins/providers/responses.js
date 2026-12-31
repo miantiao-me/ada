@@ -75,17 +75,17 @@ function itemAt(i) {
   return pending.get(i)
 }
 function commit(i, item, stream) {
-  const p = itemAt(i)
-  let b
-  if ((p.kind || item.type) === 'reasoning') {
+  const p = itemAt(i),
+    kind = p.kind || item.type
+  if (kind === 'reasoning') {
     let value = p.value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '')
     if (!stream)
       for (const part of list(item.summary)) {
         value += text(part.text)
         emit('thinking', text(part.text))
       }
-    b = { type: 'thinking', thinking: value, _openai_item: item }
-  } else if ((p.kind || item.type) === 'message') {
+    blocks.set(i, { type: 'thinking', thinking: value, _openai_item: item })
+  } else if (kind === 'message') {
     let value = p.value
     if (!value)
       for (const part of list(item.content)) {
@@ -95,13 +95,12 @@ function commit(i, item, stream) {
           emit('text', text(part.refusal))
         }
       }
-    b = { type: 'text', text: value, _openai_id: item.id }
-  } else if ((p.kind || item.type) === 'function_call') {
-    b = tool(i, item.call_id || p.id, item.name || p.name, item.arguments || p.args)
+    blocks.set(i, { type: 'text', text: value, _openai_id: item.id })
+  } else if (kind === 'function_call') {
+    const b = tool(i, item.call_id || p.id, item.name || p.name, item.arguments || p.args)
     if (item.id) b._openai_id = item.id
   }
   p.value = p.args = ''
-  if (b) blocks.set(i, b)
 }
 function badRequest(e) {
   return {
@@ -154,7 +153,6 @@ function receive(o, stream, label) {
     return complete(o, false)
   }
   const i = Math.max(0, Math.min(1048576, number(o.output_index)))
-  const p = itemAt(i)
   switch (type) {
     case 'response.created':
     case 'response.in_progress':
@@ -164,26 +162,30 @@ function receive(o, stream, label) {
     case 'response.output_text.delta':
     case 'response.refusal.delta':
     case 'response.reasoning_summary_text.delta':
-    case 'response.reasoning_text.delta':
+    case 'response.reasoning_text.delta': {
       started = true
-      p.value += text(o.delta)
-      emit(type.startsWith('response.reasoning') ? 'thinking' : 'text', text(o.delta))
+      const value = text(o.delta)
+      itemAt(i).value += value
+      emit(type.startsWith('response.reasoning') ? 'thinking' : 'text', value)
       if (type === 'response.refusal.delta') result.stop_reason = 'refusal'
       break
+    }
     case 'response.reasoning_summary_part.done':
-      p.value += '\n\n'
+      itemAt(i).value += '\n\n'
       break
-    case 'response.output_item.added':
+    case 'response.output_item.added': {
+      const p = itemAt(i)
       p.kind = o.item?.type
       p.id = o.item?.call_id
       p.name = o.item?.name
       if (p.kind === 'function_call') startCall()
       break
+    }
     case 'response.output_item.done':
       commit(i, object(o.item), true)
       break
     case 'response.function_call_arguments.delta':
-      p.args += text(o.delta)
+      itemAt(i).args += text(o.delta)
       break
   }
 }

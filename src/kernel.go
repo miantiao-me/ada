@@ -334,7 +334,7 @@ func (k *Kernel) runningTurnLocked(id string) bool {
 func (k *Kernel) sessionBusyLocked(id string, p Prompt) bool {
 	activity := k.sessionActivity[id]
 	job := k.agentJobs[id]
-	agentBusy := job != nil && (job.state != agentDone || activity != nil) &&
+	agentBusy := job != nil && (!job.finished() || activity != nil) &&
 		!(job.state == agentQueued && p.allowQueuedSubagent)
 	return k.rewinds[id] != nil || k.turns[id] != nil || agentBusy || activity != nil &&
 		(activity.ctx.Err() != nil || activity.report != nil && (!p.AllowDuringReport || !activity.report.ready))
@@ -370,7 +370,7 @@ func (k *Kernel) cancelSessionAndChildren(id string) {
 		cancel()
 	}
 	for _, job := range k.agentJobs {
-		if job.parentSession == id && job.state != agentDone {
+		if job.parentSession == id && !job.finished() {
 			job.cancel()
 		}
 	}

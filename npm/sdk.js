@@ -30,14 +30,21 @@ function rpcError({ message, code, data }) {
   return Object.assign(new Error(message), { code, data })
 }
 
+async function closeAfterError(close, error) {
+  try { await close() } catch {}
+  throw error
+}
+
 export function createAda(options = {}) {
   const cwd = resolve(options.cwd ?? ".")
   const args = options.save === false ? ["--no-save", "acp"] : ["acp"]
   for (const path of options.workspaces ?? []) args.unshift("--workspace", resolve(cwd, path))
   const subscribers = new Set()
-  function publish(event) {
+  function publish(type, params) {
+    if (!subscribers.size) return
+    const event = { type, ...params }
     for (const fn of subscribers) {
-      try { Promise.resolve(fn(event)).catch(() => {}) } catch {}
+      try { Promise.resolve(fn(structuredClone(event))).catch(() => {}) } catch {}
     }
   }
   const hostCalls = new Map()
@@ -148,12 +155,9 @@ export function createAda(options = {}) {
     }
     if (frame.method === "$/cancel_request") return hostCalls.get(frame.params.requestId)?.abort()
     if (frame.method === "_ada/question" || frame.method === "_ada/tool" || frame.method === "session/request_permission") return void host(frame)
-    if (frame.method === "_ada/task") {
-      publish({ type: "task", ...frame.params })
-      return
-    }
+    if (frame.method === "_ada/task") return publish("task", frame.params)
     if (frame.method !== "session/update") return
-    publish({ type: "update", ...frame.params })
+    publish("update", frame.params)
     const { sessionId, update } = frame.params
     const turn = turns.get(sessionId)
     // A resumed session can still deliver the previous prompt's final idle state.
@@ -224,8 +228,7 @@ export function createAda(options = {}) {
         if (value !== undefined) await call("session/set_config_option", { sessionId: id, configId, value })
       }
     } catch (error) {
-      await close()
-      throw error
+      return closeAfterError(close, error)
     }
     return {
       id, interrupted: info._meta?.interrupted === true, cancel, close,
@@ -288,10 +291,11 @@ export function createAda(options = {}) {
           if (event.type === "usage") result.usage = event
           if (event.type === "done") result.stopReason = event.stopReason
         }
-        return result
-      } finally {
-        await session.close()
+      } catch (error) {
+        return closeAfterError(session.close, error)
       }
+      await session.close()
+      return result
     },
     async close() {
       stop(new Error("Ada closed"))

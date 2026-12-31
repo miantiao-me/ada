@@ -282,7 +282,7 @@ func (conn *MCPConnection) connect(ctx context.Context, config mcpConnectConfig,
 		client.AddSendingMiddleware(markMCPContentRequest, routeToolOnce, captureInitialDiscovery, mcpRoundTrips(name, cwd, false), conn.recoverLegacyHTTP(config), mcpCallStreamErrors, preserveEmptyPromptArguments)
 		transport = &mcp.StreamableClientTransport{Endpoint: c.URL, OAuthHandler: config.oauth, HTTPClient: &http.Client{
 			Transport:     headerTransport{headers: config.headers, notifications: notifications, base: conn.pool.transport},
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+			CheckRedirect: wire.NoRedirect,
 		}}
 	} else {
 		client.AddSendingMiddleware(captureInitialDiscovery, mcpRoundTrips(name, cwd, true), preserveEmptyPromptArguments)

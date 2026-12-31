@@ -9,6 +9,14 @@ import (
 	"github.com/kballard/go-shellquote"
 )
 
+type pasteTarget uint8
+
+const (
+	noPaste pasteTarget = iota
+	pasteDraft
+	pasteDialog
+)
+
 // Collect a terminal paste before touching the draft. A read may end anywhere
 // in a filename, a CRLF pair, a UTF-8 character or a paste delimiter.
 func (e *lineEditor) appendPaste(text string) {

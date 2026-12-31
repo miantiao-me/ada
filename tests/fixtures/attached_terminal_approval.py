@@ -350,7 +350,7 @@ for redirect in ("stdout", "stderr"):
         assert b"[2 lines]" in display and not record.exists(), display
         os.write(master, b"\r")
         finished = b"state=done:" if redirect == "stdout" else b"Review this reply."
-        wait_for(master, display, lambda: finished in display and marker in display.split(finished)[-1])
+        wait_for(master, display, lambda finished=finished: finished in display and marker in display.rsplit(finished, 1)[-1])
         assert finished in display, display
         if redirect == "stdout":
             assert b"Review this reply." not in display, display
@@ -551,8 +551,10 @@ print("input-during-compaction")
 # starting sign-in, and the unsent message is still available afterwards.
 first_home = Path.cwd() / "first-home"
 first_home.mkdir(exist_ok=True)
-first_env = dict(PATH=os.environ["PATH"], TERM="xterm-256color", HOME=str(first_home),
-                 ADA_OFFLINE="1", ADA_KEYCHAIN_FILE=str(first_home / "keys.json"))
+first_env = {
+    "PATH": os.environ["PATH"], "TERM": "xterm-256color", "HOME": str(first_home),
+    "ADA_OFFLINE": "1", "ADA_KEYCHAIN_FILE": str(first_home / "keys.json"),
+}
 with terminal("--no-save", "--no-net", env=first_env) as (proc, master, display):
     draft = "未发送的草稿".encode()
     os.write(master, draft + b"\r")

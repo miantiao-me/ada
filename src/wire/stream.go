@@ -41,7 +41,6 @@ func DecodeContext(ctx context.Context, api string, reader io.Reader, stream boo
 	if stream {
 		mode = "stream"
 		if emit != nil {
-			d.batchDeltas = true
 			reader = eventStreamReader{Reader: reader, decoder: &d}
 			defer d.flushDeltas()
 		}
@@ -55,7 +54,7 @@ func DecodeContext(ctx context.Context, api string, reader io.Reader, stream boo
 			}
 			return Response{}, err
 		}
-		if !ValidJSONDocument(frame) || len(frame) == 0 || frame[0] != '{' {
+		if !ValidJSONDocument(frame) || frame[0] != '{' {
 			return Response{}, errors.New("invalid provider JSON")
 		}
 		err = d.frame(mode, string(frame))
@@ -125,21 +124,31 @@ func DecodeContext(ctx context.Context, api string, reader io.Reader, stream boo
 
 func (d *decoder) frame(op, raw string) error {
 	data, err := d.vm.Call(op, d.numbers.protect(raw))
-	if err != nil {
+	if err != nil || d.emit == nil || data == "[]" {
 		return err
-	}
-	if d.emit == nil || data == "[]" {
-		return nil
 	}
 	var deltas [][2]string
 	if err = json.Unmarshal([]byte(data), &deltas); err != nil {
 		return err
 	}
 	for _, delta := range deltas {
-		if delta[0] == "tool" {
+		kind, text := delta[0], delta[1]
+		switch {
+		case kind == "tool":
 			d.flushDeltas()
-		} else {
-			d.emitDelta(delta[0], delta[1])
+		case text == "":
+			continue
+		case op == "json":
+			d.emit(kind, text)
+		default:
+			if d.deltaKind != kind {
+				d.flushDeltas()
+				d.deltaKind = kind
+			}
+			d.deltas.WriteString(text)
+			if d.deltas.Len() >= 1024 {
+				d.flushDeltas()
+			}
 		}
 	}
 	return nil
@@ -149,11 +158,9 @@ func (d *decoder) decodeStream(p *plugins.Provider, reader io.Reader) error {
 	body := bufio.NewReaderSize(reader, 64*1024)
 	var frame, event, partialLine []byte
 	var providerErr error
-	hasData := false
 	flush := func() {
 		data, label := bytes.Trim(frame, " \t\r\n"), event
 		frame, event = frame[:0], event[:0]
-		hasData = false
 		if len(data) == 0 || providerErr != nil {
 			return
 		}
@@ -187,11 +194,10 @@ func (d *decoder) decodeStream(p *plugins.Provider, reader io.Reader) error {
 			field, value, _ := bytes.Cut(line, []byte(":"))
 			switch string(field) {
 			case "data":
-				if hasData {
+				if len(frame) != 0 {
 					frame = append(frame, '\n')
 				}
 				frame = append(frame, bytes.TrimPrefix(value, []byte(" "))...)
-				hasData = true
 			case "event":
 				event = append(event[:0], bytes.TrimPrefix(value, []byte(" "))...)
 			}
@@ -240,12 +246,11 @@ func parseToolArguments(raw string) Object {
 }
 
 type decoder struct {
-	vm          *plugins.Instance
-	numbers     exactNumbers
-	emit        Emit
-	batchDeltas bool
-	deltaKind   string
-	deltas      strings.Builder
+	vm        *plugins.Instance
+	numbers   exactNumbers
+	emit      Emit
+	deltaKind string
+	deltas    strings.Builder
 }
 
 func streamError(err error, retryable bool) error {
@@ -253,24 +258,6 @@ func streamError(err error, retryable bool) error {
 		return retryableStreamError{err}
 	}
 	return err
-}
-
-func (d *decoder) emitDelta(kind, text string) {
-	if d.emit == nil || text == "" {
-		return
-	}
-	if !d.batchDeltas {
-		d.emit(kind, text)
-		return
-	}
-	if d.deltaKind != kind {
-		d.flushDeltas()
-		d.deltaKind = kind
-	}
-	d.deltas.WriteString(text)
-	if d.deltas.Len() >= 1024 {
-		d.flushDeltas()
-	}
 }
 
 func (d *decoder) flushDeltas() {

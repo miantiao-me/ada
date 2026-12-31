@@ -65,10 +65,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 	}
 	if reports != nil && reports.pausedBy != nil {
 		// Save the ready reports in this batch and leave their model turn for the next pump.
-		sortAgentReports(reports.initial)
-		err := k.appendAgentReports(ctx, s.Session.ID, reports.initial)
-		reports.initial = nil
-		if err != nil {
+		if err := k.flushReportBatch(ctx, s.Session.ID, &reports.initial); err != nil {
 			return fail(err)
 		}
 		select {
@@ -82,11 +79,6 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 		reports.pausedBy = nil
 	}
 	if !k.canAdvancePrompt(ctx, s) && !(reportTurn && ctx.Err() != nil && k.ctx.Err() == nil) {
-		if reports != nil {
-			k.mu.Lock()
-			k.forgetReportsLocked(reports.initial)
-			k.mu.Unlock()
-		}
 		return fail(context.Canceled)
 	}
 	if p.promptDriver != nil {
@@ -216,8 +208,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 	if reportTurn {
 		var err error
 		if reports != nil {
-			sortAgentReports(reports.initial)
-			err = k.appendAgentReports(ctx, s.Session.ID, reports.initial)
+			err = k.flushReportBatch(ctx, s.Session.ID, &reports.initial)
 		} else {
 			delivery := ctx
 			if ctx.Err() != nil {
@@ -354,10 +345,7 @@ func (k *Kernel) runTurn(ctx context.Context, scope *Scope, p Prompt, reports *r
 			}
 		}
 		if reports != nil && step == 0 {
-			firstStep := reports.firstStep
-			reports.firstStep = nil
-			sortAgentReports(firstStep)
-			err = k.appendAgentReports(ctx, s.Session.ID, firstStep)
+			err = k.flushReportBatch(ctx, s.Session.ID, &reports.firstStep)
 		} else {
 			err = k.deliverAgentReports(ctx, s)
 		}

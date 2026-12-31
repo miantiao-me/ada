@@ -51,6 +51,22 @@ test("catalog preserves protocol ranking, endpoint counts, tiers and standard te
   } })
 })
 
+test("tied endpoints use the first model and preserve the entire base URL", () => {
+  const base_url = "https://gateway.example/tenant one"
+  const first = { name: "First", api: { responses: { base_url } } }
+  const { catalog } = buildCatalog({ ["__proto__"]: {
+    name: "Gateway", models: { a: first, b: model, c: model, ["__proto__"]: first },
+  } })
+  const provider = catalog["__proto__"]
+  assert.equal(Object.getPrototypeOf(catalog), null)
+  assert.equal(Object.getPrototypeOf(provider.models), null)
+  assert.equal(provider.api, "openai-responses")
+  assert.equal(provider.base_url, base_url)
+  assert.equal("api" in provider.models.a, false)
+  assert.equal("base_url" in provider.models["__proto__"], false)
+  assert.equal(provider.models.b.base_url, "https://messages.example")
+})
+
 test("catalog checks provider, model and pricing data before filtering", () => {
   for (const value of [null, [], { p: {} }, { p: { name: "P", models: [] } }]) {
     assert.throws(() => buildCatalog(value), /must be/)

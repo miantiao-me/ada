@@ -257,7 +257,7 @@ func (in loginInput) chooseModel(ctx context.Context, k *ada.Kernel, name string
 		}
 		n, err := strconv.Atoi(value)
 		if err == nil && n >= 1 && n <= len(choices) {
-			return in.lineSetting(ctx, k, "model", choices[n-1], "--global", out)
+			return lineSetting(ctx, k, "model", choices[n-1], "--global", out)
 		}
 	}
 }

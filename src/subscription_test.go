@@ -258,7 +258,7 @@ func TestSubscriptionRefreshSavesOnlyAValidTokenResponse(t *testing.T) {
 			if err != nil || login.Access != "new-access" || login.Refresh != "old-refresh" || login.Account != "fixture-account" || login.Expires < start+600 || login.Expires > time.Now().Unix()+600 {
 				t.Fatalf("unexpected refreshed login: %+v, %v", login, err)
 			}
-			if saved, err := loadLogin("codex"); err != nil || saved != login {
+			if saved, err := environment(nil).loadLogin("codex"); err != nil || saved != login {
 				t.Fatalf("refreshed login was not saved, read error: %v", err)
 			}
 		})

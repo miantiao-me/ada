@@ -31,8 +31,7 @@ type lineEditor struct {
 	waiting     bool
 	input       string
 	lastCR      bool
-	pasting     bool
-	pasteDialog bool
+	pasteTarget pasteTarget
 	paste       strings.Builder // held across keyboard reads and turn boundaries
 	draft       *lineBuffer
 	savedDraft  *lineBuffer // held while reviewing a command selected from a picker
@@ -187,7 +186,7 @@ func (e *lineEditor) wakeKeyboard() {
 func (e *lineEditor) acceptBatch(chunk string) {
 	if chunk == "" {
 		e.waiting = false
-		if !e.pasting {
+		if e.pasteTarget == noPaste {
 			e.lastCR = false
 		}
 	}
@@ -227,7 +226,7 @@ func (e *lineEditor) readBatch(ctx context.Context) bool {
 func (e *lineEditor) discardLoginInput(ctx context.Context) {
 	e.pending, e.draft = nil, newDraft()
 	e.commandAt, e.loginAt = 0, 0
-	e.lastCR, e.pasteDialog = false, false
+	e.lastCR = false
 	e.paste.Reset()
 	if e.state != nil {
 		e.wakeKeyboard()
@@ -237,9 +236,9 @@ func (e *lineEditor) discardLoginInput(ctx context.Context) {
 				if !e.waiting {
 					// Never wait for another key before reporting an error or
 					// starting authentication. Keep only a possible paste marker.
-					if e.pasting {
+					if e.pasteTarget != noPaste {
 						e.loginPrefix = ansi.BracketedPasteStart
-						e.pasting = false
+						e.pasteTarget = noPaste
 						if strings.HasPrefix(ansi.BracketedPasteEnd, e.input) {
 							return
 						}
@@ -256,13 +255,13 @@ func (e *lineEditor) discardLoginInput(ctx context.Context) {
 			e.input = e.input[n:]
 			switch key {
 			case pasteStart:
-				e.pasting = true
+				e.pasteTarget = pasteDraft
 			case pasteEnd:
-				e.pasting = false
+				e.pasteTarget = noPaste
 			}
 		}
 	}
-	e.input, e.pasting, e.pasteDialog, e.lastCR = "", false, false, false
+	e.input, e.pasteTarget, e.lastCR = "", noPaste, false
 }
 
 // Resolve the prefix only after the next prompt is visible. Leave all new
@@ -326,7 +325,7 @@ func (e *lineEditor) next(ctx context.Context) (inputLine, error) {
 	if e.loginPrefix != "" {
 		e.finishLoginPaste(ctx, lineMarker)
 	}
-	if len(e.pending) == 0 && (e.savedDraft != nil || len(e.unsent) > 0) && len(e.draft.text) == 0 && !e.pasting {
+	if len(e.pending) == 0 && (e.savedDraft != nil || len(e.unsent) > 0) && len(e.draft.text) == 0 && e.pasteTarget == noPaste {
 		e.drain(ctx)
 	}
 	if len(e.pending) != 0 {
@@ -339,7 +338,7 @@ func (e *lineEditor) next(ctx context.Context) (inputLine, error) {
 		return line, nil
 	}
 	// Do not join a failed submission to the next line or retry it automatically.
-	if len(e.draft.text) == 0 && e.input == "" && !e.pasting {
+	if len(e.draft.text) == 0 && e.input == "" && e.pasteTarget == noPaste {
 		switch {
 		case e.savedDraft != nil:
 			e.draft, e.savedDraft = e.savedDraft, nil
@@ -437,10 +436,10 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 			// Never transfer an in-flight paste or a partially decoded key to
 			// a dialog. A wake arrives after all earlier tty reads.
 			var dialogs <-chan lineDialog
-			if active != nil && !e.waiting && !e.pasting && question == nil {
+			if active != nil && !e.waiting && e.pasteTarget == noPaste && question == nil {
 				dialogs = e.dialogs
 			}
-			if question != nil && !e.waiting && !e.pasting {
+			if question != nil && !e.waiting && e.pasteTarget == noPaste {
 				q := question
 				if q.ctx.Err() != nil {
 					question = nil
@@ -497,7 +496,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 		// Escape sequences inside a paste are data, even if the terminal can
 		// encode a printable key or Enter that way. If a dialog was cancelled,
 		// discard its remaining paste before resuming the conversation.
-		if e.pasting && key != pasteEnd && (e.input[0] == '\x1b' || e.pasteDialog && marker == lineMarker) {
+		if e.pasteTarget != noPaste && key != pasteEnd && (e.input[0] == '\x1b' || e.pasteTarget == pasteDialog && marker == lineMarker) {
 			e.input = e.input[n:]
 			invalid = approval
 			continue
@@ -516,7 +515,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				text = e.input[:n]
 			}
 			switch {
-			case e.pasting && !e.pasteDialog:
+			case e.pasteTarget == pasteDraft:
 				e.appendPaste(text)
 			case marker == lineMarker:
 				e.writeDraft(buf, text)
@@ -530,7 +529,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 			continue
 		}
 		// Pasted control characters must not trigger editor shortcuts.
-		if e.pasting && key != pasteEnd && key != '\r' && key != '\n' {
+		if e.pasteTarget != noPaste && key != pasteEnd && key != '\r' && key != '\n' {
 			invalid = approval
 			continue
 		}
@@ -545,13 +544,16 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				buf = e.draft
 			}
 		case pasteStart:
-			e.pasting, e.pasteDialog = true, marker != lineMarker
+			e.pasteTarget = pasteDraft
+			if marker != lineMarker {
+				e.pasteTarget = pasteDialog
+			}
 		case pasteEnd:
-			if e.pasting && !e.pasteDialog {
+			if e.pasteTarget == pasteDraft {
 				e.writeDraft(buf, e.paste.String())
 				e.paste.Reset()
 			}
-			e.pasting, e.pasteDialog = false, false
+			e.pasteTarget = noPaste
 		case shiftEnter:
 			if marker == lineMarker {
 				e.writeDraft(buf, "\n")
@@ -563,11 +565,11 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				invalid = approval
 				continue
 			}
-			if e.pasting && !e.pasteDialog {
+			if e.pasteTarget == pasteDraft {
 				e.appendPaste("\n")
 				continue
 			}
-			if e.pasting {
+			if e.pasteTarget == pasteDialog {
 				// Keep questions single-line and require an explicit Enter after
 				// the complete paste. A multiline paste cannot grant approval.
 				invalid = approval
@@ -588,7 +590,6 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 			}
 			e.submitRunning(active, key, line, prompt)
 		case readline.CharInterrupt:
-			e.pasting = false
 			if active != nil && !active.drain {
 				active.interrupt()
 				return inputLine{}, ctx.Err()
@@ -645,81 +646,4 @@ func (e *lineEditor) continuesPaste(ctx context.Context, partial, marker string)
 		}
 	}
 	return strings.HasPrefix(e.input, tail)
-}
-
-const (
-	pasteStart rune = -100 - iota
-	pasteEnd
-	forwardDelete
-	keyUp
-	keyDown
-	pageUp
-	pageDown
-	ctrlEnter
-	shiftEnter
-	ctrlO = 15
-)
-
-// A zero length leaves an incomplete UTF-8 character or escape sequence for
-// the next read. Unknown keys must not silently join two halves of an approval.
-func decodeKey(input string) (rune, int) {
-	if !utf8.FullRuneInString(input) {
-		return 0, 0
-	}
-	if input[0] != '\x1b' {
-		return utf8.DecodeRuneInString(input)
-	}
-	if len(input) == 1 {
-		return 0, 0
-	}
-	switch input[1] {
-	case 'b':
-		return readline.MetaBackward, 2
-	case 'f':
-		return readline.MetaForward, 2
-	case 'd':
-		return readline.MetaDelete, 2
-	case '\x7f':
-		return readline.MetaBackspace, 2
-	case '[', 'O':
-		// CSI and SS3 cursor keys share the same suffix. Bound partial input
-		// and leave independent controls such as Ctrl+C for the next read.
-		const maxKey = 33
-		_, _, n, state := ansi.DecodeSequence(input[2:min(len(input), maxKey)], ansi.PrefixState, nil)
-		n += 2
-		if state != ansi.NormalState && n < maxKey {
-			return 0, 0
-		}
-		switch input[:n] {
-		case ansi.BracketedPasteStart:
-			return pasteStart, n
-		case ansi.BracketedPasteEnd:
-			return pasteEnd, n
-		case "\x1b[3~":
-			return forwardDelete, n
-		case "\x1b[5~":
-			return pageUp, n
-		case "\x1b[6~":
-			return pageDown, n
-		}
-		if input[1] == '[' && (input[n-1] == 'u' || input[n-1] == '~' && strings.HasPrefix(input[:n], "\x1b[27;")) {
-			return modifiedKey(input[:n]), n
-		}
-		switch input[n-1] {
-		case 'A':
-			return keyUp, n
-		case 'B':
-			return keyDown, n
-		case 'C':
-			return readline.CharForward, n
-		case 'D':
-			return readline.CharBackward, n
-		case 'H':
-			return readline.CharLineStart, n
-		case 'F':
-			return readline.CharLineEnd, n
-		}
-		return 0, n
-	}
-	return 0, 1
 }

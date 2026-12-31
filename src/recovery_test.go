@@ -44,6 +44,109 @@ func TestTurnStopsRetryingEmptyAndTruncatedReplies(t *testing.T) {
 	}
 }
 
+func TestReportWriteFailureRetainsOnlyUndeliveredReports(t *testing.T) {
+	k, dir := mockKernel(t, `{"text":"Received."}`, func(c *Config) { c.Titles = false })
+	s, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := k.Store.Append(ctx, s.ID, "user", wire.Object{"text": "Start"}, 0, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	var batch []queuedAgentReport
+	var waiters []<-chan struct{}
+	for _, id := range []string{"first", "second", "third"} {
+		report := queuedAgentReport{payload: wire.Object{"agent_id": id}, settled: make(chan struct{})}
+		// A ticket would mask a duplicate delivery of the first report.
+		if id != "first" {
+			report.ticket, err = k.queueReport(s.ID, id, "general", id)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		batch = append(batch, report)
+		waiters = append(waiters, report.settled)
+	}
+	if _, err := k.Store.db.Exec(`CREATE TRIGGER reject_second BEFORE INSERT ON events
+		WHEN NEW.kind='agent_report' AND instr(CAST(NEW.payload AS TEXT), 'second') > 0
+		BEGIN SELECT RAISE(ABORT, 'report write failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.appendAgentReports(ctx, s.ID, batch); err == nil || !strings.Contains(err.Error(), "report write failed") {
+		t.Fatalf("batch write = %v", err)
+	}
+	for i, done := range waiters {
+		select {
+		case <-done:
+		default:
+			t.Fatalf("report %d still waiting after failed delivery", i)
+		}
+	}
+	if _, err := k.Store.db.Exec("DROP TRIGGER reject_second"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Prompt(ctx, s.ID, Prompt{Text: "Continue"}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := k.Store.Events(s.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, event := range events {
+		if event.Kind == "agent_report" {
+			got = append(got, wire.Str(wire.Parse(string(event.Payload))["agent_id"]))
+		}
+	}
+	if strings.Join(got, ",") != "first,second,third" {
+		t.Fatalf("reports after resuming = %v", got)
+	}
+}
+
+func TestBackgroundReportWriteFailureWaitsForNextPrompt(t *testing.T) {
+	k, dir := mockKernel(t, `{"tool":"agent","input":{"task":"count","background":true}}
+{"text":"parent"}
+{"agent":"general","text":"child answer"}
+{"text":"received"}`, func(c *Config) { c.Titles = false })
+	s, err := k.NewSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Store.db.Exec(`CREATE TRIGGER reject_reports BEFORE INSERT ON events
+		WHEN NEW.kind='agent_report' BEGIN SELECT RAISE(ABORT, 'cannot save report'); END`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := k.Prompt(ctx, s.ID, Prompt{Text: "Start", Mode: "yolo"}); err == nil || !strings.Contains(err.Error(), "cannot save report") {
+		t.Fatalf("background report failure = %v", err)
+	}
+	if ctx.Err() != nil || k.HasBackgroundWork() {
+		t.Fatal("failed delivery kept the session busy")
+	}
+	if _, err := k.Store.db.Exec("DROP TRIGGER reject_reports"); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := k.Prompt(ctx, s.ID, Prompt{Text: "Continue"}); err != nil || result.Text != "received" {
+		t.Fatalf("next prompt = %q, %v", result.Text, err)
+	}
+	events, err := k.Store.Events(s.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answers []string
+	for _, event := range events {
+		if event.Kind == "agent_report" {
+			answers = append(answers, wire.Str(wire.ParseExact(event.Payload)["report"]))
+		}
+	}
+	if len(answers) != 1 || answers[0] != "child answer" {
+		t.Fatalf("recovered answers = %q", answers)
+	}
+}
+
 func TestLiveAndRecoveredReports(t *testing.T) {
 	k, dir := mockKernel(t, `{"text":"ok"}`)
 	s, err := k.NewSession(dir)

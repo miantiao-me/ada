@@ -242,24 +242,44 @@ func (c *Client) read(out io.Reader) {
 			}
 		case "_ada/task", "session/update":
 			sid, _ := p["sessionId"].(string)
-			c.mu.Lock()
 			if method == "session/update" {
 				p["type"] = "update"
-				if s := c.sessions[sid]; s != nil && s.stream != nil && s.stream.acknowledged {
-					u, _ := p["update"].(Object)
-					s.stream.push(u)
-				}
 			} else {
 				p["type"] = "task"
 			}
+			c.mu.Lock()
+			// Copy before the prompt callback can mutate the original update.
 			for _, q := range c.listeners {
-				q.push(p)
+				q.push(cloneJSON(p).(Object))
+			}
+			if s := c.sessions[sid]; method == "session/update" && s != nil && s.stream != nil && s.stream.acknowledged {
+				u, _ := p["update"].(Object)
+				s.stream.push(u)
 			}
 			c.mu.Unlock()
 		}
 	}
 	_ = c.input.Close()
 	_ = c.cmd.Wait()
+}
+
+func cloneJSON(v any) any {
+	switch v := v.(type) {
+	case Object:
+		out := make(Object, len(v))
+		for k, elem := range v {
+			out[k] = cloneJSON(elem)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, elem := range v {
+			out[i] = cloneJSON(elem)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func (c *Client) handle(ctx context.Context, id, method string, p Object) {

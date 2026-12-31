@@ -255,19 +255,19 @@ func TestSubscriptionCredentialFallback(t *testing.T) {
 			if err := keyring.Set("ada", name, older); err != nil {
 				t.Fatal(err)
 			}
-			if login, err := loadLogin(provider); err != nil || login.Access != "fallback-token" {
+			if login, err := environment(nil).loadLogin(provider); err != nil || login.Access != "fallback-token" {
 				t.Fatalf("should load the most recently saved login: access %q, error %v", login.Access, err)
 			}
 			if path, err := SaveSecret(name, refreshed); err != nil || path != "" {
 				t.Fatalf("save in keychain: path %q, error %v", path, err)
 			}
-			if login, err := loadLogin(provider); err != nil || login.Access != "refreshed-token" {
+			if login, err := environment(nil).loadLogin(provider); err != nil || login.Access != "refreshed-token" {
 				t.Fatalf("should load the new keychain login: access %q, error %v", login.Access, err)
 			}
 			if err := keyring.Delete("ada", name); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := loadLogin(provider); !errors.Is(err, keyring.ErrNotFound) {
+			if _, err := environment(nil).loadLogin(provider); !errors.Is(err, keyring.ErrNotFound) {
 				t.Fatalf("superseded fallback is still present: %v", err)
 			}
 		})
