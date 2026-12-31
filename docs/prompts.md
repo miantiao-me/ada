@@ -15,9 +15,9 @@ File tools also load instructions along the path to a file or search root. Edits
 | Directory listing | `@notes/` |
 | Ambiguous filename such as `notes#L2` | `ada --file notes#L2 -p "Summarize"` |
 
-Large text files share a [preview budget](tools.md#long-output). Ada can continue reading from the next line. Use `@notes.md:10-20` to include a specific range directly.
+Mention up to 20 files per prompt. Ada resolves paths from the saved session folder and skips denied reads.
 
-Attachments are limited to 20 files and 1 MB. Denied reads are skipped. Relative paths use the saved session directory.
+Attached text shares a 1 MiB limit. For large files, select lines or ask Ada to continue past the [preview](tools.md#long-output). [Images](platforms.md#limitations), PDFs and audio have separate limits.
 
 ## Built-in commands
 

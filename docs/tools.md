@@ -4,7 +4,7 @@ Enter `/tools` to check what your [profile](tasks.md#profiles-and-workspaces) an
 
 | Tool | Use |
 | --- | --- |
-| `read` | Open text, images or directory listings. |
+| `read` | Open text, images, PDFs, audio files or directory listings. |
 | `grep`, `glob` | Search content by regex or list matching paths newest first. Both respect `.gitignore` and skip `.git` and credential stores. |
 | `write`, `edit` | Create or replace a file, or replace exact text. Both support [rewind](rewind.md). |
 | `bash` | Run a command. Use `write_paths` for extra directories and `run_in_background` for temporary jobs. |
@@ -36,9 +36,9 @@ To read a long background agent report, pass the event ID from its preview to `h
 
 ## Context
 
-Repeated reads of the same page can refer back to an identical result. Ada keeps recent results in detail. When `history_search` is available, older long results can show just the beginning, end and an event ID. Ask Ada to look up the original by ID for exact wording.
+Ask Ada to look up an earlier result by event ID when you need the exact wording. Ada keeps recent results in detail, but repeated reads and older results may appear as references or previews.
 
-Enter `/compact retain decisions and open issues` to guide a summary, or lower [`compact_threshold`](configuration.md). Smaller context windows can trigger earlier summaries. After compaction, Ada can use `tool_search` to rediscover tools it no longer needs in the current context.
+Enter `/compact retain decisions and open issues` to summarize a long conversation. Lower [`compact_threshold`](configuration.md) to summarize earlier. After compaction, Ada can use `history_search` to retrieve details and `tool_search` to find tools again.
 
 ## When a task stops
 
@@ -53,4 +53,4 @@ Enter `/compact retain decisions and open issues` to guide a summary, or lower [
 
 `web_fetch` normally returns the whole page as Markdown. For news and blog posts, ask Ada to use `article: true` to focus on the main text. Complex or incomplete pages fall back to the full page. `raw: true` takes precedence and returns the HTML source. Keep the same options when continuing with `start`.
 
-`web_search` uses your configured backend, then checks `BRAVE_API_KEY`, `TAVILY_API_KEY` and `EXA_API_KEY` in order. The fallback is DuckDuckGo.
+By default, `web_search` checks `BRAVE_API_KEY`, `TAVILY_API_KEY` and `EXA_API_KEY` in order, then uses DuckDuckGo if none is set. If you select a provider, supply any required key. A failed search does not switch providers.

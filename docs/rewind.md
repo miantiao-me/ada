@@ -1,29 +1,33 @@
 # Rewind
 
-Use `ada log` to find an event, then rewind the conversation and tracked files. The next prompt creates a branch.
+Run `ada log` or enter `/tree` in a conversation. Find the event just before the change you want to undo and copy its ID.
 
-```sh
-ada log
-ada rewind EVENT_ID
-ada rewind EVENT_ID --no-files  # move only the conversation
-```
+| Goal | In your shell | In a conversation |
+| --- | --- | --- |
+| Restore the conversation and tracked files | `ada rewind EVENT_ID` | `/rewind EVENT_ID` |
+| Keep files as they are | `ada rewind EVENT_ID --no-files` | `/rewind EVENT_ID --no-files` |
 
-In a conversation, use `/rewind EVENT_ID`. Ada tracks `write` and `edit`, including sub-agent and Codemode calls. **Shell changes are outside this history.**
+Your next prompt starts a new branch. To keep working in both versions, [copy the conversation](#copy-a-conversation).
 
-Rewind reapplies changes on the target branch, preserves file permissions and reports files it cannot restore. It skips files you changed after Ada wrote them. Add `--force` only to overwrite those edits. An unavailable workspace still allows conversation rewind.
+Ada tracks `write` and `edit`, including calls from sub-agents and Codemode. **Rewind cannot undo shell commands or remote actions.** It preserves file permissions and reports skipped files. If the workspace is unavailable, you can still rewind the conversation.
+
+If you edited a file after Ada wrote it, Ada leaves your edits in place. The conversation has already moved. To overwrite those edits, back them up and follow the two commands in the conflict message. The second uses `--force`.
 
 ## Checkpoints
 
+Find the ID with `ada sessions`. Import from the destination folder into a database without that ID, such as a new `restored.db`.
+
 ```sh
 ada checkpoint export SESSION_ID session.json
-ada checkpoint import session.json
+ada --db restored.db checkpoint import session.json
+ada --db restored.db sessions
 ```
 
-A version 2 `ada-checkpoint` contains sessions, sub-agents and file snapshots. Ada omits snapshots containing secrets. Keep the same model to preserve reasoning signatures and native tool history.
+A checkpoint includes conversations, sub-agents and file snapshots. Ada omits snapshots it flags as containing secrets. Keep the file private and under 1 GiB for import. Use the same model to preserve reasoning signatures and native tool history.
 
 Export the parent to include a fork's inherited conversation. Import the parent before a child with its own events. A child without events can be imported first and resumed after the parent arrives.
 
-Import from the destination workspace. Relative snapshots follow that directory, including nested Windows paths. Paths containing `..` use their original location. Absolute-only snapshots require a workspace or write root containing the path.
+Relative snapshots follow the destination folder. Paths containing `..` use their original location. Absolute paths must fall inside the workspace or a write root.
 
 ## Export a transcript
 

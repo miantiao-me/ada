@@ -1,6 +1,6 @@
 # Permissions
 
-Enter `/mode ask` before your first prompt to review changes, or run `ada --read-only -p "Summarize this folder"` to inspect files.
+Start with `ada --mode ask` to review changes, or use `ada --read-only "Summarize this folder"` to inspect files. Enter `/mode` in a conversation to check the current mode.
 
 ## Permission modes
 
@@ -11,12 +11,12 @@ Enter `/mode ask` before your first prompt to review changes, or run `ada --read
 | `yolo` | run | run | run |
 | `read-only` | run | denied | shell and MCP tool calls denied in the main session, web requests ask by default |
 
-A read-only child can use a shell only if its profile allows it and the OS can sandbox it. `--no-net` blocks web tools. Your [hooks](hooks.md#trust) can run in read-only mode.
+Press **Enter** to deny or **y** to approve once. When offered, **s** approves for this session and **a** saves the displayed [rules](#permission-rules). Check their scope before saving.
 
-- Choose one mode with `ada --mode ask`, switch with `/mode ask` or set `permission_mode` in config. CLI shortcuts are `-y` (auto), `--yolo` and `--read-only`. Conflicting modes stop the command before the task starts. Repository modes can only tighten your personal mode. Repository allow rules require [project trust](security.md#trust-a-project).
-- ACP mode changes apply at the next call, per session. Starting Ada read-only locks every session to read-only in the CLI and ACP. Continuing a conversation keeps its profile and restrictive mode. Deny rules and the enabled sandbox apply in every mode.
-- At a prompt, press Enter to deny, `y` to approve once, `s` for this session or `a` to save the displayed rules when offered. Session approvals stay in memory.
-- Outside the workspace and `write_roots`, `auto` reviews writes and `ask` prompts. This includes directories a command requests through `write_paths`.
+- Choose one mode at launch. Shortcuts are `-y` for `auto`, `--yolo` and `--read-only`. Switch with `/mode ask` or [save a default](configuration.md). ACP changes take effect on the session's next call.
+- A read-only launch locks every session to read-only. Resuming keeps saved restrictions. [Hooks](hooks.md#trust) can still run. Read-only children need an allowed, sandboxed shell to run commands. `--no-net` blocks web tools.
+- Deny rules and the enabled sandbox always apply. Repositories can tighten your mode. Their allow rules need [project trust](security.md#trust-a-project) and cannot approve hooks.
+- Writes outside the workspace and `write_roots`, including extra `write_paths`, trigger review in `auto` and a prompt in `ask`.
 
 ## Auto mode
 
@@ -40,7 +40,7 @@ Without an override, the session provider determines the reviewer.
 | DeepSeek | DeepSeek V4.1 Flash |
 | anything else | the session's model |
 
-Reviews count toward usage and `budget_usd`. In personal settings, use `environment` for context, `allow` for exceptions and `deny` for prohibited actions.
+Reviews count toward usage and `budget_usd`. Set `auto_mode` in your [personal config or saved project settings](configuration.md#configuration-files). A repository cannot change the review policy. Use `environment` for context, `allow` for exceptions and `deny` for prohibited actions.
 
 ```json
 {

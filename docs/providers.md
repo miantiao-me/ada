@@ -1,10 +1,15 @@
 # Providers
 
-Run `ada models` to find IDs such as `deepseek/deepseek-flash`. Filter with `ada models QUERY` or browse everything with `ada models --all`. Bare IDs resolve to first-party providers.
+Connect with an [API key](#api-keys), a [ChatGPT or Grok subscription](#subscriptions), [Magpie](#magpie) or a [local model](#local-models).
 
-Ada bundles definitions for Anthropic, OpenAI, Google, DeepSeek, OpenCode Zen, OpenRouter, Ollama and LM Studio. The [Ada catalog](https://ada.agi.li/v1/models.json) adds models, APIs and fast tiers from [models.dev](https://models.dev).
+```sh
+ada models
+ada -m deepseek/deepseek-flash "Summarize README.md"
+```
 
-Use `ada models --refresh` for an immediate update, `ADA_MODELS_URL` for another catalog or `ADA_OFFLINE=1` to skip downloads. Remote inference still needs a connection.
+Use `-m provider/model` to select a model for one run. The example uses `DEEPSEEK_API_KEY`. Search with `ada models QUERY` or include disconnected providers with `ada models --all`. Check the model, endpoint and credentials with `ada doctor models`.
+
+`ada models --refresh` downloads the [Ada catalog](https://ada.agi.li/v1/models.json) built from [models.dev](https://models.dev). `ADA_MODELS_URL` selects another catalog. `ADA_OFFLINE=1` skips downloads. Remote models still need a connection.
 
 ## API keys
 
@@ -21,31 +26,37 @@ Set the provider's environment variable or pass a key on stdin to `ada secret se
 | Ollama | `OLLAMA_API_KEY` (optional) |
 | LM Studio | `LMSTUDIO_API_KEY` (optional) |
 
-Use `ADA_MODEL` to choose a model independently of the keys you set. For example, with `OPENAI_API_KEY` exported, run `ADA_MODEL=openai/gpt-6.2-sol ada acp`. When an editor launches Ada, make sure it passes the variables to the agent.
+A key grants access. Select the model separately with `-m` or `ADA_MODEL`. For example, with `OPENAI_API_KEY` exported, run `ada -m openai/gpt-6.2-sol`. [Editors](integrations.md#acp) must pass the variables to Ada.
 
-- Use `/provider <provider>` to check status. Use `ada logout` or `/logout` to list accounts and stored keys. Specify the provider to remove a credential, for example `ada logout grok` or `/logout grok`.
-- Without a keychain, Ada reports the fallback to `~/.local/share/ada/secrets.json`, readable only by your user. Set `ADA_KEYCHAIN_FILE` to choose a file for keys, sign-ins and keychain references.
-- Anthropic also accepts `ANTHROPIC_AUTH_TOKEN` when neither a configured key nor `ANTHROPIC_API_KEY` is available.
-- Local Ollama and LM Studio need no key. OpenCode Zen allows free models without a key.
+- Anthropic also accepts `ANTHROPIC_AUTH_TOKEN` if no configured key or `ANTHROPIC_API_KEY` is available. OpenCode Zen allows free models without a key.
+- Check access with `/provider openai`. Run `ada logout` to list stored credentials or `ada logout openai` to remove one. Environment variables remain in effect.
+- Without a keychain, Ada reports the fallback to `~/.local/share/ada/secrets.json`, readable only by your user. `ADA_KEYCHAIN_FILE` selects a file for keys, sign-ins and keychain references.
+
+## Local models
+
+Start the local server and use its model ID, even if `ada models` doesn't list it. Replace `MODEL_ID` with the name your server reports.
+
+| Server | Default endpoint | Start Ada |
+| --- | --- | --- |
+| Ollama | `http://127.0.0.1:11434/v1` | `ada -m ollama/MODEL_ID` |
+| LM Studio | `http://127.0.0.1:1234/v1` | `ada -m lmstudio/MODEL_ID` |
+
+Both accept local connections without a key by default. For another address, [configure a custom provider](#custom-providers).
 
 ## Subscriptions
 
-| Provider | Sign in | Plans |
-|---|---|---|
-| `codex` | `ada login codex` | ChatGPT Plus, Pro, Business, Enterprise or Edu |
-| `grok` | `ada login grok` | SuperGrok or X Premium |
-
-Follow the browser link. Append `--device` over SSH or set `ADA_NO_BROWSER=1` to print the URL. If your default lacks credentials, select a model by number in the terminal or press Enter to skip. A working default stays in place. Choose `-m provider/model` for one run, `/model provider/model` for the session or `/model provider/model --global` to save a default.
-
-| Action | ChatGPT | Grok |
+| Subscription | ChatGPT | Grok |
 | --- | --- | --- |
-| Update the model list | `ada models codex --refresh` | `ada models grok --refresh` |
+| Supported plans | Plus, Pro, Business, Enterprise or Edu | SuperGrok or X Premium |
+| Sign in | `ada login codex` | `ada login grok` |
+| Refresh models | `ada models codex --refresh` | `ada models grok --refresh` |
 | Check limits | `ada usage codex` | `ada usage grok` |
 | Sign out | `ada logout codex` | `ada logout grok` |
 
-Use `ada login` to check accounts, `/login codex` or `/login grok` in a conversation and `/usage` to check limits. `ada usage grok --json` returns the provider's report. Grok subscription credits and UTC resets are separate from xAI API balances. Sign in again for a missing account ID.
-
-Configure gateways in personal settings. Projects cannot redirect billing requests. Disable accounts in [Plugins](plugins.md#official-plugins). Claude Pro, Claude Max and Copilot subscriptions are unsupported.
+- Follow the sign-in link. Over SSH, add `--device`. Set `ADA_NO_BROWSER=1` to print the URL. If prompted, choose a default model by number or press Enter to skip.
+- Check accounts with `ada login`. In a conversation, use `/login codex`, `/login grok` or `/usage`.
+- Run `ada usage grok --json` for Grok's report. Subscription credits and UTC resets are separate from xAI API balances. Sign in again if the account ID is missing.
+- Configure gateways in personal settings. Projects cannot redirect billing requests. See [account controls](plugins.md#official-plugins) and [unsupported subscriptions](platforms.md#limitations).
 
 ## Magpie
 
@@ -94,7 +105,7 @@ Add a server under `providers`. Use credential references, never plaintext keys.
 
 - Pick an [API](#protocol-plugins). Set `api_key` to `{"env":"VAR"}` or `{"keychain":"name"}`. Use `headers` for custom fields and `cache_control: true` for Claude proxy caching.
 - For a custom endpoint that accepts anonymous requests, set `"api_key": false`. Use a provider ID separate from any [subscription](#subscriptions). Ada skips environment and stored keys and omits the automatic authentication header. Explicit `headers` still apply. Public services may log prompts and tool results.
-- Later definitions replace the same provider ID. Models can override `api` and `base_url`. Unlisted models inherit both. Use `provider/` for a server-selected default.
+- Later definitions replace the same provider ID. Models can override `api` and `base_url`. Unlisted models inherit both. Custom and unlisted models default to 16,384 output tokens. Use `provider/` for a server-selected default.
 - Models support `name`, `context`, `max_output`, `reasoning`, `efforts`, `images` and `temperature` (`false` disables it). Set `cost` per million tokens in USD for `input`, `output`, `cache_read` and `cache_write`. [Fast mode](#fast-mode) accepts `"fast": {"tier":"priority","factor":2}`.
 - Override built-in endpoints with `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` or `GOOGLE_GEMINI_BASE_URL`.
 
@@ -104,7 +115,9 @@ Before launch, set `SSL_CERT_FILE` to a PEM bundle or `SSL_CERT_DIR` to certific
 
 ## Switching models
 
-Use `/model` or `-m` mid-session. History carries over. Hidden reasoning and replay data stay with their original API and model. `ada -c` resumes with the last selection. `/effort` and `--effort` use supported levels.
+Press **Ctrl+G** or enter `/model provider/model`. Add `--global` to the command to [save a default](configuration.md). Set the reasoning level with `/effort` or `--effort`.
+
+The new provider receives conversation history. Hidden reasoning and replay data stay with their original API and model. `ada -c` resumes with the last selection when available.
 
 ## Fast mode
 

@@ -1,24 +1,6 @@
 # Configuration
 
-Set defaults in `~/.config/ada/config.json`. For example, ask before editing and add a writable directory.
-
-```json
-{
-  "model": "deepseek/deepseek-flash",
-  "permission_mode": "ask",
-  "write_roots": ["/tmp/scratch"]
-}
-```
-
-Ada reads UTF-8 JSON with unique keys in this order.
-
-1. `~/.config/ada/config.json` for personal defaults.
-2. `.ada/config.json` for repository settings.
-3. `~/.config/ada/projects.json` for personal overrides by project path, including saved approvals.
-
-Later values usually win. Repository settings can tighten your permission mode. Only trusted projects can add allow rules. Write roots, permission rules and hooks accumulate. Each `web_search` object replaces the previous one. Flags and `ADA_MODEL` override settings for one run. Configuration errors identify the file.
-
-Choose how long a setting should last.
+Enter `/status` to check the current model and permissions. To review changes in future sessions, enter `/mode ask --global` or `/mode ask --project` for this folder only.
 
 | Scope | Example | Stored in |
 | --- | --- | --- |
@@ -27,7 +9,26 @@ Choose how long a setting should last.
 | New sessions in this project | `/model provider/model --project` | Your entry in `projects.json` |
 | Personal default | `/model provider/model --global` | Your `config.json` |
 
-`/effort low`, `/fast on` and `/mode ask` accept the same scope flags. Use `--no-save` to keep history in memory. Saving a default explicitly still works. These commands leave the repository's `.ada/config.json` untouched.
+`/effort low`, `/fast on` and `/mode ask` accept the same scope flags. Explicitly saved defaults persist even with `--no-save`. These commands leave the repository's `.ada/config.json` untouched.
+
+## Configuration files
+
+For example, to ask before editing, put this in `~/.config/ada/config.json`.
+
+```json
+{ "permission_mode": "ask" }
+```
+
+Ada reads UTF-8 JSON with unique keys in this order. If set, `XDG_CONFIG_HOME` replaces `~/.config`.
+
+1. `~/.config/ada/config.json` sets personal defaults.
+2. `.ada/config.json` supplies repository settings.
+3. `~/.config/ada/projects.json` holds your overrides and saved approvals by project path.
+
+Later values usually win. Flags and `ADA_MODEL` override saved settings. Each `web_search` object replaces the previous one. Permission rules and hooks accumulate.
+
+- Set `write_roots`, `auto_mode`, `max_retries` and `web_fetch` in your personal config or your project's entry in `projects.json`. Ada ignores these keys in the repository's `.ada/config.json`.
+- The repository can tighten your permission mode. Its allow rules require [project trust](security.md#trust-a-project).
 
 ## Defaults
 
@@ -38,8 +39,8 @@ Choose how long a setting should last.
 | `fast` | [Fast tier](providers.md#fast-mode) if available | `false` |
 | `providers` | [Endpoints and credentials](providers.md#custom-providers) | |
 | `prompt_cache` | `5m`, `1h` or `off` | `5m` |
-| `max_tokens` | Output tokens per request. `0` uses the model limit, falling back to 64000 | Model limit |
-| `max_retries` | Extra attempts per model, 0–7, personal settings only | `7` |
+| `max_tokens` | Output tokens per request. `0` uses the model limit or 64,000 if unavailable | Model limit |
+| `max_retries` | [Retries per model](tasks.md#model-routing), 0–7 | `7` |
 | `max_steps` | Steps per turn | `200` |
 | `compact_threshold` | Input tokens before [compaction](tools.md#context) | `400000` |
 | `budget_usd` | Estimated cost limit per turn | None |
@@ -67,7 +68,7 @@ Choose how long a setting should last.
 | `subagent_max_parallel`, `subagent_max_depth` | [Concurrency and nesting](subagents.md#limits) | `6`, `1` |
 | `hooks` | [Commands triggered by events](hooks.md) | |
 | `skills` | [Shared roots, exclusions and extra directories](prompts.md#skills) | `shared_roots: true` |
-| `web_fetch` | [Private DNS for proxies](tools.md#web), personal settings only | `allow_private_dns: false` |
+| `web_fetch` | [Private DNS for proxies](tools.md#web) | `allow_private_dns: false` |
 | `web_search` | `provider` (`brave`, `tavily`, `exa`, `searxng` or `duckduckgo`), `url` and `api_key` | Automatic |
 
 ## Task settings

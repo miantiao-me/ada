@@ -1,14 +1,16 @@
 # MCP
 
-Add local programs (`command`) or remote services (`url`) to `~/.config/ada/mcp.json`. For a project, use `.ada/mcp.json` and run `ada trust` after [reviewing the project](security.md#trust-a-project).
+Add local programs (`command`) or remote services (`url`) to `~/.config/ada/mcp.json`. For one project, use `.ada/mcp.json` and run `ada trust` after [reviewing the project](security.md#trust-a-project).
+
+Keep only the servers you use. For the local example, install [GitHub's MCP server](https://github.com/github/github-mcp-server) on `PATH` and pass its token to `ada secret set github` on stdin. Replace the example URLs with your own.
 
 ```json
 {
   "servers": {
     "github": {
-      "command": "github-mcp",
+      "command": "github-mcp-server",
       "args": ["stdio"],
-      "env": { "GITHUB_TOKEN": { "keychain": "github" } }
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": { "keychain": "github" } }
     },
     "docs": {
       "url": "https://mcp.example.com/mcp",
@@ -22,10 +24,10 @@ Add local programs (`command`) or remote services (`url`) to `~/.config/ada/mcp.
 }
 ```
 
-- Replace the examples with your server settings. Supply secrets through `keychain` (`ada secret set github`) or `env`, optionally with `"prefix": "Bearer "`. Ada rejects plaintext secrets and redacts secret values in output.
-- Restart after edits. `ada doctor` locates configuration errors. Project servers follow the session directory. Personal servers take precedence on name collisions.
-- Local servers use the enabled sandbox and reconnect on demand after ten idle minutes. Remote servers require HTTPS except on localhost. `--no-net` disables remote servers.
-- An [ACP editor](integrations.md#acp) can supply servers for a session and its children. Local servers start in the session directory.
+- Use `keychain` or `env` with an optional `"prefix": "Bearer "`. Ada rejects plaintext secrets and redacts secret values in output.
+- Restart after edits. Check configuration with `ada doctor`. Personal servers take precedence over project servers with the same name.
+- Local servers start in the session folder, use the enabled sandbox and reconnect on demand after ten idle minutes. Remote servers require HTTPS except on localhost. `--no-net` disables remote servers.
+- An [ACP editor](integrations.md#acp) can supply servers for a session and its children.
 
 ## Calling tools
 

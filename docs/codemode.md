@@ -16,7 +16,7 @@ To route all calls through scripts, add this to [configuration](configuration.md
 { "plugins": { "builtin.codemode": { "options": { "only": true } } } }
 ```
 
-Use `coding` or `research`. Other direct calls are rejected. Profiles without `codemode` have no tools in this mode.
+Use `coding`, `research` or another profile with `codemode`. Profiles without it lose all tools. Scripts cannot call `ask_user`, `wait_for` or `agent_message`, so these tools are unavailable in this mode.
 
 ## Limits and visibility
 

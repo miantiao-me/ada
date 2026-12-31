@@ -1,50 +1,46 @@
 # Integrations
 
-[Connect a model](getting-started.md#first-run) before using the [CLI](#cli), [CI](#ci), an [ACP editor](#acp) or an [SDK](#sdks).
+[Connect a model](getting-started.md#first-run), then run Ada from the [command line](#cli), [CI](#ci), an [editor](#acp), an [SDK](#sdks) or a [local HTTP client](#connect-over-http).
 
 ## CLI
 
+Run `ada` for a conversation or pass a prompt for one answer. Use `ada help` or `ada help models` to check available flags.
+
 ```sh
-ada --read-only "Summarize notes.md" --json
-ada --output-format stream-json < prompt.txt
+ada --read-only "Summarize notes.md" > summary.txt
+ada --read-only --json "List the open questions" < notes.md
+ada --read-only --output-format stream-json < prompt.txt
 ```
 
-Use `ada help` or `ada help models` to see available commands and flags. A positional prompt such as `ada "Summarize notes.md"` runs one task. Use `ada -p "help"` or `ada -- help` to send literal text that looks like a command. After `--`, every argument is part of the prompt.
+Results go to stdout and diagnostics to stderr. Check the exit status before reading a redirected file. A write failure reports `WriteFailed` and exits with status 1. A one-shot text reply can still succeed if a downstream pipe closes early.
 
-In a terminal, `ada` opens a conversation. In terminals with bracketed paste, a multiline paste stays in one editable draft until you send it. The line count and `↵` marks show where the lines break. Use ↑ and ↓ to move between lines. Shift+Enter inserts a line break if your terminal reports it separately from Enter.
-
-Paste a local PNG, JPEG, GIF or WebP path on its own to attach the image. Ada recognizes quoted paths and escaped spaces. You can type a message before or after `[Image]`. Backspace just after the label removes the attachment. When you send a draft with images during a task, Ada queues it as one separate turn.
-
-At an idle prompt, Enter, Ctrl+Enter and Ctrl+J all send your message. While Ada works, choose when your text takes effect.
-
-| Key | What happens while Ada works |
+| Input or output | Behavior |
 | --- | --- |
-| Enter | Add instructions to the current task’s [next model call](tasks.md#guide-a-running-task). If the task has stopped accepting input, Ada queues a new turn. |
-| Ctrl+Enter or Ctrl+J | Queue a separate user turn. Ada starts queued turns automatically in order after the current task finishes. |
+| Pipe or redirect stdin | Ada reads one task. A prompt on the command line comes first, followed by stdin. |
+| `ada -i` | Read one prompt or slash command per line. A failed command stops a piped script. |
+| `ada -p "help"` | Send the argument as a literal prompt. Ada ignores stdin unless you add [`--steer-stdin`](tasks.md#guide-a-running-task). |
+| `ada -- help` | Treat everything after `--` as prompt text. |
+| `--json` or `--output-format json` | Return one object per task. Read the answer from `result`. |
+| `--output-format stream-json` | Emit one JSON update per line, then the final result. |
 
-The draft holds up to 1 MiB. To send more than 64 KiB of text while Ada works, press Ctrl+Enter or Ctrl+J to queue it as a separate turn. For prompts larger than 1 MiB, use `ada --prompt-file path`.
+Use `--no-save` for an in-memory session. It conflicts with `-c`, `-s` and `--db`. See [task limits](tasks.md#limits-and-structured-results) for deadlines, budgets and schemas.
 
-Use Ctrl+J if your terminal sends the same key for Enter and Ctrl+Enter. You can queue a new task and still use Enter to guide the current one. During `/compact`, Ada saves new messages for the next turn. Approvals and questions use a separate prompt and leave your draft and queue intact.
+### Interactive input
 
-Run local commands such as `/exit` on a line of their own. If a message starts with a slash, add a few words before it to send it as text. Code starting with `//` or `/*` goes directly to the model.
+See [terminal shortcuts](getting-started.md#terminal-shortcuts) for drafts, images and queued messages. For drafts over 1 MiB, use `ada --prompt-file path` with a file smaller than 16 MiB.
 
-Slash commands and messages queued behind them stay in order. If a session, model or permission change fails, Ada pauses the queue and returns each follow-up to the editor for review. Press Enter to send the draft or Ctrl+C to discard it. At an empty prompt, Ctrl+C exits. During a task or a command such as `/usage`, Ctrl+C cancels it.
-
-Wait for the sign-in prompt before entering an API token. Ada discards text typed ahead of a terminal sign-in, including when the login command fails. This keeps credentials out of the conversation.
-
-When input is piped or redirected, Ada reads it as a single task. A positional prompt goes before that input. Use `ada -i` for one prompt or slash command per line. With piped input, a failed CLI command stops the script before the next line runs. `-p` takes its prompt from the argument and leaves stdin available for `--steer-stdin`.
-
-Read stdout for results and stderr for diagnostics. Redirected diagnostics are plain text. If Ada cannot write a reply to a file, it reports `WriteFailed` and exits with status 1. You can still review the last reply with Ctrl+O when stdout is redirected and stderr is a terminal.
-
-`--json` is shorthand for `--output-format json` and returns one object per task. `stream-json` emits one update per line followed by the result. Use `--no-save` for an in-memory session. See [task limits](tasks.md#limits-and-structured-results) for deadlines, budgets and schemas.
+- Give slash commands their own line. Put words before an absolute path to send it as text. Code starting with `//` or `/*` goes to the model.
+- A failed session, model or permission change pauses the queue. Press Enter to send each draft or Ctrl+C to discard it.
+- Questions and approvals preserve drafts. Wait for the sign-in prompt before entering a token. Ada discards text typed ahead of sign-in.
+- Ctrl+O works with redirected stdout if stderr stays on the terminal.
 
 ### Terminal status and resume
 
-Rex and other terminals that support [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) can show when Ada is working, needs approval, an answer or a sign-in, or has finished. Ada sends these updates to stderr in text mode when stderr is a terminal. Reports omit prompts, tool arguments and answers. JSON, stream JSON and ACP receive no terminal reports.
+Rex and other [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) terminals show when Ada is working, waiting for you or done. Ada sends status only in text mode with stderr attached to a terminal. Prompts, tool arguments and answers stay out of these reports.
 
-When a terminal supplies `OSC7577_TOKEN`, Ada uses [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume) to register a saved interactive session. After a restart, the terminal can reopen the conversation in its working directory without repeating your last prompt. Switching or forking a session or changing permissions with `/mode` updates the registration. `/new` and `/exit` clear it. One-shot tasks and `--no-save` sessions never register.
+Terminals that supply `OSC7577_TOKEN` can [reopen a saved conversation](https://www.superlogical.com/rex/docs/build/program-resume) in its folder after a restart. One-shot tasks and `--no-save` sessions never register. Switching or forking a session or changing `/mode` updates the registration. `/new` and `/exit` clear it.
 
-Rex requires a [trust rule](https://www.superlogical.com/rex/docs/customize/resume-rules#adding-a-rule) for automatic restore. For a plain `ada` launch, add this rule to Rex’s `init.lua`, replacing the example path with the absolute path of your trusted Ada executable.
+For automatic restore in Rex, add a [trust rule](https://www.superlogical.com/rex/docs/customize/resume-rules#adding-a-rule) to `init.lua`. For a plain `ada` launch, replace `/path/to/ada` with the absolute path of your trusted executable.
 
 ```lua
 rex.set("resume.trust.ada", {
@@ -52,23 +48,28 @@ rex.set("resume.trust.ada", {
 })
 ```
 
-Rex matches the entire reported command in order. A custom database or `ADA_DB` adds `"--db"` and its absolute path before `"-s"`. After `rex.match.id`, include the applicable flags and values in the following order.
+Rex matches arguments in order. For a custom database or `ADA_DB`, insert `"--db"` and its absolute path before `"-s"`. After `rex.match.id`, include the applicable arguments in this order.
 
-1. A read-only launch or session adds `"--mode", "read-only"`. An explicit `--mode ask` or a switch from `auto` or `yolo` to `ask` adds `"--mode", "ask"` unless the session is read-only. A configured default of `ask` needs no extra arguments. Ada never replays `auto` or `yolo` flags.
-2. Ada preserves `--sandbox on` or `--sandbox require`, `--no-net` and `--no-plugins` when supplied on the command line.
-3. Ada includes only the numeric [task limits](tasks.md#limits-and-structured-results) you supplied on the command line, in the order `--max-steps`, `--max-tools`, `--token-budget`, `--timeout-ms`, `--budget-usd`. For example, `ada --read-only --max-tools 5` adds `"--mode", "read-only", "--max-tools", "5"`. The command omits schemas, prompts and the terminal token.
+1. `"--mode", "read-only"` if the launch or session is read-only. Otherwise use `"--mode", "ask"` for an explicit `--mode ask` or a switch from `auto` or `yolo` to `ask`. A configured `ask` default needs no flag.
+2. `--sandbox on` or `--sandbox require`, `--no-net` and `--no-plugins` if supplied at launch.
+3. Any [task limits](tasks.md#limits-and-structured-results) supplied at launch, in order of `--max-steps`, `--max-tools`, `--token-budget`, `--timeout-ms`, `--budget-usd`.
 
-Run `rex config check` and `rex config reload`. To verify the rule, send a message in Ada, then run `rex block call -b <block-id> program_resume_records` from another pane. Look for `trusted: true`.
+For example, `ada --read-only --max-tools 5` adds `"--mode", "read-only", "--max-tools", "5"`. Ada omits `auto` and `yolo` flags, schemas, prompts and the terminal token.
+
+Run `rex config check` and `rex config reload`. Send a message in Ada, then run `rex block call -b <block-id> program_resume_records` in another pane. Look for `trusted: true`.
 
 ## CI
 
-Install Ada, provide a [key](providers.md#api-keys) through your CI secret store and check out the commit and its parent. Review the diff for secrets before sending it to the model.
+To review a commit, check out the commit and its parent. Install Ada and supply the selected model's [API key](providers.md#api-keys) through your CI secret store. Check the diff for secrets before sending it to the model.
 
-```sh
+```bash
+set -o pipefail
 git diff HEAD^ HEAD | ada --read-only --no-save --json "Review this diff for regressions" > review.json
 ```
 
-Check the exit status before reading `result`. Structured and non-interactive CLI runs deny calls that require confirmation. [Read-only mode](permissions.md#permission-modes) blocks edits, main-session shell commands and MCP tool calls. Review [hooks](hooks.md#trust) and [plugins](plugins.md) separately.
+Split diffs larger than 16 MiB, the stdin limit. With `pipefail`, either command can fail the pipeline. Read `result` only on success.
+
+JSON and non-interactive runs deny calls that need confirmation. [Read-only mode](permissions.md#permission-modes) blocks edits, main-session shell commands and MCP tool calls. Review [hooks](hooks.md#trust) and [plugins](plugins.md) separately.
 
 ## ACP
 
@@ -84,9 +85,9 @@ To pin a version with Node.js 22+, use `--yes` to keep npm prompts off the proto
 { "command": "npx", "args": ["--yes", "ada@2.0.0", "acp"] }
 ```
 
-Use the editor's model picker to switch between [providers](providers.md) with API keys, signed-in accounts and local servers. The current model comes first, even if it isn't listed in the catalog. To start new sessions with a specific model, pass `-m provider/model` after `acp` or set `ADA_MODEL` in the editor's environment. Resumed sessions keep their last model.
+Switch [providers](providers.md) in the editor's model picker. The current model appears first, even if unlisted. For new sessions, pass `-m provider/model` after `acp` or set `ADA_MODEL` in the editor. Resumed sessions keep their last model.
 
-Choose `ask` in the editor to review edits and commands. Session approvals apply only to that session.
+Choose `ask` to review edits and commands. Approvals stay with the session.
 
 | Problem | Check |
 | --- | --- |
@@ -110,13 +111,21 @@ try {
 }
 ```
 
-Run `node summary.mjs`. Python and Go use `ada` on PATH by default. All three clients inherit the host permission mode unless you pass `mode` (`Mode` in Go). The default `auto` allows ordinary workspace edits. Choose `ask` to review edits or `read-only` to block them.
+Run `node summary.mjs`. Python and Go use `ada` on `PATH` by default.
 
-| Client | Setup | Run a task | Approve a request |
+| Client | Setup | Run a task |
+| --- | --- | --- |
+| Node.js | `createAda()` from `ada/sdk` | `await client.run(prompt)` |
+| Python 3.10+ | Run `uv pip install ./python` from the checkout, then use `from ada import Ada` and `async with Ada() as client` | `await client.run(prompt)` |
+| Go | Import `github.com/miantiao-me/ada/sdk` and call `sdk.New(ctx, sdk.Options{})` | `client.Run(ctx, prompt, nil)` |
+
+Each run starts a new saved session. Clients inherit the host's [permission mode](permissions.md#permission-modes) unless you set `mode` (`Mode` in Go). The default `auto` allows workspace edits. In `ask` mode, your app must handle approvals. Requests are denied unless the callback returns a boolean true.
+
+| Client | Approval callback | Disable saving | Resume a saved session |
 | --- | --- | --- | --- |
-| Node.js | `createAda()` from `ada/sdk` | `await client.run(prompt)` | `onPermission` |
-| Python 3.10+ | `uv pip install ./python` from the checkout, then `from ada import Ada` and `async with Ada() as client` | `await client.run(prompt)` | `on_permission` |
-| Go | Import `github.com/miantiao-me/ada/sdk` and call `sdk.New(ctx, sdk.Options{})` | `client.Run(ctx, prompt, nil)` | `OnPermission` |
+| Node.js | `onPermission` | `save: false` | `await client.resumeSession(result.sessionId)` |
+| Python | `on_permission` | `save=False` | `await client.resume_session(result["sessionId"])` |
+| Go | `OnPermission` | `NoSave: true` | `client.ResumeSession(ctx, result.SessionID, "")` |
 
 ## Connect over HTTP
 
@@ -127,8 +136,9 @@ export ADA_SERVE_TOKEN="$(openssl rand -hex 32)"
 ada serve 2323
 ```
 
-The default is `127.0.0.1:2323`. Use a loopback address and a token of at least 16 characters. Use a native client with `Authorization: Bearer <token>` on every request. Ada rejects requests with an `Origin` header. Anyone with the token can start tasks and approve actions across sessions.
+Ada listens only on loopback (default `127.0.0.1:2323`). The token must be at least 16 characters. Anyone with it can start tasks and approve actions across sessions.
 
-- Send ACP messages to `/acp` and subscribe to `/events`. Initialize once per process and use distinct outstanding request IDs across clients.
-- Only the first reply to a question or approval succeeds. Later replies receive HTTP 409.
-- Reconnect with `Last-Event-ID`. On HTTP 409, drop the cursor and reload the session. A new stream includes pending questions and approvals. Replay ends when the process exits.
+Send `Authorization: Bearer <token>` on every request. Use a native client because Ada rejects requests with an `Origin` header.
+
+- `POST /acp` sends an ACP message. Initialize once per server process. Keep outstanding request IDs unique across clients. Only the first reply to a question or approval succeeds. Later replies receive HTTP 409.
+- `GET /events` opens a server-sent event stream. Reconnect with `Last-Event-ID`. On HTTP 409, drop the cursor and reload the session. A new stream includes pending questions and approvals. Replay ends when the server exits.

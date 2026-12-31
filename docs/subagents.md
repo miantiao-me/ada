@@ -8,7 +8,7 @@ Delegate independent questions in parallel. Each child has its own context and r
 ada --profile coding -p "Ask a research agent to compare proposals in notes/. Draft a recommendation in decision.md."
 ```
 
-Give the agent a question, relevant file paths or line numbers, and the evidence you need. Built-in profiles start fresh with the task and profile instructions. Use `context: "fork"` when the agent needs the parent conversation. For longer jobs, use [background execution](#background-and-worktrees).
+Give the agent a question, relevant paths and the evidence you need. Built-in profiles start with a fresh conversation. Use `context: "fork"` to share the parent conversation, model and effort. The `agent` call can override effort. For longer jobs, use [background execution](#background-and-worktrees).
 
 Check `/agents` and ask Ada to follow up by ID. A running child receives guidance at the next model step. A finished child can resume its conversation. Children use `agent_message` to ask the parent questions or report progress. Replies never grant tool access.
 
@@ -36,7 +36,7 @@ The body gives the agent instructions.
 | `description` | Required | When to use the agent |
 | `tools` | Parent tools | Use a YAML list such as `[read, '*_lookup']`. Quote patterns starting with `*`. `[]` disables tools |
 | `mode` | `inherit` | Permission ceiling |
-| `model`, `effort` | `inherit` | Model and reasoning level |
+| `model`, `effort` | `inherit` | Model and reasoning level for fresh conversations |
 | `max_steps` | `50` | Step budget |
 | `spawn` | `false` | Allow further delegation |
 | `context`, `isolation`, `background` | `fresh`, `none`, `false` | Defaults for `agent` |

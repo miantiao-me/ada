@@ -16,7 +16,7 @@ Restart Ada. Commands run in the session directory under the [sandbox](security.
 
 | Event | When it runs | Example use |
 | --- | --- | --- |
-| `session_start` | On the first turn | Add project context |
+| `session_start` | The first turn of each top-level session in this process, including on resume | Add project context |
 | `user_prompt` | Before Ada sends a prompt | Block a prompt that contains sensitive data |
 | `before_tool` | Before approval | Reject a command |
 | `after_tool` | After a tool finishes | Format a file |
