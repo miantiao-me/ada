@@ -1,23 +1,36 @@
-# Ada 开发说明
+# Ada development
 
-## 边界
+Use English for documentation, code comments and user-facing messages. Preserve multilingual search aliases and test fixtures.
 
-- CLI、ACP 共用 Go 宿主。`kernel/` 仅依赖标准库，负责回合和调度。`src/` 管理会话、权限、凭证、传输和系统资源。Ada 独立维护接口与存储格式。
-- `plugins/tools/` 注册工具，`plugins/providers/` 注册模型协议。插件与 Codemode 直接使用 `go.mod` 锁定的原生 MoeJS，JS 内置行为和报错交给引擎，不维护兼容层或补丁。脚本传递数据，副作用须经宿主授权，原始令牌留在 Go 端。
-- 内置配置见 `plugins/profiles.json`。模型目录、路由和协议见 `plugins/providers/` 的 `catalog.json`、`defaults.json` 和 `manifest.json`。订阅由 `subscriptions.json` 与同名 JS 声明。
+## Build from the repository root
 
-## 验证
+- Use Go 1.27, Make and a C compiler. Run `go mod download`, `make build` and `./build/ada --version` (`build/ada.exe` on Windows).
+- Use the Makefile to enable CGO and select SQLite. macOS links system SQLite via Xcode Command Line Tools. Linux and Windows bundle SQLite. Linux also needs a static libc.
+- Use Node.js 24 and `npm install` for the website and npm packaging. A fresh checkout has no lockfile for `npm ci`. `npm run build` builds the website.
 
-- 用实际入口或现有测试复现，补最贴近用户行为的回归。隔离配置和用户目录，使用本地模拟服务。新增订阅覆盖登录、刷新、模型发现、推理、用量和退出。
-- 运行 `make test`，CLI 与 ACP 跨层变更运行 `make e2e`。协议变更用同一二进制验证 Node.js、Python、Go 三个 ACP stdio 客户端。
-- 官网和 npm 打包用 Node.js 24 与 npm。`website/` 由 TanStack Start 和 Fumadocs 直接读取 `docs/*.md`。改动后运行 `npm run typecheck -w website` 和 `npm run build`。
-- README、官网和 `docs/` 面向使用者，保留相对链接与章节锚点。架构、验证与发布细节放在本地 `memos/`，不提交、不从公开页面链接。生成物由 `.gitignore` 排除。
+## Runtime boundaries
 
-## 发布
+- The CLI and ACP share the Go host in `src/`. Keep sessions, permissions, credentials, transport and OS access there. `kernel/` runs turns and schedules tools using only the standard library.
+- Plugins and Codemode use native MoeJS pinned in `go.mod`. Leave JS built-ins and errors to the engine. Go authorizes side effects and keeps raw tokens out of scripts.
+- Ada owns its APIs and storage formats. Changing `storeVersion` in `src/store.go` makes existing sessions unreadable without a migration. Test schema changes with a temporary `ADA_DB`.
 
-- 发版前按版本对比核实用户可见的变化，在 `memos/release.md` 写英文说明。首行 `Ada vX.Y.Z — <主要变化>`，用一句简短的 sentence case 标题概括用户能做什么。预发布保留完整版本号。
-- 按需依次使用 `## Before you upgrade`、`## Highlights`、`## Fixes`、`## Known issues`。标题、小节和列表之间空一行，每条 `- ` 用一行写清影响和操作。迁移给出替代命令，已知问题给出应对方法。省略空节、提交清单和通用安装步骤，文档链接固定到本次标签。
-- 设 `tag` 为完整标签名，用 `node scripts/release-notes.ts "$tag" memos/release.md` 预览。核对后用 `git tag -a --cleanup=whitespace -F memos/release.md "$tag"` 保留 Markdown 标题。发布流程从附注读取说明，自动附上安装指南和版本对比。正式版对比上一正式版，预发布优先对比同版本的上一预发布。发布后读回核对标题、正文和链接。
-- CLI 按 Makefile 启用 CGO。macOS 链接系统 SQLite，Linux 和 Windows 内嵌 SQLite。用 `scripts/release-size.ts` 检查各平台二进制及 gzip 预算。
-- npm、Homebrew 和 mise 复用 GitHub Release 产物。保留 `ada-<平台>-<架构>`、Windows 的 `.exe` 和 `checksums.txt`。`ada` 精确匹配可选依赖 `@agili/ada-*`。`mise.toml` 只声明开发工具。
-- 正式版核对 `homebrew` 任务摘要中的 `Formula/ada.rb` 版本与三项 SHA256 后维护配方。预发布版不改配方。
+## Verification
+
+- Reproduce through the affected entry point and add a regression test. Isolate home and config directories and use local mock services.
+- Run `make test` after runtime changes. Use `make staticcheck` for Go lint and `make test TESTFLAGS=-race` to match CI. For Python, run `ruff check benchmarks python tests`.
+- Run one test with `make test TESTFLAGS='-run ^TestTurn$$ -count=1'`. Make passes `$$` to Go as a single end anchor.
+- Run `make e2e` for changes spanning the CLI and ACP. It rebuilds the CLI and needs Bash, Python 3, `timeout`, `curl` and `sqlite3`. Run from the physical checkout path (`cd -P .`) so terminal restore paths match.
+- For ACP protocol changes, run `make build` and test all three stdio clients against that binary. The Go SDK skips integration tests without `ADA_SDK_TEST_BINARY`.
+
+```sh
+export ADA_SDK_TEST_BINARY="$PWD/build/ada"
+node --test npm/sdk.test.js
+PYTHONPATH=python python3 -m unittest discover -s python
+go test -race -count=1 ./sdk
+```
+
+## Documentation and distribution
+
+- Keep `README.md` and `docs/` user-facing. Preserve relative links and heading anchors. The site publishes every `docs/*.md` file, so keep internal notes in ignored `memos/` and never link to them from public pages.
+- For `docs/` or `website/` changes, run `npm run typecheck -w website` and `npm run build`. Run `npm run test:build` for Markdown, model catalog or packaging changes.
+- Keep generated artifacts out of Git. Follow [the release skill](.agents/skills/ada-release/SKILL.md) for release notes, annotated tags, packages and Homebrew checks.
