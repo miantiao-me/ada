@@ -126,8 +126,12 @@ type guidancePreview struct {
 	shown, restore     promptRow
 }
 
+func guidanceLabel(text string) string {
+	return lineLabel(strings.TrimLeft(text, terminalWhitespace), 120)
+}
+
 func (e *lineEditor) previewGuidance(g *guidancePreview, text string) {
-	label := lineLabel(strings.TrimLeft(text, terminalWhitespace), 120)
+	label := guidanceLabel(text)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	g.submitted++
@@ -143,6 +147,23 @@ func (e *lineEditor) acknowledgeGuidance(g *guidancePreview) {
 	}
 }
 
+func guidanceLine(queue, label string, width int) promptRow {
+	// Leave room for at least one wide character and the ellipsis.
+	prefix := queue + terminalDim + guidanceMarker + terminalReset + " "
+	if ansi.StringWidth(prefix)+8 >= width {
+		prefix = queue + "→ "
+	}
+	if ansi.StringWidth(prefix)+3 >= width {
+		prefix = "→ "
+	}
+	if width <= 5 {
+		prefix = ""
+	}
+	text := ansi.Truncate(prefix+displayTabs(label, ansi.StringWidth(prefix)), width-1, "…")
+	cells := ansi.StringWidth(text)
+	return promptRow{text: text, cells: cells, cursor: cells}
+}
+
 func (e *lineEditor) setRunningPrompt(queue string, g *guidancePreview) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -152,15 +173,7 @@ func (e *lineEditor) setRunningPrompt(queue string, g *guidancePreview) {
 	}
 	if g != nil && g.submitted > g.applied {
 		g.restore = row
-		width := e.width()
-		prefix := terminalDim + guidanceMarker + terminalReset + " "
-		// As with the line count, leave room for the text on narrow terminals.
-		if ansi.StringWidth(queue+prefix)+8 < width {
-			prefix = queue + prefix
-		}
-		text := ansi.Truncate(prefix+displayTabs(g.text, ansi.StringWidth(prefix)), width-1, "…")
-		cells := ansi.StringWidth(text)
-		row = promptRow{text: text, cells: cells, cursor: cells}
+		row = guidanceLine(queue, g.text, e.width())
 		g.shown = row
 	}
 	if row.text != "" {

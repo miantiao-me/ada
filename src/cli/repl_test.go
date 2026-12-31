@@ -394,12 +394,29 @@ func TestLineShowsSessionModelAcrossCommands(t *testing.T) {
 	}
 }
 
+func TestGuidanceFitsTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		width int
+		want  string
+	}{
+		{80, "[1 queued] [next model call] 改用中文"},
+		{20, "[1 queued] → 改用…"},
+		{10, "→ 改用中…"},
+		{4, "改…"},
+	} {
+		row := guidanceLine(terminalDim+"[1 queued]"+terminalReset+" ", "改用中文", tc.width)
+		if ansi.Strip(row.text) != tc.want || row.cells >= tc.width || row.cells != ansi.StringWidth(row.text) {
+			t.Errorf("guidance at width %d = %+v, want %q", tc.width, row, tc.want)
+		}
+	}
+}
+
 func TestGuidanceWaitsForStreamingMessage(t *testing.T) {
 	var out strings.Builder
 	c := lineClient{tty: true, out: &out, activity: &out}
 	c.emit(ada.Update{Kind: "text", Text: "```go\nvar "})
 	c.emit(ada.Update{Kind: "text", Text: "value int\n```"})
-	c.showGuidance("change topic")
+	c.showGuidance("\n\t change topic\nkeep it short")
 	c.emit(ada.Update{Kind: "text", Text: "Revised"})
 	c.emit(ada.Update{Kind: "turn_end"})
 	got := ansi.Strip(out.String())

@@ -71,7 +71,7 @@ func (c *lineClient) showGuidance(text string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.beforeActivity()
-	fmt.Fprintln(c.activity, c.style(guidanceMarker, terminalDim), lineLabel(text, 120))
+	fmt.Fprintln(c.activity, c.style(guidanceMarker, terminalDim), guidanceLabel(text))
 }
 
 func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, in *os.File, editor *lineEditor) error {
