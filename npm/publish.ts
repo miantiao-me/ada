@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { setTimeout } from "node:timers/promises"
+import timers from "node:timers/promises"
 import semver from "semver"
 
 export function publishTag(version: string) {
@@ -15,12 +15,13 @@ function digest(data: Uint8Array) {
   return "sha512-" + createHash("sha512").update(data).digest("base64")
 }
 
-// Version metadata and tarballs can become visible at different times.
-async function fetchPublished(url: string) {
+// npm can return 404 for several minutes after accepting a publish. Allow
+// about ten minutes for each metadata or tarball URL to become available.
+export async function fetchPublished(url: string) {
   let response = await fetch(url)
-  for (let attempt = 0; response.status === 404 && attempt < 12; attempt++) {
+  for (let attempt = 0; response.status === 404 && attempt < 24; attempt++) {
     await response.body?.cancel()
-    await setTimeout(Math.min(2 ** attempt, 30) * 1000)
+    await timers.setTimeout(Math.min(2 ** attempt, 30) * 1000)
     response = await fetch(url)
   }
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)

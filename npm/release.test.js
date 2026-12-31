@@ -4,8 +4,9 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
+import timers from "node:timers/promises"
 import { fileURLToPath } from "node:url"
-import { publishTag } from "./publish.ts"
+import { fetchPublished, publishTag } from "./publish.ts"
 
 const invalid = ["02.0.0", "2.0.0-01", "2.0.0-rc..1", "2.0.0-rc_1", "v2.0.0", " 2.0.0 ", "2.0.0+build.1"]
 
@@ -15,6 +16,27 @@ test("publishing requires a canonical version of the current CLI and distinguish
   }
   assert.equal(publishTag("2.10.0"), "latest")
   for (const version of ["2.0.0-rc.1", "2.0.0-beta-2", "2.0.0-0"]) assert.equal(publishTag(version), "next")
+})
+
+test("npm verification tolerates delayed publication and stops on other errors", async t => {
+  const url = "https://registry.example/ada/2.3.4"
+  let elapsed = 0
+  t.mock.method(timers, "setTimeout", async ms => {
+    elapsed += ms
+    assert.ok(elapsed < 11 * 60_000, "npm verification did not time out")
+  })
+  const request = t.mock.method(globalThis, "fetch", async () =>
+    new Response(null, { status: elapsed < 5 * 60_000 ? 404 : 200 }))
+  assert.equal((await fetchPublished(url)).status, 200)
+
+  request.mock.mockImplementation(async () => new Response(null, { status: 404 }))
+  elapsed = 0
+  await assert.rejects(fetchPublished(url), /HTTP 404/)
+
+  request.mock.mockImplementation(async () => new Response(null, { status: 403 }))
+  elapsed = 0
+  await assert.rejects(fetchPublished(url), /HTTP 403/)
+  assert.equal(elapsed, 0)
 })
 
 function fixture(t) {
