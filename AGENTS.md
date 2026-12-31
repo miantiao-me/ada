@@ -15,6 +15,9 @@
 
 ## 发布
 
+- 发版前按版本对比核实用户可见的变化，在 `memos/release.md` 写英文说明。首行 `Ada vX.Y.Z — <主要变化>`，用一句简短的 sentence case 标题概括用户能做什么。预发布保留完整版本号。
+- 按需依次使用 `## Before you upgrade`、`## Highlights`、`## Fixes`、`## Known issues`。标题、小节和列表之间空一行，每条 `- ` 用一行写清影响和操作。迁移给出替代命令，已知问题给出应对方法。省略空节、提交清单和通用安装步骤，文档链接固定到本次标签。
+- 设 `tag` 为完整标签名，用 `node scripts/release-notes.ts "$tag" memos/release.md` 预览。核对后用 `git tag -a --cleanup=whitespace -F memos/release.md "$tag"` 保留 Markdown 标题。发布流程从附注读取说明，自动附上安装指南和版本对比。正式版对比上一正式版，预发布优先对比同版本的上一预发布。发布后读回核对标题、正文和链接。
 - CLI 按 Makefile 启用 CGO。macOS 链接系统 SQLite，Linux 和 Windows 内嵌 SQLite。用 `scripts/release-size.ts` 检查各平台二进制及 gzip 预算。
 - npm、Homebrew 和 mise 复用 GitHub Release 产物。保留 `ada-<平台>-<架构>`、Windows 的 `.exe` 和 `checksums.txt`。`ada` 精确匹配可选依赖 `@agili/ada-*`。`mise.toml` 只声明开发工具。
 - 正式版核对 `homebrew` 任务摘要中的 `Formula/ada.rb` 版本与三项 SHA256 后维护配方。预发布版不改配方。

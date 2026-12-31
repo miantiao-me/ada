@@ -48,9 +48,12 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ needs.darwin.outputs.version }}
+      notes: ${{ steps.notes.outputs.notes }}
     steps:
       - uses: actions/checkout@v4
         with:
+          # On tag pushes, check out the commit without replacing the annotated tag with its SHA.
+          ref: ${{ github.ref_type == 'tag' && github.sha || '' }}
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
@@ -111,6 +114,13 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: node scripts/release-size.ts
       - run: npm install --workspaces=false --ignore-scripts --no-audit --no-fund
+      - name: Prepare release notes
+        id: notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
+          notes=$(node scripts/release-notes.ts "$GITHUB_REF_NAME")
+          printf 'notes=%s\n' "$notes" >> "$GITHUB_OUTPUT"
       - name: Build release model catalog
         run: node website/scripts/models.ts dist/models.json
       - name: Pack npm distributions
@@ -213,12 +223,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          TITLE: ${{ fromJSON(needs.build.outputs.notes).name }}
+          NOTES: ${{ fromJSON(needs.build.outputs.notes).body }}
         run: |
           sha256sum ada-* > checksums.txt
           printf '{"version":"%s"}\n' "${TAG#v}" > latest.json
           args=()
           if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
-          gh release create "$TAG" --repo "$REPO" --title "$TAG" --verify-tag --generate-notes "${args[@]}" ./*
+          gh release create "$TAG" --repo "$REPO" --title "$TITLE" --notes "$NOTES" --verify-tag "${args[@]}" ./*
 
   homebrew:
     needs: [build, release]

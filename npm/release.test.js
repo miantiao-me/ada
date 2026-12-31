@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -28,6 +28,47 @@ function fixture(t) {
   })
   return { cwd, run }
 }
+
+test("release notes preserve Markdown and compare prereleases and stable versions separately", t => {
+  const { cwd } = fixture(t)
+  const env = { PATH: process.env.PATH, HOME: cwd, USERPROFILE: cwd, GITHUB_REPOSITORY: "example/ada", GIT_CONFIG_NOSYSTEM: "1" }
+  const git = (...args) => execFileSync("git", ["-c", "user.name=Ada", "-c", "user.email=ada@example.com", ...args], { cwd, env })
+  const script = join(import.meta.dirname, "../scripts/release-notes.ts")
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd, env, encoding: "utf8" })
+  git("init", "-q")
+  git("commit", "--allow-empty", "-qm", "fixture")
+  for (const tag of ["v1", "v2.9.0", "v2.9.1-beta.1", "v2.10.0-rc.2"]) git("tag", tag)
+
+  const body = "## Highlights\n\n- Resume with `ada -c`.\n\n## Fixes\n\n- Keep the draft."
+  for (const [tag, previous] of [
+    ["v2.10.0-rc.10", "v2.10.0-rc.2"],
+    ["v2.10.0", "v2.9.0"],
+    ["v2.11.0-beta.1", "v2.10.0"],
+  ]) {
+    const name = `Ada ${tag} — Resume a session`
+    writeFileSync(join(cwd, "notes.md"), `${name}\n\n${body}\n`)
+    const preview = run(tag, "notes.md")
+    assert.equal(preview.status, 0, preview.stderr)
+    git("tag", "-a", "--cleanup=whitespace", "-F", "notes.md", tag)
+    const release = run(tag)
+    assert.equal(release.status, 0, release.stderr)
+    const notes = JSON.parse(release.stdout)
+    assert.equal(notes.name, name)
+    assert.equal(preview.stdout, `${name}\n\n${notes.body}\n`)
+    const repo = "https://github.com/example/ada"
+    assert.equal(notes.body, `${body}\n\n[Installation](${repo}/blob/${tag}/docs/getting-started.md#install) · [Full changelog](${repo}/compare/${previous}...${tag})`)
+  }
+
+  for (const draft of [
+    `Ada v2.9.0 — Old title\n\n${body}`,
+    "Ada v2.11.0 — Empty\n\n## Fixes",
+    `Ada v2.11.0 — Duplicate\n\n${body}\n\n${body}`,
+    `Ada v2.11.0 — Out of order\n\n${body}\n\n## Before you upgrade\n\n- Back up sessions.`,
+  ]) {
+    writeFileSync(join(cwd, "notes.md"), draft)
+    assert.equal(run("v2.11.0", "notes.md").status, 1)
+  }
+})
 
 test("pack rejects invalid versions before cleanup and pins all optional packages to dev", t => {
   const { cwd, run } = fixture(t)
