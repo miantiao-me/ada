@@ -2,9 +2,11 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import semver from "semver"
+import { publishTag } from "../npm/publish.ts"
 
 const [tag, draft] = process.argv.slice(2)
-assert.ok(tag?.startsWith("v") && semver.valid(tag.slice(1)) === tag.slice(1), "Expected a release tag like v2.3.3")
+assert.ok(tag?.startsWith("v"), "Expected a release tag like v2.3.3")
+publishTag(tag.slice(1))
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" })
 const ref = `refs/tags/${tag}`
 const message = draft ? readFileSync(draft, "utf8") : git("for-each-ref", "--format=%(contents:subject)%0a%0a%(contents:body)", ref)

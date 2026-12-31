@@ -37,9 +37,11 @@ test("release notes preserve Markdown and compare prereleases and stable version
   const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd, env, encoding: "utf8" })
   git("init", "-q")
   git("commit", "--allow-empty", "-qm", "fixture")
-  for (const tag of ["v1", "v2.9.0", "v2.9.1-beta.1", "v2.10.0-rc.2"]) git("tag", tag)
+  for (const tag of ["v1", "v1.0.0", "v2.9.0", "v2.9.1-beta.1", "v2.10.0-rc.2"]) git("tag", tag)
 
   const body = "## Highlights\n\n- Resume with `ada -c`.\n\n## Fixes\n\n- Keep the draft."
+  writeFileSync(join(cwd, "notes.md"), `Ada v1.9.9 — Previous CLI\n\n${body}\n`)
+  assert.match(run("v1.9.9", "notes.md").stderr, /previous CLI/)
   for (const [tag, previous] of [
     ["v2.10.0-rc.10", "v2.10.0-rc.2"],
     ["v2.10.0", "v2.9.0"],
