@@ -194,11 +194,14 @@ func (e *lineEditor) acceptBatch(chunk string) {
 	e.input += chunk
 }
 
-// When Enter leaves a draft to edit, distinguish an already readable LF
-// from a fresh Ctrl+J typed after the draft appears.
-func (e *lineEditor) checkCRLF() {
+// Resolve a possible CRLF before showing the draft. Once it is visible,
+// a fresh Ctrl+J must submit it even if the keyboard reader was busy.
+func (e *lineEditor) checkCRLF(ctx context.Context) {
 	if e.lastCR && e.input == "" {
 		e.wakeKeyboard()
+		if e.waiting {
+			e.readBatch(ctx)
+		}
 	}
 }
 
@@ -362,7 +365,7 @@ func (e *lineEditor) enqueue(line inputLine) {
 	}
 }
 
-func (e *lineEditor) submitRunning(active *runningInput, key rune, line inputLine, prompt string) {
+func (e *lineEditor) submitRunning(ctx context.Context, active *runningInput, key rune, line inputLine, prompt string) {
 	// The running task accepts text only. Images need a full user turn.
 	if key != readline.CharEnter || len(line.images) != 0 || active.steer == nil || e.commandAt != 0 || commandPrefix(prompt) {
 		e.enqueue(line)
@@ -370,7 +373,7 @@ func (e *lineEditor) submitRunning(active *runningInput, key rune, line inputLin
 	}
 	if len(prompt) > ada.MaxSteerBytes {
 		e.setPrompt(promptRow{})
-		e.checkCRLF()
+		e.checkCRLF(ctx)
 		fmt.Fprintln(promptWriter{e, e.tty}, "ada: guidance exceeds 64 KiB. Use Ctrl+Enter or Ctrl+J to queue this draft as one turn.")
 		e.draft.restore(line)
 		return
@@ -589,7 +592,7 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				}
 				return line, nil
 			}
-			e.submitRunning(active, key, line, prompt)
+			e.submitRunning(ctx, active, key, line, prompt)
 		case readline.CharInterrupt:
 			if active != nil && !active.drain {
 				active.interrupt()

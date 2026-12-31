@@ -208,6 +208,36 @@ func TestHistorySubmitAfterEnter(t *testing.T) {
 	}
 }
 
+func TestHistorySubmitOnRedraw(t *testing.T) {
+	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	synctest.Test(t, func(t *testing.T) {
+		e := newLineEditor(nil, tty)
+		e.browse = &browser{history: []string{"hello"}}
+		e.input = "\x12\r"
+		e.keys = make(chan string)
+		e.wake = func() {
+			go func() {
+				synctest.Wait()
+				// Type Ctrl+J as soon as the selected draft appears. The keyboard
+				// delivers readable keys before acknowledging a pending wake.
+				if e.prompt.text == "" {
+					e.keys <- ""
+					synctest.Wait()
+				}
+				e.keys <- "\n"
+				close(e.keys)
+			}()
+		}
+		if line, err := e.read(t.Context(), e.draft, lineMarker, nil, false); err != nil || line.text != "hello" {
+			t.Fatalf("Ctrl+J after history selection: %q, %v", line.text, err)
+		}
+	})
+}
+
 func TestHistoryConsumesCancelledDialogWake(t *testing.T) {
 	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {

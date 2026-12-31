@@ -320,7 +320,7 @@ func (e *lineEditor) openPanel(ctx context.Context, key rune) error {
 			continue
 		}
 		if p.key(k, fill) {
-			e.checkCRLF()
+			e.checkCRLF(ctx)
 			return nil
 		}
 	}
