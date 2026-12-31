@@ -38,6 +38,11 @@ def wait_for(master, display, predicate):
         display.extend(chunk)
 
 
+def wait_for_guidance(master, display, note):
+    wait_for(master, display, lambda: note in display.partition(b"[next model call]")[2])
+    assert note in display.partition(b"[next model call]")[2], display
+
+
 def reports(display, pid):
     assert token.encode() not in display
     commands = []
@@ -258,7 +263,7 @@ try:
         {"text": "Answered."}, {"text": "First queued"}, {"text": "Next queued"}, {"text": "Draft sent"},
         # The mock returns a complete batch even on cancellation. Leave work
         # pending so the turn has something to cancel before it can finish.
-        {"text": "Slow reply", "delay_ms": 5000, "tool": "write", "input": {"path": str(target), "content": "cancelled"}},
+        {"text": "Slow reply", "delay_ms": 10000, "tool": "write", "input": {"path": str(target), "content": "cancelled"}},
         {"text": "Recovered"},
     ]) + '\n')
     env = dict(os.environ, ADA_MOCK_SCRIPT=str(script), ADA_MOCK_RECORD=str(record))
@@ -296,13 +301,21 @@ try:
             display.clear()
             os.write(master, b"slow\r")
             wait_for(master, display, lambda: b"Slow reply" in display)
+            # This request stays open past wait_for's deadline. Enter must give
+            # feedback even if the next model call never starts.
+            note = "改用中文".encode()
+            os.write(master, note)
+            wait_for(master, display, lambda: note in display)
+            display.clear()
+            os.write(master, b"\r")
+            wait_for_guidance(master, display, note)
             os.write(master, b"\x03")
             wait_for(master, display, lambda: b"[cancelled]" in display and marker in display.split(b"[cancelled]")[-1])
             assert b"[cancelled]" in display and b"state=idle:" in display and process.poll() is None, display
             assert b"Allow write?" not in display and b"state=done:" not in display and not target.exists(), display
             os.write(master, b"again\r")
             wait_for(master, display, lambda: b"Recovered" in display and b"state=done:" in display)
-            assert b"Recovered" in display, display
+            assert b"Recovered" in display and note not in display.split(b"[cancelled]")[-1], display
             os.write(master, b"\x04")
             wait_for(master, display, lambda: b"\x1b[<1u" in display)
             assert process.wait(timeout=3) == 0
@@ -383,11 +396,17 @@ with terminal("--no-save", "--mode", "ask", env=env) as (proc, master, display):
     wait_for(master, display, lambda: b"Working now" in display)
     assert b"Working now" in display, display
     os.write(master, b"deferred task" + control_enter[:3])
-    os.write(master, control_enter[3:] + "改用中文\r\nkeep it short\r".encode() + b"last task\ndraft")
+    note = "改用中文".encode()
+    os.write(master, control_enter[3:] + note + b"\r\n")
+    wait_for_guidance(master, display, note)
+    assert b"[1 queued]" in display, display
+    os.write(master, b"keep it short\rlast task\ndraft")
     wait_for(master, display, lambda: display.count(b"state=done:") == 3 and b"draft" in display.split(b"state=done:")[-1])
     assert b"Allow write?" not in display and not target.exists(), display
     assert b"[2 queued]" in display and b"draft" in display.split(b"state=done:")[-1], display
-    assert display.count(b"[next model call]") == 2, display
+    # Redraws erase the preview. Only complete lines enter scrollback.
+    confirmed = re.findall(rb"\[next model call\](?:\x1b\[0m)? ([^\r\n]*)\r\n", display)
+    assert confirmed == [note, b"keep it short"], display
     turns = display.split(b"state=done:")
     assert turns[0].index(b"Working now") < turns[0].index(b"[next model call]") < turns[0].index(b"Revised"), display
     assert len(turns) == 4 and b"Revised" in turns[0] and b"Later answer" in turns[1] and b"Last answer" in turns[2], display

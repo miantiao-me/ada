@@ -71,7 +71,7 @@ func (c *lineClient) showGuidance(text string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.beforeActivity()
-	fmt.Fprintln(c.activity, c.style("[next model call]", terminalDim), lineLabel(text, 120))
+	fmt.Fprintln(c.activity, c.style(guidanceMarker, terminalDim), lineLabel(text, 120))
 }
 
 func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id string, p ada.Prompt, in *os.File, editor *lineEditor) error {
@@ -94,8 +94,19 @@ func (c *lineClient) turn(ctx context.Context, k *ada.Kernel, id string, p ada.P
 		input := runningInput{interrupt: stop}
 		// Manual compaction returns after the summary, outside the model loop.
 		if command, _ := splitCommand(p.Text); command != "/compact" {
-			input.steer = func(text string) error { return c.steer(k, id, text) }
-			p.OnSteer = c.showGuidance
+			preview := new(guidancePreview)
+			input.guidance = preview
+			input.steer = func(text string) error {
+				err := c.steer(k, id, text)
+				if err == nil {
+					editor.previewGuidance(preview, k.Config.Redact(text))
+				}
+				return err
+			}
+			p.OnSteer = func(text string) {
+				editor.acknowledgeGuidance(preview)
+				c.showGuidance(text)
+			}
 		}
 		p.OnTask = onTaskRunning(func() { finishInput = editor.collect(ctx, input) })
 	}

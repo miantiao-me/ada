@@ -116,6 +116,59 @@ func (p promptRow) erase(width int) string {
 	return "\r" + move + "\x1b[2K" + strings.Repeat("\x1b[A\x1b[2K", rows)
 }
 
+const guidanceMarker = "[next model call]"
+
+// OnSteer can run before the keyboard returns from Steer. Track both counts
+// under the editor lock so an older acknowledgement cannot erase a newer note.
+type guidancePreview struct {
+	submitted, applied int
+	text               string
+	shown, restore     promptRow
+}
+
+func (e *lineEditor) previewGuidance(g *guidancePreview, text string) {
+	label := lineLabel(strings.TrimLeft(text, terminalWhitespace), 120)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	g.submitted++
+	g.text = label
+}
+
+func (e *lineEditor) acknowledgeGuidance(g *guidancePreview) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	g.applied++
+	if g.applied == g.submitted && e.prompt == g.shown {
+		e.setPromptLocked(g.restore)
+	}
+}
+
+func (e *lineEditor) setRunningPrompt(queue string, g *guidancePreview) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var row promptRow
+	if queue != "" {
+		row = promptLine(queue+lineMarker, editBuffer(), e.width())
+	}
+	if g != nil && g.submitted > g.applied {
+		g.restore = row
+		width := e.width()
+		prefix := terminalDim + guidanceMarker + terminalReset + " "
+		// As with the line count, leave room for the text on narrow terminals.
+		if ansi.StringWidth(queue+prefix)+8 < width {
+			prefix = queue + prefix
+		}
+		text := ansi.Truncate(prefix+displayTabs(g.text, ansi.StringWidth(prefix)), width-1, "…")
+		cells := ansi.StringWidth(text)
+		row = promptRow{text: text, cells: cells, cursor: cells}
+		g.shown = row
+	}
+	if row.text != "" {
+		e.stopWait()
+	}
+	e.setPromptLocked(row)
+}
+
 func (e *lineEditor) setPrompt(prompt promptRow) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

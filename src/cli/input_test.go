@@ -171,6 +171,50 @@ func TestLoginPasteSplitAtKeyboardWake(t *testing.T) {
 	}
 }
 
+func TestGuidancePreviewDuringTurn(t *testing.T) {
+	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	synctest.Test(t, func(t *testing.T) {
+		e := newLineEditor(nil, tty)
+		e.keys = make(chan string)
+		preview := new(guidancePreview)
+		stop := e.collect(t.Context(), runningInput{guidance: preview, steer: func(text string) error {
+			if text == "fast" {
+				e.acknowledgeGuidance(preview)
+			}
+			e.previewGuidance(preview, text)
+			return nil
+		}})
+		defer stop()
+		check := func(want string) {
+			t.Helper()
+			synctest.Wait()
+			if got := ansi.Strip(e.prompt.text); got != want {
+				t.Fatalf("prompt = %q, want %q", got, want)
+			}
+		}
+		e.keys <- "later\nfirst\r"
+		check("[1 queued] [next model call] first")
+		e.keys <- "第二条\r"
+		check("[1 queued] [next model call] 第二条")
+		e.acknowledgeGuidance(preview)
+		check("[1 queued] [next model call] 第二条")
+		e.acknowledgeGuidance(preview)
+		check("[1 queued] › ")
+		e.keys <- "third\r"
+		check("[1 queued] [next model call] third")
+		e.keys <- "draft"
+		check("[1 queued] › draft")
+		e.acknowledgeGuidance(preview)
+		check("[1 queued] › draft")
+		e.keys <- "\x15fast\r"
+		check("[1 queued] › ")
+	})
+}
+
 func TestLineInputDuringTurn(t *testing.T) {
 	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {

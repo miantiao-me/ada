@@ -55,7 +55,8 @@ type lineEditor struct {
 type runningInput struct {
 	interrupt context.CancelFunc
 	steer     func(string) error // nil while executing a local command
-	drain     bool               // stop at the keyboard wake, before accepting fresh input
+	guidance  *guidancePreview
+	drain     bool // stop at the keyboard wake, before accepting fresh input
 }
 
 type lineDialog struct {
@@ -367,8 +368,8 @@ func (e *lineEditor) submitRunning(active *runningInput, key rune, line inputLin
 		e.enqueue(line)
 		return
 	}
-	e.setPrompt(promptRow{})
 	if len(prompt) > ada.MaxSteerBytes {
+		e.setPrompt(promptRow{})
 		e.checkCRLF()
 		fmt.Fprintln(promptWriter{e, e.tty}, "ada: guidance exceeds 64 KiB. Use Ctrl+Enter or Ctrl+J to queue this draft as one turn.")
 		e.draft.restore(line)
@@ -464,19 +465,19 @@ func (e *lineEditor) read(ctx context.Context, buf *lineBuffer, marker string, a
 				q.reply <- line.text
 				continue
 			}
-			prefix := marker
+			var queue string
 			if active != nil && len(e.pending) != 0 {
-				prefix = fmt.Sprintf("%s[%d queued]%s %s", terminalDim, len(e.pending), terminalReset, marker)
+				queue = fmt.Sprintf("%s[%d queued]%s ", terminalDim, len(e.pending), terminalReset)
 			}
 			switch {
-			case active != nil && len(e.pending) == 0 && len(buf.text) == 0:
-				e.setPrompt(promptRow{})
+			case active != nil && len(buf.text) == 0:
+				e.setRunningPrompt(queue, active.guidance)
 			case active != nil && e.loginAt > 0:
-				e.setPrompt(promptLine(prefix, editBuffer(), e.width()))
+				e.setPrompt(promptLine(queue+marker, editBuffer(), e.width()))
 			case marker == lineMarker:
-				e.setPrompt(promptLine(prefix, buf.preview(), e.width()))
+				e.setPrompt(promptLine(queue+marker, buf.preview(), e.width()))
 			default:
-				e.setPrompt(promptLine(prefix, buf, e.width()))
+				e.setPrompt(promptLine(marker, buf, e.width()))
 			}
 			select {
 			case <-ctx.Done():
