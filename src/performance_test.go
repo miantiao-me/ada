@@ -15,10 +15,11 @@ func BenchmarkPromptTools(b *testing.B) {
 	for _, p := range builtinProfiles {
 		s.pluginSnapshot.profiles = append(s.pluginSnapshot.profiles, registeredAgentProfile{AgentProfile: p})
 	}
+	want := len(official().eager)
 	b.ReportAllocs()
 	for b.Loop() {
-		if tools := k.tools(b.Context(), s); len(tools) != 9 {
-			b.Fatal(len(tools))
+		if tools := k.tools(b.Context(), s); len(tools) != want {
+			b.Fatalf("prompt tools = %d, want %d", len(tools), want)
 		}
 	}
 }
