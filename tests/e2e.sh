@@ -27,6 +27,20 @@ section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 mock() { cat > "$T/$1.jsonl"; }
 run() { (cd "$1" && shift && ADA_MOCK_SCRIPT="$T/$SCRIPT.jsonl" ADA_MOCK_RECORD="$T/$SCRIPT.rec" timeout 60 "$ADA" "$@"); }
 file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+start_mcp_http() {
+  local log=$1 key=$2
+  python3 -I "$ROOT/tests/fixtures/mcp_http.py" 0 "$log" "$key" >"$log.port" 2>"$log.err" & HFAKE=$!
+  for _ in $(seq 50); do
+    [ -s "$log.port" ] && break
+    kill -0 "$HFAKE" 2>/dev/null || break
+    sleep 0.1
+  done
+  if ! read -r HPORT < "$log.port" || [[ ! $HPORT =~ ^[1-9][0-9]*$ ]]; then
+    kill "$HFAKE" 2>/dev/null
+    bad "MCP HTTP fixture did not report a listening port" "$(cat "$log.err")"
+    exit 1
+  fi
+}
 model_tool_output() {
   python3 - "$1" <<'PY'
 import json,sys
@@ -1947,7 +1961,10 @@ mock s5m <<'EOF'
 {"tools":[{"name":"mcp__local__where","input":{}},{"name":"read","input":{"path":"here.txt"}}]}
 {"text":"Here."}
 EOF
-out=$(ADA_MOCK_SCRIPT="$T/s5m.jsonl" ADA_MOCK_RECORD="$T/s5m.rec" timeout 30 python3 "$ROOT/tests/acp_mcp.py" "$ADA" "$W" "$ROOT" "$T/s5m.rec" 2>&1)
+acp_http_key=k-acp-http-0123456789
+start_mcp_http "$W.http.log" "$acp_http_key"
+out=$(ADA_MOCK_SCRIPT="$T/s5m.jsonl" ADA_MOCK_RECORD="$T/s5m.rec" timeout 30 python3 "$ROOT/tests/acp_mcp.py" "$ADA" "$W" "$ROOT" "$T/s5m.rec" "$HPORT" "$acp_http_key" 2>&1)
+kill "$HFAKE" 2>/dev/null
 check "initialize advertises stdio and http MCP servers" 'grep -q "mcp capability: {.stdio.: {}, .http.: {}}" <<<"$out"' "$out"
 check "mcpServers: stdio and http tools run, credentials redacted" 'grep -q "echo: hi-acp" <<<"$out" && grep -q "stdio env redacted: True" <<<"$out" && grep -q "http header redacted: True" <<<"$out"' "$out"
 check "mcpServers credentials stay out of updates and model context" 'grep -q "secrets leaked: False" <<<"$out"' "$out"
@@ -2569,10 +2586,20 @@ check "login keeps prompts on the terminal, hides tokens and restores echo on Ct
 # its own workspace, fake server and a file-backed keychain (ADA_KEYCHAIN_FILE).
 section "MCP · streamable HTTP, OAuth, resources and prompts"
 W="$T/w-mcp-http"; mkdir -p "$W/.ada"
-HPORT=$((40000 + RANDOM % 20000))
 HLOG="$T/mcp_http.log"; : > "$HLOG"
-python3 -I "$ROOT/tests/fixtures/mcp_http.py" $HPORT "$HLOG" k-e2e-http-0123456789 2>"$T/mcp_http.err" & HFAKE=$!
-for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$HPORT/" 2>/dev/null && break; sleep 0.1; done
+start_mcp_http "$HLOG" k-e2e-http-0123456789
+mcp_origin="http://127.0.0.1:$HPORT"
+if curl -fsS --compressed --max-time 5 "$mcp_origin/.well-known/oauth-protected-resource" | python3 -I -c '
+import json, sys
+origin, discovery = sys.argv[1], json.load(sys.stdin)
+assert discovery["resource"] == origin and discovery["authorization_servers"] == [origin + "/as"], discovery
+' "$mcp_origin"; then
+  ok "OAuth discovery advertises the listening MCP address"
+else
+  kill "$HFAKE" 2>/dev/null
+  bad "MCP HTTP discovery failed" "$(cat "$HLOG.err")"
+  exit 1
+fi
 cat > "$W/.ada/mcp.json" <<EOF
 {"servers": {
  "web": {"url": "http://127.0.0.1:$HPORT/mcp", "headers": {"X-Api-Key": {"env": "E2E_HTTP_KEY"}, "X-Tenant": "acme"}},

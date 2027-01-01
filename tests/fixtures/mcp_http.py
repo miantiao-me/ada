@@ -30,7 +30,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT, LOG = int(sys.argv[1]), sys.argv[2]
 API_KEY = sys.argv[3] if len(sys.argv) > 3 else ""
-BASE = f"http://127.0.0.1:{PORT}"
 PNG = base64.b64encode(bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
     "0000000d49444154789c6360f8cfc0f01f0005000201e7d3a8e10000000049454e44ae426082")).decode()
@@ -463,4 +462,8 @@ class H(BaseHTTPRequestHandler):
         event(response, final=True)
 
 ThreadingHTTPServer.daemon_threads = True
-ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+server = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+BASE = f"http://127.0.0.1:{server.server_port}"
+if PORT == 0:
+    print(server.server_port, flush=True)
+server.serve_forever()

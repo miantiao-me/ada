@@ -7,22 +7,13 @@ stdio servers, session/load)."""
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-ada, cwd, root, record = sys.argv[1:5]
-STDIO_TOKEN, HTTP_KEY = "tok-acp-stdio-0123456789", "k-acp-http-0123456789"
-
-s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
-http = subprocess.Popen([sys.executable, "-I", os.path.join(root, "tests/fixtures/mcp_http.py"), str(port), cwd + ".http.log", HTTP_KEY], stderr=subprocess.DEVNULL)
-for _ in range(50):
-    try:
-        socket.create_connection(("127.0.0.1", port), 0.2).close(); break
-    except OSError:
-        time.sleep(0.1)
+ada, cwd, root, record, port, HTTP_KEY = sys.argv[1:7]
+STDIO_TOKEN = "tok-acp-stdio-0123456789"
 
 p = subprocess.Popen([ada, "acp"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
 nid = 0
@@ -246,12 +237,8 @@ def verify_http_reuse(version):
         p.wait(timeout=10)
 
 
-try:
-    for version in (1, 2):
-        verify_http_reuse(version)
-finally:
-    http.terminate()
-    http.wait(timeout=5)
+for version in (1, 2):
+    verify_http_reuse(version)
 
 
 def verify_stdio_env_reuse(version):
