@@ -814,6 +814,17 @@ assert [x["role"] for x in m]==["user","assistant","user"], m
 assert [b["type"] for b in m[2]["content"]]==["tool_result","text"]
 EOF
 
+section "M1 · session cleanup"
+(
+  export ADA_DB="$T/cleanup.db"
+  ulimit -n 64 || exit 1
+  "$ADA" clean --days 7 --all >/dev/null || exit 1
+  sqlite3 "$ADA_DB" "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<120)
+    INSERT INTO sessions(id,created_ns,cwd) SELECT 's_'||n,1,'fixture' FROM ids" || exit 1
+  "$ADA" -y clean --days 7 --all >/dev/null && [ "$(sqlite3 "$ADA_DB" 'SELECT count(*) FROM sessions')" = 120 ] &&
+    "$ADA" clean --days 7 --all --delete >/dev/null && [ "$(sqlite3 "$ADA_DB" 'SELECT count(*) FROM sessions')" = 0 ]
+) && ok "clean needs --delete and handles more sessions than open files" || bad "bounded session cleanup"
+
 section "M1 · checkpoints"
 sid=$(cd "$W" && "$ADA" sessions | awk 'NR==1{print $1}')
 out=$(cd "$W" && "$ADA" checkpoint export "${sid%????????}" "$T/cp.json" 2>&1); rc=$?

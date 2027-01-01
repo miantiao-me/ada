@@ -127,6 +127,28 @@ func (m management) sessions() error {
 	return json.NewEncoder(m.out).Encode(items)
 }
 
+func (m management) cleanSessions() error {
+	result, err := m.k.Store.Clean(m.ctx, m.scope(), m.clean)
+	if err != nil {
+		return err
+	}
+	if m.output == "json" {
+		return json.NewEncoder(m.out).Encode(result)
+	}
+	for _, id := range result.Sessions {
+		fmt.Fprintln(m.out, plain(id))
+	}
+	action := "Deleted"
+	if result.Preview {
+		action = "Would delete"
+	}
+	fmt.Fprintf(m.out, "%s %d conversations and %d child sessions. Skipped %d protected conversations.\n", action, len(result.Sessions), result.Children, result.Skipped)
+	if result.Preview && len(result.Sessions) > 0 {
+		fmt.Fprintln(m.out, "Run again with --delete to delete them.")
+	}
+	return nil
+}
+
 func (m management) log() error {
 	id := m.session
 	if len(m.args) > 0 {

@@ -50,6 +50,17 @@ func (s *Store) lockIdleSession(id string) (func(), error) {
 	return s.acquireSession(id, true)
 }
 
+func sessionLockName(id string) string {
+	return fmt.Sprintf("session_%x", sha256.Sum256([]byte(id)))
+}
+
+func (s *Store) cleanupLock() (*flock.Flock, error) {
+	if err := os.MkdirAll(s.activityDir, 0700); err != nil {
+		return nil, err
+	}
+	return flock.New(filepath.Join(s.activityDir, "cleanup")), nil
+}
+
 func (s *Store) acquireSession(id string, exclusive bool) (func(), error) {
 	if s.readOnly {
 		return func() {}, nil
@@ -63,13 +74,19 @@ func (s *Store) acquireSession(id string, exclusive bool) (func(), error) {
 	if lock == nil {
 		lock = &sessionLock{exclusive: exclusive}
 		if !s.ephemeral {
-			if err := os.MkdirAll(s.activityDir, 0700); err != nil {
+			// Cleanup probes session locks one at a time. An admission cannot
+			// start after its probe and before the delete transaction commits.
+			gate, err := s.cleanupLock()
+			if err != nil {
 				return nil, err
 			}
+			if err := gate.RLock(); err != nil {
+				return nil, err
+			}
+			defer gate.Unlock()
 			// Keep this file separate from run_* owners and never unlink it.
 			// Concurrent openers must always contend on the same file.
-			name := fmt.Sprintf("session_%x", sha256.Sum256([]byte(id)))
-			lock.file = flock.New(filepath.Join(s.activityDir, name))
+			lock.file = flock.New(filepath.Join(s.activityDir, sessionLockName(id)))
 			ok, err := lock.file.TryLock()
 			if err != nil {
 				return nil, err
@@ -132,8 +149,12 @@ func (s *Store) ownerAlive(owner string) bool {
 	if _, err := hex.DecodeString(owner[4:]); err != nil {
 		return true
 	}
+	return s.lockHeld(owner)
+}
+
+func (s *Store) lockHeld(name string) bool {
 	// A liveness probe must never recreate a lock removed by a concurrent exit.
-	lock := flock.New(filepath.Join(s.activityDir, owner), flock.SetFlag(os.O_RDWR))
+	lock := flock.New(filepath.Join(s.activityDir, name), flock.SetFlag(os.O_RDWR))
 	ok, err := lock.TryLock()
 	if errors.Is(err, os.ErrNotExist) {
 		return false
@@ -145,12 +166,15 @@ func (s *Store) ownerAlive(owner string) bool {
 	return false
 }
 
+// A saved root prompt can still be resumed after its owner exits.
+const recoverableActivity = `(parent='' AND anchor<>'' AND state IN ('running','waiting'))`
+
 func (s *Store) pruneActivity() {
 	if s.readOnly || s.ephemeral {
 		return
 	}
 	// Only probe published owners. A new process may still be acquiring its lock.
-	rows, err := s.db.Query("SELECT owner, MAX(parent<>'' OR anchor='' OR state NOT IN ('running','waiting')) FROM ada_activity GROUP BY owner")
+	rows, err := s.db.Query("SELECT owner, MAX(NOT " + recoverableActivity + ") FROM ada_activity GROUP BY owner")
 	if err != nil {
 		return
 	}
@@ -168,8 +192,7 @@ func (s *Store) pruneActivity() {
 	}
 	rows.Close()
 	for _, owner := range abandoned {
-		// A root prompt can still explain an interruption on a saved branch.
-		s.db.Exec("DELETE FROM ada_activity WHERE owner=? AND (parent<>'' OR anchor='' OR state NOT IN ('running','waiting'))", owner)
+		s.db.Exec("DELETE FROM ada_activity WHERE owner=? AND NOT "+recoverableActivity, owner)
 	}
 }
 

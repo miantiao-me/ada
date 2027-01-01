@@ -194,6 +194,61 @@ func TestCLIManagementOutput(t *testing.T) {
 	}
 }
 
+func TestCLIClean(t *testing.T) {
+	isolateModelCommandTest(t)
+	t.Setenv("ADA_OFFLINE", "1")
+	t.Setenv("ADA_DB", filepath.Join(t.TempDir(), "sessions.db"))
+	store, err := ada.OpenStore(ada.DefaultDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd, err = ada.ResolvePath(cwd, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{cwd, cwd, t.TempDir()} {
+		s, err := store.NewSession(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Append(t.Context(), s.ID, "user", "private input", 0, 0, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args string, wantCode, left int) string {
+		t.Helper()
+		var out, stderr strings.Builder
+		code := Run(t.Context(), strings.Fields(args), nil, &out, &stderr)
+		rows, err := store.Recent("", 10)
+		if code != wantCode || err != nil || len(rows) != left || strings.Contains(out.String(), "private input") {
+			t.Fatalf("%s: exit %d, left %d (%v), stdout %q, stderr %q", args, code, len(rows), err, &out, &stderr)
+		}
+		return out.String()
+	}
+	for _, args := range []string{"--delete", "--days 0 --delete", "--keep -1", "--days 7 --keep 1 --delete", "--days 999999999 --delete", "--days 0x10 --delete"} {
+		run("clean "+args, 2, 3)
+	}
+	for _, args := range []string{"clean --keep 1", "-y clean --keep 1", "clean --yes --keep 1"} {
+		if output := run(args+" --json", 0, 3); !json.Valid([]byte(output)) || !strings.Contains(output, `"preview":true`) {
+			t.Fatalf("unexpected preview %q", output)
+		}
+	}
+	for _, flag := range []string{"--days", "--keep"} {
+		opt, err := parse([]string{"clean", flag, "010"})
+		if err != nil || opt.clean.Days+opt.clean.Keep != 10 {
+			t.Fatalf("%s 010: %+v, %v", flag, opt.clean, err)
+		}
+	}
+	run("clean --days 08 --delete", 0, 3)
+	run("clean --keep 1 --delete", 0, 2)
+	run("clean --keep 1 --all --delete --json", 0, 1)
+}
+
 func TestCLIRejectsEmptyOptionValuesBeforeInference(t *testing.T) {
 	isolateModelCommandTest(t)
 	t.Setenv("ADA_OFFLINE", "1")

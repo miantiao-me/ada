@@ -46,6 +46,7 @@ type options struct {
 	fast, noNet                             bool
 	workspaces, writeRoots                  []string
 	task                                    ada.TaskOptions
+	clean                                   ada.CleanOptions
 }
 
 func (o options) config(cwd string) (ada.Config, error) {
@@ -171,6 +172,10 @@ func parse(args []string) (options, error) {
 		return o, errors.New("usage: ada secret set <name> (value is read from stdin)")
 	case o.command == "checkpoint" && o.subcommand == "":
 		return o, errors.New("usage: ada checkpoint export <session> [file] | ada checkpoint import <file>")
+	case o.command == "clean":
+		if err := o.clean.Validate(); err != nil {
+			return o, err
+		}
 	case o.command == "serve":
 		addr, err := serveAddress(o.args)
 		if err != nil {
@@ -284,6 +289,17 @@ func parse(args []string) (options, error) {
 	return o, nil
 }
 
+func positiveInt(dst *int) func(string) error {
+	return func(value string) error {
+		n, err := strconv.Atoi(value)
+		if err != nil || n <= 0 {
+			return errors.New("expected a positive integer")
+		}
+		*dst = n
+		return nil
+	}
+}
+
 func (o *options) taskFlags(cmd *cobra.Command) {
 	task := cmd.Flags()
 	task.StringVar(&o.task.Profile, "profile", "", "Use an agent profile")
@@ -291,20 +307,10 @@ func (o *options) taskFlags(cmd *cobra.Command) {
 		o.task.Schema = json.RawMessage(s)
 		return nil
 	})
-	limit := func(dst *int) func(string) error {
-		return func(value string) error {
-			n, err := strconv.Atoi(value)
-			if err != nil || n <= 0 {
-				return errors.New("expected a positive integer")
-			}
-			*dst = n
-			return nil
-		}
-	}
-	task.Func("max-tools", "Limit tool calls per task to `N`", limit(&o.task.MaxTools))
-	task.Func("max-steps", "Limit model steps per task to `N`", limit(&o.task.MaxSteps))
-	task.Func("token-budget", "Limit total tokens per task to `N`", limit(&o.task.MaxTokens))
-	task.Func("timeout-ms", "Set a deadline of `N` milliseconds", limit(&o.task.TimeoutMS))
+	task.Func("max-tools", "Limit tool calls per task to `N`", positiveInt(&o.task.MaxTools))
+	task.Func("max-steps", "Limit model steps per task to `N`", positiveInt(&o.task.MaxSteps))
+	task.Func("token-budget", "Limit total tokens per task to `N`", positiveInt(&o.task.MaxTokens))
+	task.Func("timeout-ms", "Set a deadline of `N` milliseconds", positiveInt(&o.task.TimeoutMS))
 	task.Float64Var(&o.task.BudgetUSD, "budget-usd", 0, "Limit task cost in USD")
 }
 
@@ -369,6 +375,12 @@ func (o *options) addCommands(root *cobra.Command) {
 	sessions := add(root, "sessions", "List recent conversations in this workspace", cobra.NoArgs, commandSpec{run: management.sessions, allowJSON: true, checkWrites: true})
 	sessions.Flags().BoolVar(&o.live, "live", false, "Only show live sessions")
 	sessions.Flags().BoolVar(&o.all, "all", false, "Include every workspace")
+	clean := add(root, "clean", "Preview or delete old conversations in this workspace", cobra.NoArgs, commandSpec{run: management.cleanSessions, allowJSON: true, checkWrites: true})
+	clean.Flags().Func("days", "Select conversations inactive for more than `N` days", positiveInt(&o.clean.Days))
+	clean.Flags().Func("keep", "Keep the `N` most recent conversations", positiveInt(&o.clean.Keep))
+	clean.Flags().BoolVar(&o.all, "all", false, "Include every workspace")
+	clean.Flags().BoolVar(&o.clean.Confirm, "delete", false, "Delete the selected conversations")
+	clean.MarkFlagsMutuallyExclusive("days", "keep")
 	add(root, "waits", "Show tasks waiting for time or input", cobra.NoArgs, commandSpec{run: management.waits, allowJSON: true, checkWrites: true}).GroupID = "tasks"
 	log := add(root, "log [session]", "Show a session's event tree", cobra.MaximumNArgs(1), commandSpec{run: management.log, allowJSON: true, checkWrites: true})
 	log.Flags().BoolVar(&o.all, "all", false, "Use the latest session across workspaces")

@@ -80,3 +80,17 @@ Set [`task`, `model_routes`, `workspaces` and `cache_reads`](tasks.md) in your p
 Ada stores conversations in `~/.local/share/ada/ada.db` or `$XDG_DATA_HOME/ada/ada.db`. Use `--db PATH` or `ADA_DB` to select a separate database.
 
 Use `ada -c` to continue the last active conversation here. `ada sessions` and `ada log` use the same directory and skip empty sessions. Add `--all` to either command to include other directories.
+
+### Clean up conversations
+
+Preview old conversations before deleting them. Choose one positive limit. Add `--all` to apply the limit across workspaces in this database, or `--json` to list the selected IDs and counts.
+
+```sh
+ada clean --days 7
+ada clean --days 30 --delete
+ada clean --keep 100 --all
+```
+
+`--days N` selects conversations inactive for more than N days. `--keep N` keeps the most recent N saved conversations. Activity on any branch or child counts toward the parent conversation. Ada also keeps open, waiting and interrupted sessions and any history that a retained conversation depends on.
+
+Only `--delete` removes the selected history, child sessions, local usage records and unshared undo snapshots. Workspace files stay in place. [Export a checkpoint](rewind.md) first if you might need to restore a conversation.
