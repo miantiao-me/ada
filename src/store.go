@@ -620,7 +620,7 @@ func (s *Store) sessionCost(id string) float64 {
 			THEN CAST(json_extract(e.payload, '$.usage.cost_usd') AS REAL)
 		END
 	END), 0)
-		FROM events e JOIN tree t ON e.session_id=t.id WHERE e.kind IN ('assistant','compaction')`, id).Scan(&cost)
+		FROM events e JOIN tree t ON e.session_id=t.id WHERE e.kind IN ('assistant','compaction','model_usage')`, id).Scan(&cost)
 	return cost
 }
 

@@ -18,6 +18,6 @@
     "mistral":{"base":"https://api.mistral.ai/v1"},
     "cerebras":{"base":"https://api.cerebras.ai/v1"},
     "vercel":{"base":"https://ai-gateway.vercel.sh/v1","gateway":true},
-    "typesafeai":{"fixed":{"name":"TypeSafe","api":"typesafe-system-one","base_url":"https://api.typesafe.ai/v1","env":["TYPESAFE_API_KEY"]}}
+    "typesafeai":{"fixed":{"name":"TypeSafe","api":"system-one","base_url":"https://api.typesafe.ai/v1","env":["TYPESAFE_API_KEY"]}}
   }
 }

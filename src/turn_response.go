@@ -10,6 +10,39 @@ import (
 	"github.com/miantiao-me/ada/src/wire"
 )
 
+func responseUsage(res wire.Response) wire.Object {
+	usage := wire.Object{
+		"input_tokens": res.InputTokens, "output_tokens": res.OutputTokens,
+		"cache_read_input_tokens": res.CacheRead, "cache_creation_input_tokens": res.CacheWrite,
+	}
+	if res.Cost > 0 {
+		usage["cost_usd"] = res.Cost
+	}
+	return usage
+}
+
+// Reviews and plugin requests count toward the turn without producing a chat message.
+func (k *Kernel) recordModelUsage(ctx context.Context, s Scope, role string, res wire.Response) {
+	if s.state == nil {
+		return
+	}
+	s.addResponseUsage(res)
+	k.saveModelUsage(ctx, s, role, res)
+}
+
+func (k *Kernel) saveModelUsage(ctx context.Context, s Scope, role string, res wire.Response) {
+	if s.Session.ID == "" || s.replay || k.llm.mock != nil || res.InputTokens == 0 && res.OutputTokens == 0 && res.Cost == 0 {
+		return
+	}
+	payload := wire.Object{
+		"role": role, "model": res.Model, "src": res.Source,
+		"message_id": newStoredID("m"), "usage": responseUsage(res),
+	}
+	if _, err := k.Store.Append(context.WithoutCancel(ctx), s.Session.ID, "model_usage", payload, res.InputTokens, res.OutputTokens, false); err != nil {
+		s.Update(Update{Kind: "notice", Text: "Could not save model usage: " + err.Error()})
+	}
+}
+
 // Persist the full reply for replay, but dispatch only calls after the last fallback.
 func (k *Kernel) recordAssistant(ctx context.Context, s Scope, res wire.Response, step modelStep, r *Result) (string, []wire.Block, error) {
 	s.addResponseUsage(res)
@@ -36,19 +69,12 @@ func (k *Kernel) recordAssistant(ctx context.Context, s Scope, res wire.Response
 			r.Text = strings.TrimSpace(strings.Join(parts, "\n"))
 		}
 	}
-	usage := wire.Object{
-		"input_tokens": res.InputTokens, "output_tokens": res.OutputTokens,
-		"cache_read_input_tokens": res.CacheRead, "cache_creation_input_tokens": res.CacheWrite,
-	}
-	if res.Cost > 0 {
-		usage["cost_usd"] = res.Cost
-	}
 	if res.Content == nil {
 		res.Content = []wire.Block{}
 	}
 	payload := wire.Object{
 		"content": res.Content, "stop_reason": res.Stop, "model": res.Model, "src": cmp.Or(res.Source, "ada|"+s.Config.Model),
-		"id": s.redact(res.ID), "message_id": messageID, "usage": usage,
+		"id": s.redact(res.ID), "message_id": messageID, "usage": responseUsage(res),
 	}
 	if s.task != nil {
 		payload["budget"] = s.task.snapshot()

@@ -236,7 +236,7 @@ func (k *Kernel) resumeWait(s Scope, p *Prompt) error {
 
 // Only applied input advances a wait. Unsent or withdrawn input can be
 // recorded between saving the wait and closing the turn.
-const waitMetadata = `('plugin_state','plugin_load','plugin_reload','plugin_unload',
+const waitMetadata = `('plugin_state','plugin_load','plugin_reload','plugin_unload','model_usage',
  'steer_queued','steer_withdrawn','steer_undelivered','agent_report')`
 
 func (st *Store) waitEvent(head string) (Event, error) {

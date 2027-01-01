@@ -50,6 +50,7 @@ func TestAutomaticTitleRunsOutsideTheTurn(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(wire.Object{"id": "msg_fixture", "stop_reason": "end_turn",
+					"usage":   wire.Object{"input_tokens": 13, "output_tokens": 4},
 					"content": []wire.Block{{Type: "text", Text: text}}})
 			}))
 			defer server.Close()
@@ -137,6 +138,16 @@ func TestAutomaticTitleRunsOutsideTheTurn(t *testing.T) {
 			stored, err := k.Store.Session(session.ID)
 			if err != nil || stored.Title != wantTitle {
 				t.Fatalf("stored title %q, want %q (err %v)", stored.Title, wantTitle, err)
+			}
+			events, err := k.Store.Events(session.ID, true)
+			if err != nil || len(events) == 0 {
+				t.Fatalf("title history: %v, %v", events, err)
+			}
+			last := events[len(events)-1]
+			payload := wire.ParseExact(last.Payload)
+			if last.Kind != "model_usage" || payload["role"] != "title" || payload["model"] != "short-title" ||
+				wire.Str(payload["message_id"]) == "" || last.TokensIn != 13 || last.TokensOut != 4 || payload["content"] != nil {
+				t.Fatalf("title usage: %s: %s", last.Kind, last.Payload)
 			}
 			if tc.rename {
 				if len(updates) != 0 {

@@ -204,6 +204,7 @@ func TestManualCompactionKeepsRecentMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	if payload.Mode != "cached" || payload.KeepFrom != path[3].ID ||
+		payload.MessageID == "" || payload.Source == "" || payload.Model != "mock" ||
 		!slices.Equal(payload.Users, []string{original}) ||
 		!slices.Equal(payload.Files.Modified, []string{"old-file.txt"}) || payload.Usage["input_tokens"] != float64(result.Usage.Input) {
 		t.Fatalf("unexpected compaction payload: %+v", payload)

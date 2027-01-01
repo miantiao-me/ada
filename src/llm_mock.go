@@ -39,7 +39,7 @@ func (l *LLM) completeMock(ctx context.Context, agent string, r wire.Request, em
 	}
 	api := apiKind(mockFallbackSpec.API)
 	if r.Decision != nil {
-		api = "decisions"
+		api = r.ModelAPI
 	}
 	plan, err := wire.EncodeProvider(ctx, wire.ProviderRequest{API: api, Request: r})
 	if err != nil {
@@ -95,7 +95,7 @@ func (l *LLM) completeMock(ctx context.Context, agent string, r wire.Request, em
 		}
 	}
 	if r.Decision != nil {
-		return wire.Decode("decisions", bytes.NewReader(l.mock[idx]), false, nil)
+		return wire.Decode(api, bytes.NewReader(l.mock[idx]), false, nil)
 	}
 	stop := wire.Str(fixture["stop_reason"])
 	response := wire.Response{

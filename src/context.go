@@ -165,6 +165,9 @@ type compactionPayload struct {
 	ToolReferences []string       `json:"tool_references,omitempty"`
 	Users          []string       `json:"user_messages"`
 	Files          carriedFiles   `json:"files"`
+	Model          string         `json:"model,omitempty"`
+	Source         string         `json:"src,omitempty"`
+	MessageID      string         `json:"message_id,omitempty"`
 	Usage          map[string]any `json:"usage"`
 	Messages       []wire.Message `json:"messages,omitempty"`
 }
@@ -429,10 +432,8 @@ func (k *Kernel) compact(ctx context.Context, s *Scope, req wire.Request, path [
 	if condense {
 		carry.Mode = "condensed"
 	}
-	carry.Usage = wire.Object{"input_tokens": res.InputTokens, "output_tokens": res.OutputTokens}
-	if res.Cost > 0 {
-		carry.Usage["cost_usd"] = res.Cost
-	}
+	carry.Model, carry.Source, carry.MessageID = res.Model, res.Source, newStoredID("m")
+	carry.Usage = responseUsage(res)
 	_, err = k.Store.Append(context.WithoutCancel(ctx), s.Session.ID, "compaction", carry, res.InputTokens, res.OutputTokens, false)
 	if err == nil {
 		k.lifecycle(ctx, *s, "after_compact", wire.Object{"references": carry.References, "keep_from": carry.KeepFrom})

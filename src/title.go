@@ -117,6 +117,8 @@ func (k *Kernel) generateTitle(s Scope, model, placeholder, prompt string, fast 
 		Session: s.Session.ID, PromptCache: s.Config.PromptCache,
 		Messages: []wire.Message{{Role: "user", Content: []wire.Block{{Type: "text", Text: message}}}},
 	}, nil)
+	// Naming runs independently of the turn and can finish after a manual rename.
+	k.saveModelUsage(k.titleCtx, s, "title", res)
 	if err != nil {
 		return
 	}

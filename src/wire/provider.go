@@ -227,7 +227,7 @@ func EncodeProvider(ctx context.Context, r ProviderRequest) (HTTPPlan, error) {
 	if len(refs) > 0 {
 		refs.restore(plan.Body)
 	}
-	if !strings.HasPrefix(plan.Path, "/") || plan.Body == nil {
+	if plan.Body == nil || !(strings.HasPrefix(plan.Path, "/") || p.Decision && plan.Path == "") {
 		return plan, fmt.Errorf("invalid request from provider %s", r.API)
 	}
 	return plan, nil

@@ -205,7 +205,6 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 		return wire.Response{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "ada/"+Version)
 	if r.Stream {
 		req.Header.Set("Accept", "text/event-stream")
 	}
@@ -234,6 +233,10 @@ func (l *LLM) complete(ctx context.Context, c Config, ref, agent string, r wire.
 		default:
 			req.Header.Add(k, v)
 		}
+	}
+	wire.SetUserAgent(req.Header, Version)
+	if kind == "system-one" && req.Header.Get("Idempotency-Key") == "" {
+		req.Header.Set("Idempotency-Key", NewID("decision"))
 	}
 	var omitOutputLimit func() string
 	if subscribed && plan.OutputLimit != "" {

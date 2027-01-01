@@ -79,9 +79,26 @@ Match a custom server's `api` to its protocol. Disable a protocol across provide
 | `provider.completions` | `openai-completions` | Chat Completions and compatible servers |
 | `provider.gemini` | `google-generative-ai` | Gemini |
 | `provider.jev` | `decisions` or `jev` | Named choices at `/decisions` |
-| `provider.jev` | `typesafe-system-one` | Named choices at `/systemone` |
+| `provider.jev` | `system-one` | Named choices through TypeSafe Jev, System One or Cloudflare Workers AI |
 
 For [permission reviews](permissions.md#auto-mode) or plugin decisions, set `model_routes.decision` to `typesafeai/jev` with `TYPESAFE_API_KEY`. Keep a chat model on the main route.
+
+To review actions with [Cloudflare Clef](https://developers.cloudflare.com/workers-ai/concepts/decision-models/), replace `ACCOUNT_ID` with your account ID and set `CLOUDFLARE_API_TOKEN`.
+
+```json
+{
+  "providers": {
+    "cloudflare": {
+      "api": "system-one",
+      "base_url": "https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/run/@cf/cloudflare",
+      "api_key": { "env": "CLOUDFLARE_API_TOKEN" }
+    }
+  },
+  "model_routes": { "decision": "cloudflare/clef-flash" }
+}
+```
+
+Change the model name to `clef`, `clef-2` or `clef-omni` to switch models. For a [System One](https://docs.system-one.dev/en/docs/api) compatible service, use its base URL and model ID. Ada adds `/v1/systemone` once. A complete `/systemone` or Workers AI model URL is used as supplied. Only named `choice` questions are supported.
 
 ## Custom providers
 

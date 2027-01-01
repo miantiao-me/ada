@@ -116,9 +116,7 @@ func (k *Kernel) review(ctx context.Context, s Scope, call wire.Block) reviewDec
 			Session: s.Session.ID, PromptCache: s.Config.PromptCache,
 			Messages: []wire.Message{{Role: "user", Content: []wire.Block{{Type: "text", Text: prompt}}}},
 		}, nil)
-		if s.state != nil {
-			s.addResponseUsage(res)
-		}
+		k.recordModelUsage(ctx, s, "reviewer", res)
 		if err != nil {
 			if ctx.Err() != nil {
 				return reviewDecision{reviewUnavailable, "cancelled"}, err
@@ -154,9 +152,7 @@ func (k *Kernel) reviewChoice(ctx context.Context, s Scope, ref, policy, transcr
 		}},
 	}
 	res, err := k.llm.Complete(ctx, s.Config, ref, "reviewer", wire.Request{Session: s.Session.ID, Decision: request}, nil)
-	if s.state != nil {
-		s.addResponseUsage(res)
-	}
+	k.recordModelUsage(ctx, s, "reviewer", res)
 	if err != nil {
 		return reviewDecision{reviewUnavailable, "the decision model failed: " + firstLine(s.redact(err.Error()), 200)}
 	}

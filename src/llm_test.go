@@ -25,7 +25,7 @@ func TestReviewerUsesDefaultAndPluginUsesSessionFastMode(t *testing.T) {
 		}
 		requests <- request
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"id":"msg_review","stop_reason":"end_turn","content":[{"type":"text","text":"<block>no</block>"}]}`)
+		fmt.Fprint(w, `{"id":"msg_review","stop_reason":"end_turn","content":[{"type":"text","text":"<block>no</block>"}],"usage":{"input_tokens":4,"output_tokens":1}}`)
 	}))
 	defer server.Close()
 	var model ModelSpec
@@ -65,6 +65,15 @@ func TestReviewerUsesDefaultAndPluginUsesSessionFastMode(t *testing.T) {
 			t.Errorf("plugin speed = %v, want session fast mode %t", request["speed"], scope.Config.FastMode())
 		}
 	}
+	events, err := k.Store.Events(session.ID, true)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("session-bound plugin calls: %+v, %v", events, err)
+	}
+	for _, e := range events {
+		if e.Kind != "model_usage" || e.TokensIn != 4 || e.TokensOut != 1 || strings.Contains(string(e.Payload), "<block>") {
+			t.Errorf("unexpected plugin usage: %+v", e)
+		}
+	}
 }
 
 func TestPermissionReviewProtocols(t *testing.T) {
@@ -74,10 +83,11 @@ func TestPermissionReviewProtocols(t *testing.T) {
 		calls                                int
 	}{
 		{"direct allow", "typesafeai/jev", "", "/v1/systemone", "jev-latest", "allow", reviewAllowed, 1},
+		{"hosted Clef", "cloudflare/clef-flash", "system-one", "/v1/systemone", "clef-flash", "allow", reviewAllowed, 1},
 		{"router deny", "openrouter/typesafe/jev-1.14", "openai-completions", "/v1/decisions", "typesafe/jev-1.14", "deny", reviewDenied, 1},
 		{"custom undecided", "agent/rater", "decisions", "/v1/decisions", "rater", "ask", reviewUnavailable, 1},
 		{"unknown choice", "agent/rater", "decisions", "/v1/decisions", "rater", "unrecognized", reviewUnavailable, 1},
-		{"malformed response", "typesafeai/jev", "", "/v1/systemone", "jev-latest", "malformed", reviewUnavailable, 1},
+		{"missing choice", "typesafeai/jev", "", "/v1/systemone", "jev-latest", "malformed", reviewUnavailable, 1},
 		{"reasoning allow", "agent/general", "anthropic-messages", "/v1/messages", "general", "allow", reviewAllowed, 1},
 		{"reasoning deny", "agent/general", "anthropic-messages", "/v1/messages", "general", "deny", reviewDenied, 2},
 	} {
@@ -106,7 +116,11 @@ func TestPermissionReviewProtocols(t *testing.T) {
 					t.Error("invalid decision request")
 				}
 				if tc.verdict == "malformed" {
-					fmt.Fprint(w, `{"answers":{"permission":{"choice":"allow"}}}`)
+					fmt.Fprint(w, `{"answers":{"permission":{"type":"choice"}}}`)
+					return
+				}
+				if tc.ref == "typesafeai/jev" {
+					fmt.Fprintf(w, `{"answers":{"permission":{"choice":%q}},"usage":{"input_tokens":3,"output_tokens":2,"cost":0.01}}`, tc.verdict)
 					return
 				}
 				fmt.Fprintf(w, `{"answers":{"permission":{"type":"choice","choice":%q}},"usage":{"input_tokens":3,"output_tokens":2,"cost":0.01}}`, tc.verdict)
@@ -131,7 +145,71 @@ func TestPermissionReviewProtocols(t *testing.T) {
 			if tc.api != "anthropic-messages" && tc.verdict != "malformed" && (scope.state.usage.Input != 3 || scope.state.usage.Output != 2 || scope.state.cost != 0.01) {
 				t.Fatalf("usage: %+v, cost %g", scope.state.usage, scope.state.cost)
 			}
+			if stored := k.Store.sessionCost(session.ID); stored != scope.state.cost {
+				t.Fatalf("saved cost %g, charged %g", stored, scope.state.cost)
+			}
 		})
+	}
+}
+
+func TestSystemOneDecisions(t *testing.T) {
+	const workers = "/client/v4/accounts/abc/ai/run/@cf/cloudflare"
+	const direct = `{"answers":{"permission":{"choice":"allow"}},"usage":{"input_tokens":8}}`
+	const wrapped = `{"success":true,"result":` + direct + `}`
+	for _, tc := range []struct {
+		base, path, model, reply string
+		want                     reviewOutcome
+	}{
+		{"", "/v1/systemone", "decider", direct, reviewAllowed},
+		{"/v1", "/v1/systemone", "clef", direct, reviewAllowed},
+		{"/custom/systemone", "/custom/systemone", "custom", direct, reviewAllowed},
+		{workers, workers + "/clef-2", "clef-2", wrapped, reviewAllowed},
+		{workers + "/clef-flash", workers + "/clef-flash", "clef-flash", wrapped, reviewAllowed},
+		{workers, workers + "/clef-omni", "clef-omni", `{"success":false,"result":` + direct + `}`, reviewUnavailable},
+		{"/v1", "/v1/systemone", "decider", `{"answers":{"permission":{"type":"score","choice":"allow"}}}`, reviewUnavailable},
+		{"/v1", "/v1/systemone", "decider", `{"answers":{"permission":{"choice":"other"}}}`, reviewUnavailable},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body wire.Object
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.Method != "POST" || r.URL.Path != tc.path ||
+					r.Header.Get("Authorization") != "Bearer test-key" || r.Header.Get("Idempotency-Key") == "" || r.UserAgent() != "ada/"+Version ||
+					body["model"] != tc.model || body["state"] == nil || body["questions"] == nil || body["messages"] != nil {
+					t.Errorf("unexpected request %s %s, model %v: %v", r.Method, r.URL, body["model"], err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, tc.reply)
+			}))
+			defer server.Close()
+			cfg := Config{Routes: ModelRoutes{Decision: "fixture/" + tc.model}, Providers: map[string]Provider{
+				"fixture": {API: "system-one", BaseURL: server.URL + tc.base, APIKey: "test-key"},
+			}}
+			k := Kernel{llm: &LLM{client: server.Client()}}
+			scope := Scope{Config: cfg, state: &scopeState{}}
+			got := k.reviewChoice(t.Context(), scope, cfg.Routes.Decision, "Review the action.", "test")
+			if got.outcome != tc.want || tc.want == reviewAllowed && scope.state.usage.Input != 8 {
+				t.Fatalf("review = %+v, usage = %+v", got, scope.state.usage)
+			}
+		})
+	}
+}
+
+func TestMockReviewDoesNotSaveUsage(t *testing.T) {
+	k, _ := mockKernel(t, `{"agent":"reviewer","success":true,"result":{"model":"clef-flash","answers":{"permission":{"choice":"deny"}},"usage":{"input_tokens":40,"output_tokens":1}}}`, func(cfg *Config) {
+		cfg.Routes.Decision = "fixture/clef-flash"
+		cfg.Providers = map[string]Provider{"fixture": {API: "system-one", BaseURL: "https://fixture.invalid"}}
+	})
+	session, err := k.NewSession("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := Scope{Session: session, Config: k.Config, state: &scopeState{}}
+	got := k.reviewChoice(t.Context(), scope, k.Config.Routes.Decision, "Review the action.", "test")
+	if got.outcome != reviewDenied || scope.state.usage.Input != 40 {
+		t.Fatalf("mock decision: %+v, usage: %+v", got, scope.state.usage)
+	}
+	if events, err := k.Store.Events(session.ID, false); err != nil || len(events) != 0 {
+		t.Fatalf("mock review produced saved usage: %+v, %v", events, err)
 	}
 }
 

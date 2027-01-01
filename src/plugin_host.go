@@ -276,7 +276,7 @@ func (k *Kernel) preparePluginModel(s Scope, input wire.Object) (plane.HostOpera
 			res, err = k.llm.Complete(ctx, s.Config, ref, "plugin", request, nil)
 		}
 		if charged {
-			s.addResponseUsage(res)
+			k.recordModelUsage(ctx, s, "plugin", res)
 		}
 		if err != nil {
 			return nil, err

@@ -73,6 +73,8 @@ func EventSummaryWithLimit(e Event, limit int) string {
 		return name + " → " + firstLine(TaintBody(wire.Str(v["content"])), max(0, limit-20))
 	case "compaction":
 		return fmt.Sprintf("summary of %d tokens", wire.Int(v["replaced_tokens"]))
+	case "model_usage":
+		return firstLine(fmt.Sprintf("%s · %s · %d tokens", wire.Str(v["role"]), wire.Str(v["model"]), e.TokensIn+e.TokensOut), limit)
 	case "inner_tool_call":
 		return wire.Str(v["name"]) + " via " + wire.Str(v["origin"])
 	case "plugin_load", "plugin_unload":
