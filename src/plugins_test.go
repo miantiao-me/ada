@@ -413,7 +413,7 @@ func TestPluginHostValidationRetainsGuestFrames(t *testing.T) {
 			"Authorization":   {"fixture-second"},
 			"Connection":      {"keep-alive"},
 			"Content-Type":    {"application/json"},
-			"User-Agent":      {"ada/" + Version, "fixture-agent"},
+			"User-Agent":      {"fixture-agent"},
 			"X-Fixture":       {"one", "two", "three"},
 		} {
 			if got := r.Header.Values(name); !slices.Equal(got, want) {
@@ -464,7 +464,7 @@ ada.registerTool({name: "validation"}, async () => {
     "accept-encoding":"identity", "Accept-Encoding":"",
     Authorization:"fixture-first", authorization:"fixture-second",
     "Content-Type":"text/plain", "content-type":"application/json",
-    "User-Agent":"fixture-agent",
+    "User-Agent":"old-agent", "user-AGENT":"fixture-agent",
     "x-Fixture":"one", "X-fixture":"two", "X-Fixture":"three"
   }});
   if (Object.keys(reply).join(",") !== "url,status,ok,headers,body,json" ||

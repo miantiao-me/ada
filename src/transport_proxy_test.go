@@ -359,6 +359,9 @@ func TestHTTPSProxyAuthenticationFailureStopsTheModelRequest(t *testing.T) {
 		if r.Method != http.MethodConnect || r.Header.Get("Proxy-Authorization") == "" {
 			t.Errorf("expected an authenticated CONNECT, got %s", r.Method)
 		}
+		if got := r.UserAgent(); got != "ada/"+Version {
+			t.Errorf("CONNECT User-Agent = %q", got)
+		}
 		w.Header().Set("Proxy-Authenticate", `Basic realm="fixture"`)
 		w.WriteHeader(http.StatusProxyAuthRequired)
 	}))

@@ -87,7 +87,6 @@ func (c *WebSearchConfig) decodeConfig(data json.RawMessage) error {
 }
 
 const networkOff = "network access is off (network: false / --no-net)"
-const webAgent = "Mozilla/5.0 (compatible; ada-agent; +https://github.com/miantiao-me/ada)"
 const webBodyLimit = 10 << 20
 const webRedirectLimit = 5
 
@@ -216,7 +215,7 @@ func (k *Kernel) webFetch(ctx context.Context, s Scope, input wire.Object) ToolR
 		if err != nil {
 			return failure(err)
 		}
-		req.Header.Set("User-Agent", webAgent)
+		wire.SetUserAgent(req.Header, Version)
 		req.Header.Set("Accept", "text/html,application/xhtml+xml,text/markdown,text/plain,application/json;q=0.9,image/*;q=0.8,*/*;q=0.5")
 		req.Header.Set("Accept-Encoding", wire.WebAcceptEncoding)
 		resp, err := transport.RoundTrip(req)
@@ -515,7 +514,6 @@ func searchBackend(ctx context.Context, transport http.RoundTripper, base, backe
 	}
 	endpoint += plan.Path
 	headers := http.Header{}
-	headers.Set("User-Agent", "ada/"+Version)
 	headers.Set("Accept-Encoding", wire.WebAcceptEncoding)
 	for k, v := range spec.Headers {
 		headers.Set(k, v)
@@ -538,6 +536,7 @@ func searchBackend(ctx context.Context, transport http.RoundTripper, base, backe
 		return nil, err
 	}
 	req.Header = headers
+	wire.SetUserAgent(req.Header, Version)
 	if payload != "" {
 		req.Header.Set("Content-Type", contentType)
 	}

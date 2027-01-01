@@ -78,6 +78,8 @@ For `github.js`, use `github` as the key. Save the token through stdin with `ada
 
 Grant hosts and secrets only in personal `config.json` or `projects.json`. A project script needs its own `project:github` grants even if filenames match. Use `projects.json` to restrict them to one project.
 
+Ada sends `User-Agent: ada/<version>` by default. To identify a plugin to an allowed service, pass `{ headers: { "User-Agent": "my-plugin/1.0" } }` as the second argument to `ada.fetch`. An empty value restores the default.
+
 ## Troubleshooting
 
 Run `ada doctor plugins` to check settings. Add `--deep` in a trusted folder to load scripts. Compare recorded behavior with `ada replay SESSION_ID --plugin a.js --vs b.js`. Add `--deep` to include sub-agents.

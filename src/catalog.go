@@ -220,7 +220,7 @@ func fetchCatalog(ctx context.Context, transport http.RoundTripper, target, etag
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", "ada")
+		wire.SetUserAgent(req.Header, Version)
 		req.Header.Set("Accept-Encoding", wire.WebAcceptEncoding)
 		if etag != "" {
 			req.Header.Set("If-None-Match", etag)

@@ -192,7 +192,7 @@ func (a *mcpOAuthHandler) discoverIssuer(ctx context.Context, challenges []strin
 	}
 	const wellKnown = "/.well-known/oauth-protected-resource"
 	client := &http.Client{
-		Transport:     wire.HTTPTransport{Base: a.transport},
+		Transport:     wire.HTTPTransport{Base: a.transport, Version: Version},
 		CheckRedirect: wire.NoRedirect,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -388,7 +388,7 @@ func (t mcpLoginTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			}
 		}
 	}
-	return (wire.HTTPTransport{Base: t.base}).RoundTrip(req)
+	return (wire.HTTPTransport{Base: t.base, Version: Version}).RoundTrip(req)
 }
 
 func (t mcpTokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -397,7 +397,7 @@ func (t mcpTokenTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	cimd := ok && id != "" && id == t.publicID && secret == ""
 	if (!cimd && t.resource == "") || req.Method != http.MethodPost ||
 		req.GetBody == nil || req.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
-		return (wire.HTTPTransport{Base: t.base}).RoundTrip(req)
+		return (wire.HTTPTransport{Base: t.base, Version: Version}).RoundTrip(req)
 	}
 	defer req.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(req.Body, 1<<20))
@@ -422,7 +422,7 @@ func (t mcpTokenTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	retry.Body = io.NopCloser(strings.NewReader(body))
 	retry.ContentLength = int64(len(body))
 	retry.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
-	return (wire.HTTPTransport{Base: t.base}).RoundTrip(retry)
+	return (wire.HTTPTransport{Base: t.base, Version: Version}).RoundTrip(retry)
 }
 
 func authorizationCallbackError(query url.Values, state, issuer string, requireIssuer bool) error {

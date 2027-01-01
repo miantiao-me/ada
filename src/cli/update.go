@@ -112,7 +112,7 @@ func fetch(ctx context.Context, u string, limit int64) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", display, err)
 		}
-		req.Header.Set("User-Agent", "ada/"+ada.Version)
+		wire.SetUserAgent(req.Header, ada.Version)
 		req.Header.Set("Accept-Encoding", wire.DefaultAcceptEncoding)
 		if user := req.URL.User; user != nil {
 			password, _ := user.Password()

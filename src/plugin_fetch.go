@@ -147,7 +147,6 @@ func (env environment) pluginFetch(ctx context.Context, transport *pluginHTTPTra
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("Accept-Encoding", wire.DefaultAcceptEncoding)
 	req.Header.Set("Connection", "keep-alive")
-	req.Header.Set("User-Agent", "ada/"+Version)
 	if request.hasBody {
 		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	}
@@ -160,17 +159,14 @@ func (env environment) pluginFetch(ctx context.Context, transport *pluginHTTPTra
 			return nil, errors.New("a secret value contains a line break")
 		}
 		switch header.name {
-		case "Accept", "Authorization", "Content-Type":
+		case "Accept", "Authorization", "Content-Type", "User-Agent":
 			req.Header.Set(header.name, text)
-		case "User-Agent":
-			// Request.Write handles the canonical key itself and emits only its
-			// first value. Additional fields follow it in the regular headers.
-			req.Header["user-agent"] = append(req.Header["user-agent"], text)
 		default:
 			req.Header.Add(header.name, text)
 		}
 	}
 
+	wire.SetUserAgent(req.Header, Version)
 	res, headers, err := transport.roundTrip(req)
 	if err != nil {
 		return nil, pluginFetchError(err, request.timeout)

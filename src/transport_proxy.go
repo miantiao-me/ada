@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/miantiao-me/ada/src/wire"
 )
 
 var errProxyAuthentication = errors.New("HTTP 407: proxy authentication required")
@@ -19,6 +21,10 @@ func NewHTTPTransport() *http.Transport { return environment(nil).newHTTPTranspo
 func (env environment) newHTTPTransport() *http.Transport {
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	base.Proxy = env.proxyFunc()
+	if base.ProxyConnectHeader == nil {
+		base.ProxyConnectHeader = make(http.Header)
+	}
+	wire.SetUserAgent(base.ProxyConnectHeader, Version)
 	env.configureCertificateRoots(base)
 	onConnect := base.OnProxyConnectResponse
 	base.OnProxyConnectResponse = func(ctx context.Context, proxy *url.URL, req *http.Request, res *http.Response) error {

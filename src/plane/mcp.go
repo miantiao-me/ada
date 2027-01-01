@@ -66,6 +66,7 @@ func (m *MCP) Close() {
 
 type headerTransport struct {
 	headers       http.Header
+	version       string
 	notifications mcpNotifications
 	base          http.RoundTripper
 }
@@ -78,6 +79,7 @@ func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			req.Header[http.CanonicalHeaderKey(k)] = slices.Clone(values)
 		}
 	}
+	wire.SetUserAgent(req.Header, t.version)
 	if req.Header.Get("Accept-Encoding") == "" {
 		req.Header.Set("Accept-Encoding", wire.DefaultAcceptEncoding)
 	}
@@ -281,7 +283,7 @@ func (conn *MCPConnection) connect(ctx context.Context, config mcpConnectConfig,
 	if c.URL != "" {
 		client.AddSendingMiddleware(markMCPContentRequest, routeToolOnce, captureInitialDiscovery, mcpRoundTrips(name, cwd, false), conn.recoverLegacyHTTP(config), mcpCallStreamErrors, preserveEmptyPromptArguments)
 		transport = &mcp.StreamableClientTransport{Endpoint: c.URL, OAuthHandler: config.oauth, HTTPClient: &http.Client{
-			Transport:     headerTransport{headers: config.headers, notifications: notifications, base: conn.pool.transport},
+			Transport:     headerTransport{headers: config.headers, version: conn.pool.version, notifications: notifications, base: conn.pool.transport},
 			CheckRedirect: wire.NoRedirect,
 		}}
 	} else {

@@ -21,7 +21,7 @@ func (env environment) subscriptionGet(ctx context.Context, name, endpoint strin
 	initialLogin := login
 	base := env.newHTTPTransport()
 	defer base.CloseIdleConnections()
-	client := http.Client{Transport: wire.HTTPTransport{Base: base}, Timeout: 20 * time.Second, CheckRedirect: wire.NoRedirect}
+	client := http.Client{Transport: wire.HTTPTransport{Base: base, Version: Version}, Timeout: 20 * time.Second, CheckRedirect: wire.NoRedirect}
 	get := func(login Login) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
@@ -144,7 +144,7 @@ func (env environment) subscriptionPost(ctx context.Context, target, contentType
 	req.Header.Set("Content-Type", contentType)
 	base := env.newHTTPTransport()
 	defer base.CloseIdleConnections()
-	client := http.Client{Transport: wire.HTTPTransport{Base: base}, Timeout: 30 * time.Second, CheckRedirect: wire.NoRedirect}
+	client := http.Client{Transport: wire.HTTPTransport{Base: base, Version: Version}, Timeout: 30 * time.Second, CheckRedirect: wire.NoRedirect}
 	resp, err := sendSubscriptionRequest(&client, req)
 	if err != nil {
 		return nil, 0, err
@@ -163,7 +163,6 @@ func (env environment) subscriptionPost(ctx context.Context, target, contentType
 
 func sendSubscriptionRequest(client *http.Client, req *http.Request) (*http.Response, error) {
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "ada/"+Version)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, subscriptionRequestFailure(err)

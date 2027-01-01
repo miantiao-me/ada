@@ -16,10 +16,23 @@ import (
 	"syscall"
 
 	"github.com/klauspost/compress/zstd"
+	"golang.org/x/net/http/httpguts"
 )
 
 const DefaultAcceptEncoding = "gzip, deflate"
 const WebAcceptEncoding = DefaultAcceptEncoding + ", zstd"
+
+func SetUserAgent(headers http.Header, version string) {
+	agent := strings.TrimSpace(headers.Get("User-Agent"))
+	if agent == "" {
+		// Product versions and HTTP field names share the token grammar.
+		if !httpguts.ValidHeaderFieldName(version) {
+			version = "dev"
+		}
+		agent = "ada/" + version
+	}
+	headers.Set("User-Agent", agent)
+}
 
 // NoRedirect lets the caller inspect the redirect status, headers and body.
 func NoRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -113,12 +126,14 @@ func (b chunkedHTTPBody) Read(dst []byte) (int, error) {
 
 // HTTPTransport negotiates the encodings used by the standard HTTP endpoints.
 type HTTPTransport struct {
-	Base http.RoundTripper
+	Base    http.RoundTripper
+	Version string
 }
 
 func (t HTTPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	SetUserAgent(req.Header, t.Version)
 	if req.Header.Get("Accept-Encoding") == "" {
-		req = req.Clone(req.Context())
 		req.Header.Set("Accept-Encoding", DefaultAcceptEncoding)
 	}
 	base := t.Base

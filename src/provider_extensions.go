@@ -174,6 +174,7 @@ func (c Config) providerData(ctx context.Context, id, op, token string) (wire.Ob
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	wire.SetUserAgent(req.Header, Version)
 	transport := c.env.newHTTPTransport()
 	defer transport.CloseIdleConnections()
 	client := http.Client{Transport: transport, CheckRedirect: wire.NoRedirect}
