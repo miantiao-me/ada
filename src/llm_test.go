@@ -83,6 +83,7 @@ func TestPermissionReviewProtocols(t *testing.T) {
 		calls                                int
 	}{
 		{"direct allow", "typesafeai/jev", "", "/v1/systemone", "jev-latest", "allow", reviewAllowed, 1},
+		{"existing TypeSafe config", "agent/rater", "typesafe-system-one", "/v1/systemone", "rater", "allow", reviewAllowed, 1},
 		{"hosted Clef", "cloudflare/clef-flash", "system-one", "/v1/systemone", "clef-flash", "allow", reviewAllowed, 1},
 		{"router deny", "openrouter/typesafe/jev-1.14", "openai-completions", "/v1/decisions", "typesafe/jev-1.14", "deny", reviewDenied, 1},
 		{"custom undecided", "agent/rater", "decisions", "/v1/decisions", "rater", "ask", reviewUnavailable, 1},

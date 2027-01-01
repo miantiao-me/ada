@@ -1,7 +1,7 @@
 // A decision endpoint can answer multiple named choice questions in one call.
 function encode(r) {
   const model = r.ModelRef === 'typesafeai/jev' ? 'jev-latest' : r.Model
-  let path = '/decisions'
+  let path = r.API === 'typesafe-system-one' ? '/systemone' : '/decisions'
   if (r.API === 'system-one') {
     const base = r.BaseURL || ''
     if (base.endsWith('/ai/run/@cf/cloudflare')) path = '/' + r.ModelPath

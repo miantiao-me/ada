@@ -6,6 +6,7 @@
   "jev": {"api":"decisions","decision":true,
     "routes":{
       "system-one":["typesafeai/jev","typesafeai/jev-*"],
+      "typesafe-system-one":[],
       "decisions":["openrouter/typesafe/jev-*","openrouter/~typesafe/jev-latest"]
     }
   }
